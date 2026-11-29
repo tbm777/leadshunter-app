@@ -598,7 +598,7 @@ function showOpenLink(id) {
 /* ------------------------------------------------------------------ manual queue */
 const hasExt = () => !!document.documentElement.dataset.lhExt;
 // The extension version that knows about sender profiles per variant (older ones still fill, but don't show who it's sent as).
-const EXT_LATEST = '1.2.0';
+const EXT_LATEST = '1.3.0';
 const extOld = () => { const v = document.documentElement.dataset.lhExt; if (!v) return false; const a = v.split('.').map(Number), b = EXT_LATEST.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) < b[i]; } return false; };
 function b64url(str) { return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 function fillUrl(it, c, snd, url, subject, message) {

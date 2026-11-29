@@ -241,8 +241,9 @@
         if (el.tagName === 'SELECT') { if (el.value && !PLACEHOLDER.test(el.options[el.selectedIndex]?.text || '')) { mark(el); count++; continue; } const o = pickOption(el, cls, P); if (o) { setValue(el, o.value); mark(el); count++; } continue; }
         if (el.value && el.value.trim()) { mark(el); count++; continue; } // already filled (by us earlier, or by you): keep it
         const v = valueFor(el, cls, P);
-        if (!v || /undefined/.test(v)) { skipped.push(f.label || f.name); continue; }
-        if (setValue(el, v)) { mark(el); count++; } else skipped.push(f.label || f.name || cls);
+        if (!v || /undefined/.test(v)) { skipped.push(f.label || f.name); el.dataset.lhAtt = 9; continue; }   // nothing to put here: leave it to you
+        el.dataset.lhAtt = (+el.dataset.lhAtt || 0) + 1;
+        if (setValue(el, v)) { mark(el); el.dataset.lhFilled = '1'; count++; } else skipped.push(f.label || f.name || cls);
       } catch { skipped.push(f.label || f.name); }
     }
     for (const name of radios) {
@@ -293,7 +294,7 @@
   }
   const actions = {
     close: () => { panel && panel.remove(); panel = null; },
-    refill: () => run(CUR, true),
+    refill: () => { run(CUR, true); send({ type: 'refillFrames' }); },
     captcha: () => { const c = document.querySelector(CAPTCHA); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.style.outline = '3px solid #7A4FE0'; c.style.outlineOffset = '4px'; } },
     sent: () => report(CUR, 'Marked sent from the extension'),
     done: () => send({ type: 'closeTab' }),
@@ -321,13 +322,52 @@
       if (!el.closest('.grecaptcha-badge') && !/size=invisible/.test(el.src || '') && el.getAttribute('data-size') !== 'invisible' && big(el)) return 'visible';
     return document.querySelector(CAPTCHA) || [...document.scripts].some(x => /recaptcha|hcaptcha|turnstile/.test(x.src)) ? 'invisible' : null;
   }
+  // Pop-up forms aren't on the page until you open them, and many builders show a fresh copy of the form each time.
+  // So after a Fill link opens a page, watch it: whenever a visible form has empty fields we haven't filled, fill them.
+  // A field the site cleared right after we filled it gets filled again (twice at most).
+  let watching = false;
+  function needsFill(root) {
+    let need = false;
+    for (const el of fieldsIn(root)) {
+      if (!shown(el) || el.disabled || el.readOnly || ['checkbox', 'radio', 'file'].includes(el.type) || el.tagName === 'SELECT') continue;
+      if (el.value && el.value.trim()) continue;
+      if (+el.dataset.lhAtt >= 3) continue;   // tried enough: never fight you for the cursor
+      if (el.dataset.lhFilled) { const n = +(el.dataset.lhTries || 0); if (n >= 2) continue; el.dataset.lhTries = n + 1; delete el.dataset.lhFilled; }
+      need = true;
+    }
+    return need;
+  }
+  function watchForms(P) {
+    if (watching) return; watching = true;
+    const until = Date.now() + 5 * 60e3;
+    let t = 0;
+    const tick = () => {
+      t = 0;
+      if (Date.now() > until) { obs.disconnect(); clearInterval(iv); return; }
+      const root = findRoot(); if (!root || !needsFill(root)) return;
+      const r = fill(P);
+      if (!r.count) return;
+      if (TOP) filledPanel(r); else send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() });
+    };
+    const obs = new MutationObserver(() => { if (!t) t = setTimeout(tick, 250); });
+    obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'open'] });
+    const iv = setInterval(tick, 1000);   // pop-ups that only change position or opacity
+  }
+  function filledPanel(r, cap = captchaKind()) {
+    showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
+      ${r.skipped && r.skipped.length ? `<p class="bad">Fill yourself: ${[...new Set(r.skipped)].join(', ')}.</p>` : ''}
+      <p>It’s marked sent here automatically when the site confirms.</p>
+      <div class="r">${cap === 'visible' ? '<button class="b pr" data-a="captcha">Go to CAPTCHA</button>' : ''}<button class="b" data-a="refill">Fill again</button><button class="b" data-a="sent">I sent it</button></div>`);
+  }
   function run(P, again) {
     CUR = P;
     const r = fill(P);
     const cap = captchaKind();
+    watchForms(P);
     if (!TOP) return;
-    if (!r.root && !again) {
-      showPanel(`<p>No contact form on this page yet. Open the contact page, then press Fill.</p><div class="r"><button class="b pr" data-a="refill">Fill</button><button class="b" data-a="sent">I sent it</button></div>`);
+    if (!r.root) {
+      if (!again) watchForSuccess(P);
+      showPanel(`<p>No form showing yet. If the form opens in a pop-up (a “Free estimate” or “Contact us” button), open it: it fills in as soon as it appears.</p><div class="r"><button class="b pr" data-a="refill">Fill</button><button class="b" data-a="sent">I sent it</button></div>`);
       return;
     }
     showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
@@ -336,6 +376,14 @@
       <div class="r">${cap === 'visible' ? '<button class="b pr" data-a="captcha">Go to CAPTCHA</button>' : ''}<button class="b" data-a="refill">Fill again</button><button class="b" data-a="sent">I sent it</button></div>`);
     if (!again) { watchForSuccess(P); if (cap === 'visible') setTimeout(actions.captcha, 400); }
   }
+
+  // Messages relayed by the extension's background: Fill again reaches forms inside frames; frames report what they filled.
+  try {
+    chrome.runtime.onMessage.addListener((m) => {
+      if (m && m.type === 'refill' && !TOP && CUR) { const r = fill(CUR); if (r.count) send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() }); }
+      if (m && m.type === 'frameFilled' && TOP && CUR) filledPanel(m, m.cap);
+    });
+  } catch { /* extension reloaded */ }
 
   /* ---------------------------------------------------------- start */
   (async () => {
@@ -353,7 +401,7 @@
       if (p) setTimeout(() => run(p, false), 600); // same tab, next page of the site (for example the contact page)
     } else {
       const p = await send({ type: 'getPayload' });
-      if (p) setTimeout(() => fill(p), 900);
+      if (p) setTimeout(() => { CUR = p; const r = fill(p); if (r.count) send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() }); watchForms(p); }, 900);
     }
   })();
 })();
