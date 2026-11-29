@@ -1192,11 +1192,23 @@ V.usage = () => `
     <button class="btn" data-act="usagerefresh">${ic('retry', 14)}Refresh</button></div>
   <div id="usage">${usageHTML()}</div>`;
 MOUNT.usage = () => loadUsage();
+let BACKUPS = null;
+/** Daily data backups (made by the Backup workflow at about 2–3 AM PT, newest 14 kept). */
+function backupCard() {
+  const list = BACKUPS || [];
+  const ago = t => { const d = Math.floor((Date.now() - t) / 864e5); return d <= 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`; };
+  return `<div class="card ucard bkcard"><div class="card-h"><div><h3>Backups</h3><p>A full copy of your data every night (leads, campaigns, history, settings). The newest 14 are kept.</p></div><button class="btn sm" data-act="backupnow">${ic('download', 13)}Back up now</button></div>
+    <div class="card-b">${list.length ? `<div class="bklist">${list.slice(0, 14).map((b, i) => `<div class="bkrow"><div><b>${esc(whenPT(b.at))}</b><span>${ago(b.at)} · ${fmt(b.leads || 0)} leads · ${fmt(b.campaigns || 0)} campaigns · ${mb(b.gz)}</span></div>${i === 0 ? '<span class="sc-tag ok">Latest</span>' : '<span></span>'}<a class="btn sm ghost" href="/api/backups/download?key=${encodeURIComponent(b.key)}" download>${ic('download', 13)}Download</a></div>`).join('')}</div>`
+      : `<p class="help" style="margin:0">No backups yet. The first one runs tonight, or press Back up now (it takes about a minute).</p>`}
+      <p class="help" style="margin:12px 0 0">To restore, give the file to whoever looks after the app: it's a standard database copy (<code>wrangler d1 execute leadshunter --remote --file</code>). Your code is backed up separately in GitHub.</p></div></div>`;
+}
 async function loadUsage() {
   USAGE_ERR = '';
   const el = $('#usage'); if (el && !USAGE) el.innerHTML = usageHTML();
   const sc = api('GET', '/api/scorecard?days=7').then(r => { SCORE = r; }).catch(() => {});
+  const bk = api('GET', '/api/backups').then(r => { BACKUPS = r.backups; }).catch(() => { BACKUPS = BACKUPS || []; });
   try { USAGE = await api('GET', '/api/usage'); } catch (e) { USAGE_ERR = e.message; }
+  await bk;
   await sc;
   const e2 = $('#usage'); if (e2) e2.innerHTML = usageHTML();
 }
@@ -1254,6 +1266,7 @@ function usageHTML() {
       <div><b class="num">${fmt(L.openForm)}</b><span>leads with an open form</span></div>
       <div><b class="num">${fmt(L.captcha)}</b><span>leads with a CAPTCHA form</span></div></div></div>
     ${ghCard}
+    ${backupCard()}
     <p class="help">Updated ${whenPT(u.at)}.</p></div>`;
 }
 
@@ -1444,6 +1457,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'refreshjobs': refreshSearches(); break;
     case 'usagerefresh': loadUsage(); break;
+    case 'backupnow': try { await api('POST', '/api/backups/run'); toast('Backup started. It appears here in about a minute (press Refresh).'); } catch (err) { toast(err.message, 'alert'); } break;
     case 'allhist': FS.allHist = !FS.allHist; renderJobs(); break;
     case 'indnew': EDIT = { id: null, name: IP.q.trim() && !ST.industries.some(d => d.name.toLowerCase() === IP.q.trim().toLowerCase()) ? IP.q.trim() : '', terms: [], categories: [] }; indModal(); break;
     case 'indshowrm': IP.showRemoved = !IP.showRemoved; rerenderInd(); break;

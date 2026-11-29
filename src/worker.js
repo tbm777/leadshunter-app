@@ -103,6 +103,9 @@ async function route(req, env, url, ctx) {
   if (p === '/api/checks' && m === 'POST') return createCheck(env, await body(req));
 
   if (p === '/api/usage' && m === 'GET') return usage(env);
+  if (p === '/api/backups' && m === 'GET') return listBackups(env);
+  if (p === '/api/backups/run' && m === 'POST') return runBackup(env);
+  if (p === '/api/backups/download' && m === 'GET') return downloadBackup(env, url);
   if (p === '/api/scorecard' && m === 'GET') return json(await scorecard(env, Math.min(90, Math.max(1, +url.searchParams.get('days') || 7))));
   if (p === '/api/snapshot' && m === 'GET') return getSnapshot(env);
   if (p === '/api/changes' && m === 'GET') return getChanges(env, url);
@@ -694,6 +697,30 @@ async function ingestChecks(env, s, params, b) {
   const reached = !!(filter && cur.limit_n && cur.qualified >= cur.limit_n);
   if (reached) await env.DB.prepare('UPDATE searches SET limit_reached = 1 WHERE id = ?').bind(s.id).run();
   return json({ ok: true, stop: cur.status === 'cancelled' || reached });
+}
+
+/* ------------------------------------------------------------------ backups (made daily by the Backup workflow, kept in KV) */
+async function listBackups(env) {
+  const r = await env.KV.list({ prefix: 'backup:' });
+  const backups = r.keys.map(k => ({ key: k.name, ...(k.metadata || {}) })).sort((a, b) => (b.at || 0) - (a.at || 0));
+  return json({ backups });
+}
+async function downloadBackup(env, url) {
+  const key = url.searchParams.get('key') || '';
+  if (!/^backup:[\w-]+$/.test(key)) throw new HttpError(400, 'Unknown backup.');
+  const v = await env.KV.get(key, { type: 'stream' });
+  if (!v) throw new HttpError(404, 'That backup no longer exists.');
+  const name = `leadshunter-data-${key.slice(7, 17)}.sql.gz`;
+  return new Response(v, { headers: { 'content-type': 'application/gzip', 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store' } });
+}
+async function runBackup(env) {
+  if (!configCheck(env).github) throw new HttpError(409, 'GitHub is not connected yet.');
+  const res = await fetch(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/backup.yml/dispatches`, {
+    method: 'POST', headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: 'application/vnd.github+json', 'user-agent': 'leadshunter-worker', 'x-github-api-version': '2022-11-28', 'content-type': 'application/json' },
+    body: JSON.stringify({ ref: env.GH_REF || 'main' }),
+  });
+  if (!res.ok) throw new HttpError(502, `GitHub said ${res.status}. The daily backup still runs on schedule.`);
+  return json({ ok: true });
 }
 
 /* ------------------------------------------------------------------ usage */
