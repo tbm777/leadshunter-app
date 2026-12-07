@@ -533,7 +533,7 @@ export async function itemAction(env, oid, b) {
     await skipUnsent(env, [o.lead_id], 4);
   } else if (b.action === 'skip') {
     if (['sending', ...SENT].includes(o.status)) throw new HttpError(409, 'This one is already sent or sending.');
-    await env.DB.prepare("UPDATE outreach SET status = 'skipped', reason = COALESCE(reason, 'skipped by you'), updated_at = ? WHERE id = ?").bind(t, oid).run();
+    await env.DB.prepare("UPDATE outreach SET status = 'skipped', reason = ?, updated_at = ? WHERE id = ?").bind(b.outcome === 'site-down' ? 'site did not load' : 'skipped by you', t, oid).run();
     await setLeadStatus(env, [o.lead_id], 0, [1]);
   } else if (b.action === 'retry') {
     if (!['manual', 'failed', 'skipped'].includes(o.status)) throw new HttpError(409, 'Only failed, skipped or manual items can be retried.');
@@ -658,7 +658,7 @@ async function startJob(env, c, mode, count, perSender = null) {
   } else {
     await env.DB.batch([
       env.DB.prepare("UPDATE outreach SET status = 'skipped', reason = 'do not contact', updated_at = ? WHERE campaign_id = ? AND status = 'queued' AND lead_id IN (SELECT id FROM leads WHERE status = 3)").bind(t, c.id),
-      env.DB.prepare("UPDATE outreach SET status = 'skipped', reason = 'directory-page', updated_at = ? WHERE campaign_id = ? AND status = 'queued' AND lead_id IN (SELECT id FROM leads WHERE site_status = 7)").bind(t, c.id),
+      env.DB.prepare("UPDATE outreach SET status = 'manual', reason = 'directory-page', updated_at = ? WHERE campaign_id = ? AND status = 'queued' AND lead_id IN (SELECT id FROM leads WHERE site_status = 7)").bind(t, c.id),
       env.DB.prepare('INSERT OR IGNORE INTO campaign_messages (campaign_id, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, c.msg_version || 1, c.subject, c.message, t),
       ...vs.map(v => env.DB.prepare('INSERT OR IGNORE INTO variant_messages (campaign_id, variant, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(c.id, v.variant, v.msg_version || 1, v.subject || c.subject, v.message, t)),
     ]);
@@ -784,7 +784,17 @@ async function promoteDue(env, c) {
   await env.DB.prepare(`UPDATE outreach SET prev_status = status, status = 'manual', reason = ${reasonCase}, next_at = NULL, updated_at = ?
     WHERE campaign_id = ? AND next_at IS NOT NULL AND next_at <= ? AND status IN ('sent','submitted','sent_manual') AND step IN (${toQueue.join(',')}) AND lead_id NOT IN ${STOP}`).bind(now(), c.id, now()).run();
 }
+/** Once: forms that failed or were skipped before this change go to the Manual queue too. */
+async function requeueOld(env) {
+  if (await env.DB.prepare("SELECT 1 FROM meta WHERE k = 'requeue_failed_v1'").first()) return;
+  const rows = (await env.DB.prepare(`SELECT o.id, o.lead_id FROM outreach o JOIN campaigns c ON c.id = o.campaign_id JOIN leads l ON l.id = o.lead_id
+    WHERE (o.status = 'failed' OR (o.status = 'skipped' AND o.reason = 'directory-page')) AND o.step = 1 AND o.sent_at IS NULL AND c.status != 'archived' AND l.status NOT IN (3,4)`).all()).results;   // only what the robot failed or skipped (your own skips stay skipped)
+  for (const part of chunk(rows, 90)) await env.DB.prepare(`UPDATE outreach SET status = 'manual', updated_at = ? WHERE id IN (${inList(part.length)})`).bind(now(), ...part.map(r => r.id)).run();
+  await setLeadStatus(env, [...new Set(rows.map(r => r.lead_id))], 1, [0]);
+  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('requeue_failed_v1', ?)").bind(String(rows.length)).run();
+}
 export async function runSchedules(env) {
+  try { await requeueOld(env); } catch (e) { console.error('requeue', e); }
   const r = await env.DB.prepare("SELECT * FROM campaigns WHERE status = 'active'").all();
   for (const c of r.results) { try { await promoteDue(env, c); await tickCampaign(env, c); } catch (e) { console.error('campaign tick', c.id, e); } }
 }
@@ -824,6 +834,9 @@ export async function runnerItems(env, s, params) {
       lead: { name: x.name, city: x.city, state: x.region, zip: x.postal, country: x.country, website: x.website, form_url: x.form_url, category: x.category, industry: x.industry } })),
   });
 }
+// Skips that are a decision, not a problem: these stay skipped. Every other robot failure or skip goes to the Manual queue.
+const FINAL_SKIPS = ['do not contact', 'replied', 'already contacted', 'skipped by you', 'no-solicitation', 'site did not load'];
+const toYou = (st, reason) => st === 'failed' || st === 'ready' || (st === 'skipped' && !FINAL_SKIPS.includes(reason));
 const RESULT = { confirmed: 'sent', submitted: 'submitted', manual: 'manual', failed: 'failed', ready: 'ready', skipped: 'skipped' };
 export async function runnerResult(env, s, params, b) {
   const oid = +b.oid, t = now();
@@ -851,22 +864,23 @@ export async function runnerResult(env, s, params, b) {
   } else {
     const o = await env.DB.prepare("SELECT lead_id, step, prev_status FROM outreach WHERE id = ? AND job_id = ? AND status = 'sending'").bind(oid, s.id).first();
     if (o && o.step > 1 && !SENT.includes(st)) {
-      // A follow-up that didn't go out: CAPTCHA → Manual queue; otherwise the sequence stops and the lead keeps its earlier result.
-      const toManual = st === 'manual';
+      // A follow-up that didn't go out: to the Manual queue (CAPTCHA, a failure, a skip), unless the site asks not to be pitched.
+      const toManual = st === 'manual' || toYou(st, b.reason);
       await env.DB.batch([
         env.DB.prepare('UPDATE outreach SET status = ?, reason = ?, form_url = COALESCE(?, form_url), next_at = NULL, updated_at = ? WHERE id = ?').bind(toManual ? 'manual' : (o.prev_status || 'sent'), toManual ? reason : null, formUrl, t, oid),
         env.DB.prepare('UPDATE searches SET checked = checked + 1, heartbeat_at = ? WHERE id = ?').bind(t, s.id),
       ]);
       await logEvent(env, { id: oid, lead_id: o.lead_id, campaign_id: params.campaign_id, step: o.step }, toManual ? 'manual' : 'failed', reason);
     } else if (o) {
-      const final = st === 'ready' ? 'failed' : st;
+      // Failed or skipped by the robot: it's yours to send from the Manual queue (no automatic retry, so no extra runs).
+      const final = toYou(st, b.reason) ? 'manual' : st;
       await env.DB.batch([
         env.DB.prepare('UPDATE outreach SET status = ?, reason = ?, evidence = ?, answers = ?, form_url = COALESCE(?, form_url), sent_at = ?, updated_at = ? WHERE id = ?')
           .bind(final, final === 'sent' ? null : reason, evidence, answers, formUrl, SENT.includes(final) ? t : null, t, oid),
         env.DB.prepare('UPDATE searches SET checked = checked + 1, heartbeat_at = ? WHERE id = ?').bind(t, s.id),
       ]);
       if (SENT.includes(final)) { await setLeadStatus(env, [o.lead_id], 2, [0, 1]); await afterSent(env, oid, final, evidence); }
-      else { if (final === 'failed') await setLeadStatus(env, [o.lead_id], 0, [1]); await logEvent(env, { id: oid, lead_id: o.lead_id, campaign_id: params.campaign_id, step: 1 }, final, reason); }
+      else { await logEvent(env, { id: oid, lead_id: o.lead_id, campaign_id: params.campaign_id, step: 1 }, final, reason); }
     }
   }
   await fixLabel().catch(e => console.error('label fix', e));

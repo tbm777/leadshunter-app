@@ -617,11 +617,11 @@ function extGuide() {
       <p class="help" style="margin:12px 0 0">Updating: download again, replace the folder's files, then click the reload icon on the extension in <code>opera://extensions</code>. The extension only acts on pages you open with Fill form, and it never solves CAPTCHAs.</p></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Done</button></div></div></div>`;
 }
-const MQ_REASONS = [['all', 'All'], ['call', 'Calls & messages'], ['followup', 'Follow-ups'], ['manual', 'Manual campaigns'], ['captcha', 'CAPTCHA'], ['interrupted', 'Interrupted'], ['login-required', 'Login'], ['other', 'Other']];
+const MQ_REASONS = [['all', 'All'], ['call', 'Calls & messages'], ['followup', 'Follow-ups'], ['manual', 'Manual campaigns'], ['captcha', 'CAPTCHA'], ['interrupted', 'Interrupted'], ['login-required', 'Login'], ['other', 'Robot couldn’t send']];
 const mqGroup = r => ['email', 'sms', 'voicedrop'].includes(r) ? 'call' : ['call', 'followup', 'manual', 'captcha', 'interrupted', 'login-required'].includes(r) ? r : 'other';
 const ageLbl = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${Math.max(1, m)}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
 const REASON_C = { call: 'var(--info)', followup: 'var(--ok)', manual: 'var(--accent)', captcha: 'var(--manual)', interrupted: 'var(--warn)', 'login-required': 'var(--info)', other: 'var(--idle)' };
-const REASON_SHORT = { call: 'Call', email: 'Email', sms: 'SMS', voicedrop: 'Voice drop', followup: 'Follow-up', manual: 'Manual', captcha: 'CAPTCHA', interrupted: 'Interrupted', 'login-required': 'Login', 'file-type': 'Word file', 'directory-page': 'Directory page' };
+const REASON_SHORT = { other: 'Couldn’t send', call: 'Call', email: 'Email', sms: 'SMS', voicedrop: 'Voice drop', followup: 'Follow-up', manual: 'Manual', captcha: 'CAPTCHA', interrupted: 'Interrupted', 'login-required': 'Login', 'file-type': 'Word file', 'directory-page': 'Directory page' };
 function mqFiltered() {
   const q = (MQ.q || '').trim().toLowerCase();
   return MQ.items.filter(it => (MQ.reason === 'all' || mqGroup(it.reason) === MQ.reason) && (!MQ.camp || it.campaign_id === MQ.camp) && (!q || `${it.name} ${it.website || ''}`.toLowerCase().includes(q)));
@@ -659,7 +659,7 @@ function mqList() {
   return `<div class="mqlist-h"><b class="num">${A.fmt(list.length)}</b> to do${MQ.done ? ` · <span class="okt">${A.fmt(MQ.done)} done</span>` : ''}<span class="mqkeys"><kbd>↑</kbd><kbd>↓</kbd> move</span></div>` + list.slice(0, MQ.limit || 300).map(it => { const i = MQ.items.indexOf(it), g = mqGroup(it.reason);
     return `<div class="mqrow ${i === MQ.sel ? 'on' : ''}" data-mq="${i}"><span class="cb ${MQ.checked.has(it.id) ? 'on' : ''}" data-mqchk="${it.id}" role="checkbox" aria-checked="${MQ.checked.has(it.id)}" aria-label="Select"></span>
       <div class="mqrow-b"><b>${A.esc(cleanCompanyName(it.name))}</b><span>${A.esc(domain(it.website))} · ${A.esc(it.campaign)}</span></div>
-      <div class="mqrow-r">${mixed ? `<span class="pill" style="--c:${REASON_C[g]}">${REASON_SHORT[it.reason] || 'Other'}</span>` : ''}<small class="num">${ageLbl(it.updated_at)}</small></div></div>`; }).join('')
+      <div class="mqrow-r">${mixed ? `<span class="pill" style="--c:${REASON_C[g]}">${REASON_SHORT[it.reason] || 'Couldn’t send'}</span>` : ''}<small class="num">${ageLbl(it.updated_at)}</small></div></div>`; }).join('')
     + (list.length > (MQ.limit || 300) ? `<button class="btn ghost sm mqmore" data-mqbulk="more">Show ${A.fmt(Math.min(300, list.length - (MQ.limit || 300)))} more</button>` : '');
 }
 function mqDetail() {
@@ -678,7 +678,8 @@ function mqDetail() {
   const note = it.reason === 'interrupted' ? 'The robot stopped while sending this one. Check on the site whether it went through before sending again.'
     : it.reason === 'followup' ? `Follow-up, step ${it.step}.${hasCap ? ' The site has a CAPTCHA.' : ''}`
     : hasCap ? 'This site has a CAPTCHA: solve it, then press send.'
-    : !['manual', 'captcha'].includes(it.reason) ? reasonText(it.reason) : '';
+    : it.reason === 'directory-page' ? 'Their listed website is a directory profile (Yelp, Houzz…). Look up their own site, or skip.'
+    : !['manual', 'captcha'].includes(it.reason) ? `The robot couldn’t send this one: ${(reasonText(it.reason) || 'unknown problem').replace(/^./, ch => ch.toLowerCase())}. Try it yourself, or skip it.` : '';
   const multi = c && (c.variants || []).length;
   const meta = [it.city ? `${it.city}${it.region ? ', ' + it.region : ''}` : '', it.campaign, multi ? `Variant ${it.variant || 'A'}` : '', snd ? `as ${snd.first_name} ${snd.last_name}` : ''].filter(Boolean);
   const from = snd ? [['First name', snd.first_name], ['Last name', snd.last_name], ['Email', snd.email], ['Phone', snd.phone], ['Company', snd.company], ['Website', snd.website]].filter(x => x[1]) : [];
@@ -696,7 +697,7 @@ function mqDetail() {
       </div>
     </div>
     <div class="mqw-f"><button class="btn primary" data-mqact="sent">${A.ic('check', 14)}Mark as sent<span class="kbd2">S</span></button><button class="btn" data-mqact="skip">Skip<span class="kbd2">X</span></button>
-      <span class="mqw-more">${c && c.mode !== 'manual' ? `<button class="linkbtn muted" data-mqact="retry" title="The robot tries to send this form itself (R)">${A.ic('retry', 13)}Let the robot send it</button>` : ''}<button class="linkbtn muted danger" data-mqact="dnc" title="Marks the business Do not contact: nothing is sent to it again, from any campaign">${A.ic('shield', 13)}Never contact this business</button></span></div>`;
+      <span class="mqw-more"><button class="linkbtn muted" data-mqact="skipdown" title="The site won't open for you either: skip it and note why">${A.ic('x', 13)}Site doesn’t load</button>${c && c.mode !== 'manual' ? `<button class="linkbtn muted" data-mqact="retry" title="The robot tries to send this form itself (R)">${A.ic('retry', 13)}Let the robot send it</button>` : ''}<button class="linkbtn muted danger" data-mqact="dnc" title="Marks the business Do not contact: nothing is sent to it again, from any campaign">${A.ic('shield', 13)}Never contact this business</button></span></div>`;
 }
 function mqCall(it, c, lead, script, pos, list) {
   const tel = String(it.phone || '').replace(/[^\d+]/g, '');
@@ -757,7 +758,7 @@ async function mqAction(act, outcome) {
     const rest = list.filter(x => x !== it), next = rest[Math.min(pos, rest.length - 1)];
     MQ.sel = next ? MQ.items.indexOf(next) : 0;
     OS.manual = Math.max(0, OS.manual - 1); A.renderNav('manual');
-    A.toast({ sent: 'Marked as sent', retry: 'Sent back to the robot', skip: 'Skipped', dnc: 'Marked do not contact', call: 'Call logged', replied: 'Marked replied. Their sequence is stopped.' }[act]);
+    A.toast({ sent: 'Marked as sent', retry: 'Sent back to the robot', skip: outcome === 'site-down' ? 'Skipped: site doesn’t load' : 'Skipped', dnc: 'Marked do not contact', call: 'Call logged', replied: 'Marked replied. Their sequence is stopped.' }[act]);
     if (!MQ.items.length) A.render(); else { mqRender(); const h = document.querySelector('.head p'); if (h) h.outerHTML = mqHead().match(/<p>[\s\S]*?<\/p>/)[0]; }
     A.sync();
   } catch (e) { A.toast(e.message, 'alert'); }
@@ -1030,7 +1031,7 @@ async function onClick(e) {
   const mqt = t.closest('[data-mqtask]');
   if (mqt) { mqAction('sent', mqt.dataset.mqtask); return; }
   const mqa = t.closest('[data-mqact]');
-  if (mqa) { mqAction(mqa.dataset.mqact); return; }
+  if (mqa) { mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
   const nrow = t.closest('[data-note]');
   if (nrow) { if (ntDrag.justDropped) return; await ntFlush(); openNote(+nrow.dataset.note); return; }
   const ntg = t.closest('[data-nttag]');
