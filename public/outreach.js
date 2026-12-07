@@ -700,7 +700,7 @@ function mqDetail() {
         <button role="menuitem" data-mqact="skipdown" title="The site won't open for you either: skip it and note why">${A.ic('x', 14)}Site doesn’t load</button>
         ${c && c.mode !== 'manual' ? `<button role="menuitem" data-mqact="retry" title="The robot tries to send this form itself (R)">${A.ic('retry', 14)}Let the robot send it</button>` : ''}
         <button role="menuitem" class="danger" data-mqact="dnc" title="Nothing is sent to this business again, from any campaign">${A.ic('shield', 14)}Never contact this business</button></div>` : ''}</div>
-      <span class="mqw-main"><button class="btn" data-mqact="skip">Skip<span class="kbd2">X</span></button><button class="btn primary" data-mqact="sent">${A.ic('check', 14)}Mark as sent<span class="kbd2">S</span></button></span></div>`;
+      <span class="mqw-main"><button class="btn" data-mqact="skip">Skip<span class="kbd2">X</span></button><button class="btn primary okbtn" data-mqact="sent">${A.ic('check', 14)}Mark as sent<span class="kbd2">S</span></button></span></div>`;
 }
 function mqCall(it, c, lead, script, pos, list) {
   const tel = String(it.phone || '').replace(/[^\d+]/g, '');

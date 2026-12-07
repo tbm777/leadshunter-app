@@ -1735,3 +1735,6 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .mqkebab{position:relative}
 .mqkebab .menu.up{top:auto;bottom:calc(100% + 6px);left:0;right:auto;min-width:240px}
 .mqkebab .menu .danger{color:var(--bad)}
+.btn.okbtn{background:var(--ok);border-color:var(--ok);color:#fff}
+.btn.okbtn:hover{background:color-mix(in srgb,var(--ok) 88%,#000);border-color:color-mix(in srgb,var(--ok) 88%,#000)}
+.btn.okbtn .kbd2{border-color:rgba(255,255,255,.55);color:#fff}
