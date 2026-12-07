@@ -1738,3 +1738,6 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .btn.okbtn{background:var(--ok);border-color:var(--ok);color:#fff}
 .btn.okbtn:hover{background:color-mix(in srgb,var(--ok) 88%,#000);border-color:color-mix(in srgb,var(--ok) 88%,#000)}
 .btn.okbtn .kbd2{border-color:rgba(255,255,255,.55);color:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn.okbtn{color:#06140C}:root:not([data-theme="light"]) .btn.okbtn .kbd2{color:#06140C;border-color:rgba(6,20,12,.45)}}
+:root[data-theme="dark"] .btn.okbtn{color:#06140C}
+:root[data-theme="dark"] .btn.okbtn .kbd2{color:#06140C;border-color:rgba(6,20,12,.45)}
