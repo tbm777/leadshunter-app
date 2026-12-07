@@ -696,8 +696,11 @@ function mqDetail() {
           : `<div class="mqnote warn">${A.ic('alert', 14)}<span>No sender profile on this campaign yet. Pick one in the campaign's settings.</span></div>`}
       </div>
     </div>
-    <div class="mqw-f"><button class="btn primary" data-mqact="sent">${A.ic('check', 14)}Mark as sent<span class="kbd2">S</span></button><button class="btn" data-mqact="skip">Skip<span class="kbd2">X</span></button>
-      <span class="mqw-more"><button class="linkbtn muted" data-mqact="skipdown" title="The site won't open for you either: skip it and note why">${A.ic('x', 13)}Site doesn’t load</button>${c && c.mode !== 'manual' ? `<button class="linkbtn muted" data-mqact="retry" title="The robot tries to send this form itself (R)">${A.ic('retry', 13)}Let the robot send it</button>` : ''}<button class="linkbtn muted danger" data-mqact="dnc" title="Marks the business Do not contact: nothing is sent to it again, from any campaign">${A.ic('shield', 13)}Never contact this business</button></span></div>`;
+    <div class="mqw-f"><div class="kebab mqkebab"><button class="iconbtn" data-o="mqmore" aria-label="More options" aria-haspopup="menu" title="More options">⋯</button>${MQ.more ? `<div class="menu up" role="menu">
+        <button role="menuitem" data-mqact="skipdown" title="The site won't open for you either: skip it and note why">${A.ic('x', 14)}Site doesn’t load</button>
+        ${c && c.mode !== 'manual' ? `<button role="menuitem" data-mqact="retry" title="The robot tries to send this form itself (R)">${A.ic('retry', 14)}Let the robot send it</button>` : ''}
+        <button role="menuitem" class="danger" data-mqact="dnc" title="Nothing is sent to this business again, from any campaign">${A.ic('shield', 14)}Never contact this business</button></div>` : ''}</div>
+      <span class="mqw-main"><button class="btn" data-mqact="skip">Skip<span class="kbd2">X</span></button><button class="btn primary" data-mqact="sent">${A.ic('check', 14)}Mark as sent<span class="kbd2">S</span></button></span></div>`;
 }
 function mqCall(it, c, lead, script, pos, list) {
   const tel = String(it.phone || '').replace(/[^\d+]/g, '');
@@ -1030,8 +1033,9 @@ async function onClick(e) {
   if (mqc) { mqAction('call', mqc.dataset.mqcall); return; }
   const mqt = t.closest('[data-mqtask]');
   if (mqt) { mqAction('sent', mqt.dataset.mqtask); return; }
+  if (MQ.more && !t.closest('.mqkebab')) { MQ.more = false; document.querySelector('.mqkebab .menu')?.remove(); }   // click outside closes the ⋯ menu
   const mqa = t.closest('[data-mqact]');
-  if (mqa) { mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
+  if (mqa) { MQ.more = false; mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
   const nrow = t.closest('[data-note]');
   if (nrow) { if (ntDrag.justDropped) return; await ntFlush(); openNote(+nrow.dataset.note); return; }
   const ntg = t.closest('[data-nttag]');
@@ -1053,6 +1057,7 @@ async function onClick(e) {
     case 'newcampok': createCampaign(); break;
     case 'newsender': senderDrawer({}, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { sender_id: s.id }).then(() => A.render())) : null); break;
     case 'addvariant': await variantOp(c, 'add'); break;
+    case 'mqmore': MQ.more = !MQ.more; mqRender(['detail']); break;
     case 'selall': { const P = cp(c.id); P.sel = new Set((P.items || []).filter(i => SENT.includes(i.status)).map(i => i.id)); A.$('#c-items').innerHTML = itemsHTML(c); break; }
     case 'selnone': cp(c.id).sel = new Set(); A.$('#c-items').innerHTML = itemsHTML(c); break;
     case 'unsendsel': {

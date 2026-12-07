@@ -1730,3 +1730,8 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .mqw-b{overscroll-behavior:contain}
 .mqp-from[open]>summary .val,.mqp-from[open]>summary em{visibility:hidden}.mqp-from[open]>summary{padding-bottom:4px}
 .omore{display:flex;justify-content:center;padding:10px;border-top:1px solid var(--line)}
+.mqw-f{justify-content:space-between;align-items:center}
+.mqw-main{display:flex;gap:8px;margin-left:auto}
+.mqkebab{position:relative}
+.mqkebab .menu.up{top:auto;bottom:calc(100% + 6px);left:0;right:auto;min-width:240px}
+.mqkebab .menu .danger{color:var(--bad)}
