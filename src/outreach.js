@@ -8,7 +8,9 @@ const TEST_MAX = 25;
 const SENT = ['sent', 'submitted', 'sent_manual'];
 const STATUSES = ['queued', 'sending', 'sent', 'submitted', 'manual', 'sent_manual', 'failed', 'skipped'];
 const str = (v, n = 200) => String(v ?? '').trim().slice(0, n);
-const STOP = '(SELECT id FROM leads WHERE status IN (3,4))';   // do not contact, replied: sequences stop
+// Do not contact (3) and replied (4): sequences stop. Two small partial indexes (leads_dnc, leads_replied) list them
+// without reading the whole leads table.
+const STOP = '(SELECT id FROM leads WHERE status = 3 UNION ALL SELECT id FROM leads WHERE status = 4)';
 const ptDay = t => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short' }).format(new Date(t)));
 /** t plus n business days (Mon–Fri, Los Angeles), same time of day. */
 const PT_HOUR = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23' });
@@ -81,34 +83,43 @@ export async function stopSequences(env, leadIds, why) {
 /* ------------------------------------------------------------------ overview */
 export async function outreachOverview(env) {
   const today = ptMidnight();
-  const [snd, cmp, stats, todayQ, jobs, stp, sq, vr, vs] = await env.DB.batch([
+  const [snd, cmp, cnt, todayQ, jobs, stp, sq, vr] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM senders WHERE archived = 0 ORDER BY id'),
     env.DB.prepare("SELECT * FROM campaigns WHERE status != 'archived' ORDER BY id DESC"),
-    env.DB.prepare('SELECT campaign_id, status, COUNT(*) AS n FROM outreach GROUP BY campaign_id, status'),
-    env.DB.prepare(`SELECT campaign_id, COUNT(*) AS n FROM outreach WHERE sent_at >= ? AND status IN ('sent','submitted','sent_manual') GROUP BY campaign_id`).bind(today),
-    env.DB.prepare("SELECT id, campaign_id, status, params, to_check, checked, created_at, started_at, finished_at, error, run_url FROM searches WHERE kind = 'outreach' AND id IN (SELECT MAX(id) FROM searches WHERE kind = 'outreach' GROUP BY campaign_id)"),
+    env.DB.prepare('SELECT campaign_id, k, n FROM outreach_counts WHERE n != 0'),
+    // Per campaign, so each count reads only today's sends through the (campaign, sent time) index.
+    env.DB.prepare(`SELECT c.id AS campaign_id, (SELECT COUNT(*) FROM outreach o WHERE o.campaign_id = c.id AND o.sent_at >= ? AND o.status IN ('sent','submitted','sent_manual')) AS n FROM campaigns c WHERE c.status != 'archived'`).bind(today),
+    // The latest run of each campaign: one index lookup per campaign, not a pass over every run ever.
+    env.DB.prepare("SELECT s.id, s.campaign_id, s.status, s.params, s.to_check, s.checked, s.created_at, s.started_at, s.finished_at, s.error, s.run_url FROM campaigns c JOIN searches s ON s.id = (SELECT MAX(x.id) FROM searches x WHERE x.campaign_id = c.id AND x.kind = 'outreach') WHERE c.status != 'archived'"),
     env.DB.prepare('SELECT * FROM campaign_steps ORDER BY campaign_id, step'),
     env.DB.prepare(SEQ_SQL('')),
     env.DB.prepare('SELECT * FROM campaign_variants ORDER BY campaign_id, variant'),
-    env.DB.prepare(`${VSTATS} GROUP BY o.campaign_id, v`),
   ]);
   const varBy = {}; for (const r of vr.results) (varBy[r.campaign_id] ||= []).push(r);
-  const vstBy = {}; for (const r of vs.results) (vstBy[r.campaign_id] ||= []).push(r);
   const stepsBy = {}; for (const r of stp.results) (stepsBy[r.campaign_id] ||= []).push(r);
   const seqBy = Object.fromEntries(sq.results.map(r => [r.campaign_id, r]));
-  const by = {};
-  for (const r of stats.results) (by[r.campaign_id] ||= {})[r.status] = r.n;
+  const by = countsBy(cnt.results, seqBy);
   const td = Object.fromEntries(todayQ.results.map(r => [r.campaign_id, r.n]));
   const jb = Object.fromEntries(jobs.results.map(j => [j.campaign_id, jobOut(j)]));
   // The Manual queue count comes from the per-status counts above (launched campaigns only), not a second pass over outreach.
   const manual = cmp.results.reduce((n, c) => n + (c.status === 'active' ? by[c.id]?.manual || 0 : 0), 0);
   return json({
     senders: snd.results.map(senderOut),
-    campaigns: cmp.results.map(c => campaignOut(c, by[c.id] || {}, td[c.id] || 0, jb[c.id] || null, stepsBy[c.id] || [], seqBy[c.id] || {}, varBy[c.id] || [], vstBy[c.id] || [])),
+    // Results per variant (vstats) come with a single campaign's page, the only place they show.
+    campaigns: cmp.results.map(c => campaignOut(c, by[c.id] || {}, td[c.id] || 0, jb[c.id] || null, stepsBy[c.id] || [], seqBy[c.id] || {}, varBy[c.id] || [], [])),
     manual,
     limits: await limitsSummary(env),
-    alerts: await healthAlerts(env, manual),
+    alerts: await healthAlerts(env, manual, { campaigns: cmp.results, counts: by }),
   });
+}
+/** outreach_counts rows (kept up to date by triggers) as { campaign: { status: n } }; '@next' goes to seq[campaign].sched. */
+function countsBy(rows, seq = {}) {
+  const by = {};
+  for (const r of rows) {
+    if (r.k === '@next') (seq[r.campaign_id] ||= { campaign_id: r.campaign_id }).sched = r.n;
+    else (by[r.campaign_id] ||= {})[r.k] = r.n;
+  }
+  return by;
 }
 function jobOut(j) {
   let mode = 'send'; try { mode = JSON.parse(j.params).mode || 'send'; } catch { /* default */ }
@@ -133,26 +144,28 @@ function campaignOut(c, counts = {}, today = 0, job = null, steps = [], seq = {}
   };
 }
 const VSTATS = "SELECT o.campaign_id, COALESCE(o.variant, 'A') AS v, COUNT(*) AS leads, SUM(o.sent_at IS NOT NULL) AS sent, SUM(o.sent_at IS NOT NULL AND l.status = 4) AS replied FROM outreach o JOIN leads l ON l.id = o.lead_id WHERE o.campaign_id IN (SELECT campaign_id FROM campaign_variants)";
-// Scheduled follow-ups, replies and test results to review, per campaign: each count uses its own small index.
-const SEQ_SQL = (w) => `SELECT campaign_id, SUM(k = 's') AS sched, SUM(k = 'r') AS replied, SUM(k = 'v') AS to_review FROM (
-    SELECT campaign_id, 's' AS k FROM outreach WHERE next_at IS NOT NULL${w}
-    UNION ALL SELECT o.campaign_id, 'r' FROM leads l JOIN outreach o ON o.lead_id = l.id WHERE l.status = 4${w.replace('campaign_id', 'o.campaign_id')}
+// Replies and test results to review, per campaign, each through its own small index (replied leads, unreviewed tests).
+// CROSS JOIN keeps replied leads as the outer loop, so a campaign's count never walks all of its rows.
+const SEQ_SQL = (w) => `SELECT campaign_id, SUM(k = 'r') AS replied, SUM(k = 'v') AS to_review FROM (
+    SELECT o.campaign_id, 'r' AS k FROM leads l CROSS JOIN outreach o ON o.lead_id = l.id WHERE l.status = 4${w.replace('campaign_id', 'o.campaign_id')}
     UNION ALL SELECT campaign_id, 'v' FROM outreach WHERE shot_at IS NOT NULL AND review IS NULL${w}) GROUP BY campaign_id`;
 async function campaignById(env, id) {
   const today = ptMidnight();
   const [c, st, td, jb, stp, sq, vr, vs] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id),
-    env.DB.prepare('SELECT status, COUNT(*) AS n FROM outreach WHERE campaign_id = ? GROUP BY status').bind(id),
+    env.DB.prepare('SELECT campaign_id, k, n FROM outreach_counts WHERE campaign_id = ? AND n != 0').bind(id),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach WHERE campaign_id = ? AND sent_at >= ? AND status IN ('sent','submitted','sent_manual')`).bind(id, today),
     env.DB.prepare("SELECT id, campaign_id, status, params, to_check, checked, created_at, started_at, finished_at, error, run_url FROM searches WHERE kind = 'outreach' AND campaign_id = ? ORDER BY id DESC LIMIT 1").bind(id),
     env.DB.prepare('SELECT * FROM campaign_steps WHERE campaign_id = ? ORDER BY step').bind(id),
-    env.DB.prepare(SEQ_SQL(' AND campaign_id = ?')).bind(id, id, id),
+    env.DB.prepare(SEQ_SQL(' AND campaign_id = ?')).bind(id, id),
     env.DB.prepare('SELECT * FROM campaign_variants WHERE campaign_id = ? ORDER BY variant').bind(id),
-    env.DB.prepare(`${VSTATS} AND o.campaign_id = ? GROUP BY v`).bind(id),
+    // Only A/B campaigns: without variants the subquery is NULL and no outreach row matches, so none is read.
+    env.DB.prepare(`${VSTATS} AND o.campaign_id = (SELECT campaign_id FROM campaign_variants WHERE campaign_id = ? LIMIT 1) GROUP BY v`).bind(id),
   ]);
   const row = c.results[0];
   if (!row) throw new HttpError(404, 'Campaign not found.');
-  const out = campaignOut(row, Object.fromEntries(st.results.map(r => [r.status, r.n])), td.results[0].n, jb.results[0] ? jobOut(jb.results[0]) : null, stp.results, sq.results[0] || {}, vr.results, vs.results);
+  const seq = { [id]: sq.results[0] || {} }, counts = countsBy(st.results, seq)[id] || {};
+  const out = campaignOut(row, counts, td.results[0].n, jb.results[0] ? jobOut(jb.results[0]) : null, stp.results, seq[id], vr.results, vs.results);
   return out;
 }
 export async function getCampaign(env, id) { return json({ campaign: await campaignById(env, id) }); }
@@ -472,6 +485,7 @@ export async function deleteCampaign(env, id, b) {
     AND NOT EXISTS (SELECT 1 FROM outreach x WHERE x.lead_id = o.lead_id AND x.campaign_id != ? AND x.status IN ('queued','sending','manual','failed'))`).bind(id, id).all()).results.map(r => r.id);
   await setLeadStatus(env, free, 0, [1]);
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM outreach_counts WHERE campaign_id = ?').bind(id),   // first: the delete trigger then has no count to update
     env.DB.prepare('DELETE FROM outreach WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM outreach_events WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM campaign_steps WHERE campaign_id = ?').bind(id),
@@ -574,7 +588,7 @@ export async function coordinateLeadStatus(env, ids, status) {
   if (status === 0) {
     out.requeued = await undoManualSends(env, ids);
     const rest = ids.filter(id => !out.requeued.has(id));
-    for (const part of chunk(rest, 90)) out.removed += (await env.DB.prepare(`DELETE FROM outreach WHERE lead_id IN (${inList(part.length)}) AND step = 1 AND sent_at IS NULL AND status IN ('queued','manual','failed','skipped')`).bind(...part).run()).meta.changes;
+    for (const part of chunk(rest, 90)) out.removed += (await env.DB.prepare(`DELETE FROM outreach WHERE lead_id IN (${inList(part.length)}) AND step = 1 AND sent_at IS NULL AND status IN ('queued','manual','failed','skipped') RETURNING id`).bind(...part).all()).results.length;   // counted from RETURNING: meta.changes also counts the outreach_counts trigger writes
   } else if (status === 2) {
     const t = now();
     for (const part of chunk(ids, 90)) {
@@ -604,7 +618,7 @@ export async function listItems(env, url) {
   const only = [...new Set((q.get('ids') || '').split(',').map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, 100);
   if (only.length) return json({ items: (await env.DB.prepare(`SELECT id, status FROM outreach WHERE id IN (${inList(only.length)})`).bind(...only).all()).results });
   const cid = +q.get('campaign') || 0;
-  if (cid) { where.push('o.campaign_id = ?'); vals.push(cid); }
+  if (cid) { where.push('c.id = ?'); vals.push(cid); }
   const st = (q.get('status') || '').split(',').filter(s => STATUSES.includes(s));
   if (st.length) { where.push(`o.status IN (${inList(st.length)})`); vals.push(...st); }
   if (q.get('test')) where.push('o.test_status IS NOT NULL');
@@ -614,8 +628,8 @@ export async function listItems(env, url) {
   const limit = Math.min(500, +q.get('limit') || 200), offset = Math.max(0, +q.get('offset') || 0);
   const sql = `SELECT o.id, o.campaign_id, o.lead_id, o.status, o.reason, o.evidence, o.form_url, o.test_status, o.test_reason, o.test_at, o.shot_at, o.review, o.answers, o.sent_at, o.updated_at, o.step, o.next_at, o.variant, o.sender_id, l.status AS lead_status, l.form_status, l.captcha,
       l.name, l.website, l.city, l.region, l.postal, l.country, l.phone, l.email, l.category, l.industry_id, c.name AS campaign
-    FROM outreach o JOIN leads l ON l.id = o.lead_id JOIN campaigns c ON c.id = o.campaign_id
-    ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;
+    FROM campaigns c CROSS JOIN outreach o ON o.campaign_id = c.id JOIN leads l ON l.id = o.lead_id
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;   // campaigns first: each campaign's rows come from its (campaign, status) index, never a pass over all outreach
   const r = await env.DB.prepare(sql).bind(...vals, limit + 1, offset).all();
   const items = r.results.slice(0, limit);
   if (q.get('tokens')) { const key = await extKey(env), exp = now() + 14 * 864e5; for (const it of items) if (it.status === 'manual') it.fill_token = await extToken(key, it.id, exp); }
@@ -762,18 +776,19 @@ async function startJob(env, c, mode, count, perSender = null) {
   let n;
   const vs = await variantsOf(env, c.id);
   if (mode === 'test') {
-    n = (await env.DB.prepare("UPDATE outreach SET test_job = ?, test_status = NULL, test_reason = NULL WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND status = 'queued' ORDER BY test_at IS NOT NULL, id LIMIT ?)").bind(job.id, c.id, count).run()).meta.changes;
+    n = (await env.DB.prepare("UPDATE outreach SET test_job = ?, test_status = NULL, test_reason = NULL WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND status = 'queued' ORDER BY test_at IS NOT NULL, id LIMIT ?) RETURNING id").bind(job.id, c.id, count).all()).results.length;
   } else {
     await env.DB.batch([
-      env.DB.prepare("UPDATE outreach SET status = 'skipped', reason = 'do not contact', updated_at = ? WHERE campaign_id = ? AND status = 'queued' AND lead_id IN (SELECT id FROM leads WHERE status = 3)").bind(t, c.id),
-      env.DB.prepare("UPDATE outreach SET status = 'manual', reason = 'directory-page', updated_at = ? WHERE campaign_id = ? AND status = 'queued' AND lead_id IN (SELECT id FROM leads WHERE site_status = 7)").bind(t, c.id),
+      // Driven by the few do-not-contact and directory-page leads (small partial indexes), not by every queued row.
+      env.DB.prepare("UPDATE outreach SET status = 'skipped', reason = 'do not contact', updated_at = ? WHERE id IN (SELECT o.id FROM leads l CROSS JOIN outreach o ON o.lead_id = l.id WHERE l.status = 3 AND o.campaign_id = ? AND o.status = 'queued')").bind(t, c.id),
+      env.DB.prepare("UPDATE outreach SET status = 'manual', reason = 'directory-page', updated_at = ? WHERE id IN (SELECT o.id FROM leads l CROSS JOIN outreach o ON o.lead_id = l.id WHERE l.site_status = 7 AND o.campaign_id = ? AND o.status = 'queued')").bind(t, c.id),
       env.DB.prepare('INSERT OR IGNORE INTO campaign_messages (campaign_id, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, c.msg_version || 1, c.subject, c.message, t),
       ...vs.map(v => env.DB.prepare('INSERT OR IGNORE INTO variant_messages (campaign_id, variant, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(c.id, v.variant, v.msg_version || 1, v.subject || c.subject, v.message, t)),
     ]);
     // Follow-ups that are due go first, so they're never stuck behind new leads.
     const formSteps = (await stepsOf(env, c.id)).filter(x => x.channel === 'form').map(x => x.step);
     let fu = 0;
-    if (formSteps.length) fu = (await env.DB.prepare(`UPDATE outreach SET prev_status = status, status = 'sending', job_id = ?, next_at = NULL, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND next_at IS NOT NULL AND next_at <= ? AND status IN ('sent','submitted','sent_manual') AND step IN (${formSteps.join(',')}) AND lead_id NOT IN ${STOP} ORDER BY next_at LIMIT ?)`).bind(job.id, t, c.id, t, count).run()).meta.changes;
+    if (formSteps.length) fu = (await env.DB.prepare(`UPDATE outreach SET prev_status = status, status = 'sending', job_id = ?, next_at = NULL, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND next_at IS NOT NULL AND next_at <= ? AND status IN ('sent','submitted','sent_manual') AND step IN (${formSteps.join(',')}) AND lead_id NOT IN ${STOP} ORDER BY next_at LIMIT ?) RETURNING id`).bind(job.id, t, c.id, t, count).all()).results.length;   // RETURNING, not meta.changes: that also counts trigger writes
     // New leads: an even share per variant, each within its sender profile's room today; then fill any space left.
     const groups = variantGroups(c, vs), room = { ...(perSender || {}) };
     let left = count - fu; n = fu;
@@ -917,10 +932,26 @@ export async function runSchedules(env) {
 }
 /** Rows left "sending" by a job that ended: requeue if the job never started, otherwise send to the manual queue to check. */
 export async function settleJobs(env) {
-  const ended = "SELECT id FROM searches WHERE kind = 'outreach' AND status IN ('failed','cancelled','done')";
+  // Driven by the few rows in flight (a small index on status = 'sending'), each checking its own job by id. Every
+  // 10 minutes, so it must not read the outreach table or the list of past runs.
+  const ended = "EXISTS (SELECT 1 FROM searches s WHERE s.id = outreach.job_id AND s.kind = 'outreach' AND s.status IN ('failed','cancelled','done'))";
+  if (!(await env.DB.prepare(`SELECT 1 FROM outreach WHERE status = 'sending' AND ${ended} LIMIT 1`).first())) return;   // the usual case: nothing to settle
   await env.DB.batch([
-    env.DB.prepare(`UPDATE outreach SET status = CASE WHEN step > 1 THEN COALESCE(prev_status, 'sent') ELSE 'queued' END, next_at = CASE WHEN step > 1 THEN ? ELSE next_at END, job_id = NULL WHERE status = 'sending' AND attempt_at IS NULL AND job_id IN (${ended})`).bind(now()),
-    env.DB.prepare(`UPDATE outreach SET status = 'manual', reason = 'interrupted', updated_at = ? WHERE status = 'sending' AND job_id IN (${ended})`).bind(now()),
+    env.DB.prepare(`UPDATE outreach SET status = CASE WHEN step > 1 THEN COALESCE(prev_status, 'sent') ELSE 'queued' END, next_at = CASE WHEN step > 1 THEN ? ELSE next_at END, job_id = NULL WHERE status = 'sending' AND attempt_at IS NULL AND ${ended}`).bind(now()),
+    env.DB.prepare(`UPDATE outreach SET status = 'manual', reason = 'interrupted', updated_at = ? WHERE status = 'sending' AND ${ended}`).bind(now()),
+  ]);
+}
+/** Once a day (the first background run after 3 AM Pacific): recount outreach_counts from the rows themselves, in case
+ *  anything ever changed outreach without its triggers. One pass over outreach a day instead of one per page view. */
+export async function recountDaily(env) {
+  if (ptNow().hour !== 3) return;
+  const day = String(ptMidnight());
+  if ((await env.DB.prepare("SELECT v FROM meta WHERE k = 'counts_recount'").first())?.v === day) return;
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM outreach_counts'),
+    env.DB.prepare('INSERT INTO outreach_counts (campaign_id, k, n) SELECT campaign_id, status, COUNT(*) FROM outreach GROUP BY campaign_id, status'),
+    env.DB.prepare("INSERT INTO outreach_counts (campaign_id, k, n) SELECT campaign_id, '@next', COUNT(*) FROM outreach WHERE next_at IS NOT NULL GROUP BY campaign_id"),
+    env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('counts_recount', ?)").bind(day),
   ]);
 }
 
@@ -1084,27 +1115,30 @@ export async function reviewItem(env, oid, b) {
 
 /* ------------------------------------------------------------------ health alerts */
 /** Problems worth your attention, shown in the app: failed runs, stalled campaigns, a full Manual queue. */
-export async function healthAlerts(env, manual) {
+export async function healthAlerts(env, manual, have = {}) {
   const t = now(), out = [];
   const failed = (await env.DB.prepare(`SELECT s.id, s.error, c.name FROM searches s JOIN campaigns c ON c.id = s.campaign_id WHERE s.kind = 'outreach' AND s.status = 'failed' AND s.finished_at >= ? ORDER BY s.id DESC LIMIT 3`).bind(t - 864e5).all()).results;
   for (const f of failed) {
     const why = /stopped responding|did not start|crashed/i.test(f.error || '') ? 'the robot stopped partway. Leads it hadn\'t reached went back to the queue, and any form caught mid-send is in the Manual queue to check.' : String(f.error || 'unknown error').slice(0, 140);
     out.push({ level: 'bad', key: 'job-' + f.id, text: `A sending run for “${f.name}” stopped early: ${why}`, href: '#campaigns' });
   }
-  const active = (await env.DB.prepare(`SELECT c.*, (SELECT COUNT(*) FROM outreach o WHERE o.campaign_id = c.id AND o.status = 'queued') AS queued,
-      (SELECT MAX(o.sent_at) FROM outreach o WHERE o.campaign_id = c.id) AS last_sent,
-      (SELECT MAX(COALESCE(s.finished_at, s.created_at)) FROM searches s WHERE s.kind = 'outreach' AND s.campaign_id = c.id) AS last_job
-    FROM campaigns c WHERE c.status = 'active' AND COALESCE(c.mode, 'auto') = 'auto'`).all()).results;
-  for (const c of active) {
-    if (!c.queued || !inWindow(c) || (c.start_at && c.start_at > t)) continue;
+  // Stalled automatic campaigns: only the ones inside their sending hours with leads waiting are looked at further.
+  const campaigns = have.campaigns || (await env.DB.prepare("SELECT * FROM campaigns WHERE status = 'active'").all()).results;
+  const counts = have.counts || countsBy((await env.DB.prepare('SELECT campaign_id, k, n FROM outreach_counts WHERE n != 0').all()).results);
+  for (const c of campaigns) {
+    const queued = counts[c.id]?.queued || 0;
+    if (c.status !== 'active' || (c.mode || 'auto') !== 'auto' || !queued || !inWindow(c) || (c.start_at && c.start_at > t)) continue;
     if (await activeJob(env, c.id)) continue;
     const L = await limitsFor(env, c);
     if (L.campaignLeft <= 0 || L.senderLeft <= 0 || L.toolLeft <= 0) continue;
-    const since = Math.max(c.last_sent || 0, c.last_job || 0, c.updated_at || 0);
-    if (t - since > 60 * 60000) out.push({ level: 'warn', key: 'stall-' + c.id, text: `“${c.name}” is in its sending hours with ${c.queued} leads waiting, but nothing has gone out for over an hour.`, href: `#campaign/${c.id}` });
+    // sent_at IS NOT NULL lets MAX() read one entry of the (campaign, sent time) index.
+    const last = await env.DB.prepare(`SELECT (SELECT MAX(sent_at) FROM outreach WHERE campaign_id = ? AND sent_at IS NOT NULL) AS last_sent,
+      (SELECT MAX(COALESCE(finished_at, created_at)) FROM searches WHERE campaign_id = ? AND kind = 'outreach') AS last_job`).bind(c.id, c.id).first();
+    const since = Math.max(last?.last_sent || 0, last?.last_job || 0, c.updated_at || 0);
+    if (t - since > 60 * 60000) out.push({ level: 'warn', key: 'stall-' + c.id, text: `“${c.name}” is in its sending hours with ${queued} leads waiting, but nothing has gone out for over an hour.`, href: `#campaign/${c.id}` });
   }
   // Same count as the Manual queue: only launched campaigns put work there (drafts and paused ones wait).
-  manual ??= (await env.DB.prepare("SELECT COUNT(*) AS n FROM outreach o JOIN campaigns c ON c.id = o.campaign_id WHERE o.status = 'manual' AND c.status = 'active'").first()).n;
+  manual ??= campaigns.reduce((n, c) => n + (c.status === 'active' ? counts[c.id]?.manual || 0 : 0), 0);
   if (manual >= 25) out.push({ level: 'warn', key: 'manual', text: `${manual} forms are waiting in your Manual queue.`, href: '#manual' });
   const paused = (await env.DB.prepare("SELECT id, name, v FROM campaigns c JOIN meta m ON m.k = 'autopause:' || c.id WHERE c.status = 'paused'").all()).results;
   for (const p of paused) { let why = ''; try { why = JSON.parse(p.v).why; } catch { /* plain */ } out.push({ level: 'bad', key: 'autopause-' + p.id, text: `“${p.name}” was paused automatically: ${why}`, href: `#campaign/${p.id}` }); }

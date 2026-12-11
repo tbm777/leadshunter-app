@@ -74,3 +74,9 @@ test('sites the robot cannot send to go to Manual with their reason, once per le
   assert.deepEqual(inserts.map(c => [c.args[1], c.args[2]]), [[1, 'no-contact-form'], [2, 'directory-page'], [3, 'captcha']]);
   for (const c of calls.filter(c => /^\s*UPDATE outreach/.test(c.q))) assert.match(c.q, /IS NOT /);   // only rows that change
 });
+
+test('rows claimed and removed are counted with RETURNING, not meta.changes (it also counts the outreach_counts trigger writes)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/outreach.js', import.meta.url), 'utf8').split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n');
+  assert.equal(/\.meta\.changes/.test(src), false);
+});

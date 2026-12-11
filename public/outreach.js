@@ -71,6 +71,8 @@ const SAMPLE = { name: 'Summit Roofing Co. - #1 Roofer in Austin', city: 'Austin
 export async function loadOutreach() {
   try {
     const r = await A.api('GET', '/api/outreach');
+    // Results per variant come only with a campaign's own page: keep the ones already loaded.
+    for (const c of r.campaigns) { const was = OS.campaigns.find(x => x.id === c.id); if (was?.vstats && !Object.keys(c.vstats || {}).length) c.vstats = was.vstats; }
     OS.senders = r.senders; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true;
     A.renderNav(A.currentView());
   } catch (e) { if (e.status !== 401) console.warn('Outreach unavailable', e); }
@@ -547,7 +549,7 @@ async function refreshCampaign(id, { items = true } = {}) {
     stopPoll(); loadItems(id); loadBatches(id); A.sync(); loadOutreach();
     A.toast(c.job.status === 'failed' ? 'The run failed. See the banner for details.' : c.job.mode === 'test' ? 'Test run finished. Nothing was sent.' : `Run finished: ${contacted(c)} sent in total`, c.job.status === 'failed' ? 'alert' : 'check');
   }
-  if (jobActive(c.job) && !pollT) pollT = setInterval(() => refreshCampaign(id).catch(() => {}), 8000);
+  if (jobActive(c.job) && !pollT) pollT = setInterval(() => { if (!document.hidden) refreshCampaign(id).catch(() => {}); }, 8000);   // no polling while the tab is in the background
   return c;
 }
 function mountCampaign(arg) {
@@ -1580,7 +1582,7 @@ export function install(ctx) {
   Object.assign(ctx.V, { campaigns: campaignsView, campaign: campaignView, manual: manualView, playbook: messagesView, messages: () => { setTimeout(() => { location.replace('#playbook'); }, 0); return loading(); }, senders: sendersView });
   Object.assign(ctx.MOUNT, {
     campaign: mountCampaign,
-    campaigns: () => { if (!pollT && OS.loaded && OS.campaigns.some(c => jobActive(c.job))) pollT = setInterval(() => loadOutreach().then(() => A.currentView() === 'campaigns' && A.render()), 6000); },
+    campaigns: () => { if (!pollT && OS.loaded && OS.campaigns.some(c => jobActive(c.job))) pollT = setInterval(() => { if (!document.hidden) loadOutreach().then(() => A.currentView() === 'campaigns' && A.render()); }, 6000); },
     manual: () => { if (MQ.loaded && !MQ.fresh) { MQ.fresh = true; loadManual().then(() => { MQ.fresh = false; }); } },
     playbook: () => { if (NT.loaded && !NT.fresh && !document.querySelector('.sheet')) { NT.fresh = true; loadNotes().then(() => { NT.fresh = false; }); } },
   });
