@@ -36,15 +36,20 @@ function variantGroups(c, vs) {
     ...vs.map(v => ({ variant: v.variant, sender_id: v.sender_id || c.sender_id, subject: v.subject || c.subject, message: v.message, version: v.msg_version || 1 }))];
 }
 const UNSENT = "campaign_id = ? AND sent_at IS NULL AND step = 1 AND status IN ('queued','manual','failed','skipped')";
-/** Spread unsent leads across the variants (by row id, so it's even and stable) and set the sender each will go out as. */
+/**
+ * Spread unsent leads across the variants (by row id, so it's even and stable) and set the sender each will go out as.
+ * Only rows whose variant or sender actually changes are written: Cloudflare counts every row an UPDATE touches, even when
+ * the value stays the same, and a manual campaign keeps all its leads unsent until you send them, so rewriting them all on
+ * every save used up the daily write limit in minutes.
+ */
 export async function assignVariants(env, cid) {
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(cid).first(); if (!c) return;
   const g = variantGroups(c, await variantsOf(env, cid)), n = g.length;
   const pick = n === 1 ? 'NULL' : `CASE id % ${n} ${g.map((x, i) => `WHEN ${i} THEN '${x.variant}'`).join(' ')} END`;
   const snd = `CASE COALESCE(variant, 'A') ${g.map(x => `WHEN '${x.variant}' THEN ${x.sender_id == null ? 'NULL' : +x.sender_id}`).join(' ')} ELSE ${c.sender_id == null ? 'NULL' : +c.sender_id} END`;
   await env.DB.batch([
-    env.DB.prepare(`UPDATE outreach SET variant = ${pick} WHERE ${UNSENT}`).bind(cid),
-    env.DB.prepare(`UPDATE outreach SET sender_id = ${snd} WHERE campaign_id = ? AND sent_at IS NULL AND status != 'sending'`).bind(cid),
+    env.DB.prepare(`UPDATE outreach SET variant = ${pick} WHERE ${UNSENT} AND variant IS NOT ${pick}`).bind(cid),
+    env.DB.prepare(`UPDATE outreach SET sender_id = ${snd} WHERE campaign_id = ? AND sent_at IS NULL AND status != 'sending' AND sender_id IS NOT ${snd}`).bind(cid),
   ]);
 }
 
@@ -76,12 +81,11 @@ export async function stopSequences(env, leadIds, why) {
 /* ------------------------------------------------------------------ overview */
 export async function outreachOverview(env) {
   const today = ptMidnight();
-  const [snd, cmp, stats, todayQ, manual, jobs, stp, sq, vr, vs] = await env.DB.batch([
+  const [snd, cmp, stats, todayQ, jobs, stp, sq, vr, vs] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM senders WHERE archived = 0 ORDER BY id'),
     env.DB.prepare("SELECT * FROM campaigns WHERE status != 'archived' ORDER BY id DESC"),
     env.DB.prepare('SELECT campaign_id, status, COUNT(*) AS n FROM outreach GROUP BY campaign_id, status'),
     env.DB.prepare(`SELECT campaign_id, COUNT(*) AS n FROM outreach WHERE sent_at >= ? AND status IN ('sent','submitted','sent_manual') GROUP BY campaign_id`).bind(today),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM outreach o JOIN campaigns c ON c.id = o.campaign_id WHERE o.status = 'manual' AND c.status = 'active'"),
     env.DB.prepare("SELECT id, campaign_id, status, params, to_check, checked, created_at, started_at, finished_at, error, run_url FROM searches WHERE kind = 'outreach' AND id IN (SELECT MAX(id) FROM searches WHERE kind = 'outreach' GROUP BY campaign_id)"),
     env.DB.prepare('SELECT * FROM campaign_steps ORDER BY campaign_id, step'),
     env.DB.prepare(SEQ_SQL('')),
@@ -96,12 +100,14 @@ export async function outreachOverview(env) {
   for (const r of stats.results) (by[r.campaign_id] ||= {})[r.status] = r.n;
   const td = Object.fromEntries(todayQ.results.map(r => [r.campaign_id, r.n]));
   const jb = Object.fromEntries(jobs.results.map(j => [j.campaign_id, jobOut(j)]));
+  // The Manual queue count comes from the per-status counts above (launched campaigns only), not a second pass over outreach.
+  const manual = cmp.results.reduce((n, c) => n + (c.status === 'active' ? by[c.id]?.manual || 0 : 0), 0);
   return json({
     senders: snd.results.map(senderOut),
     campaigns: cmp.results.map(c => campaignOut(c, by[c.id] || {}, td[c.id] || 0, jb[c.id] || null, stepsBy[c.id] || [], seqBy[c.id] || {}, varBy[c.id] || [], vstBy[c.id] || [])),
-    manual: manual.results[0].n,
+    manual,
     limits: await limitsSummary(env),
-    alerts: await healthAlerts(env),
+    alerts: await healthAlerts(env, manual),
   });
 }
 function jobOut(j) {
@@ -197,7 +203,8 @@ export async function saveCampaign(env, b, id) {
   const cols = Object.keys(v);
   if (id) await env.DB.prepare(`UPDATE campaigns SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), now(), id).run();
   else id = (await env.DB.prepare(`INSERT INTO campaigns (${cols.join(', ')}, created_at, updated_at) VALUES (${inList(cols.length)}, ?, ?) RETURNING id`).bind(...Object.values(v), now(), now()).first()).id;
-  await assignVariants(env, id);
+  // Only a new campaign or a new sender profile changes who its leads go out as (message and settings edits don't).
+  if (!cur || v.sender_id !== cur.sender_id) await assignVariants(env, id);
   // Switching mode moves waiting leads: manual → all to the manual queue; auto → back to the robot's queue.
   if (cur && v.mode !== (cur.mode || 'auto')) {
     const t = now();
@@ -297,7 +304,7 @@ async function setLeadStatus(env, ids, status, onlyFrom = null) {
 
 /** Add leads. With dry: true, only report what would happen (the confirm step in the app). */
 export async function addLeads(env, id, b) {
-  const c = await env.DB.prepare('SELECT id, status, mode FROM campaigns WHERE id = ?').bind(id).first();
+  const c = await env.DB.prepare('SELECT id, status, mode, sender_id FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
   const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Number.isInteger))].slice(0, 20000);
   if (!ids.length) throw new HttpError(400, 'Select at least one lead.');
@@ -324,15 +331,16 @@ export async function addLeads(env, id, b) {
   }
   const summary = { add: c.mode === 'manual' ? 0 : out.add.length, manual: out.manual.length + (c.mode === 'manual' ? out.add.length : 0), captcha: out.manual.length, mode: c.mode || 'auto', skipped: out.skipped };
   if (b.dry) return json(summary);
-  const t = now();
+  const t = now(), sid = c.sender_id ?? null;
+  // New rows start with the campaign's own sender (variant A), so with no extra variants nothing needs rewriting after.
   const stmts = [
     ...out.add.map(l => c.mode === 'manual'
-      ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?)").bind(id, l.id, l.form_url, t, t)
-      : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?)").bind(id, l.id, l.form_url, t, t)),
-    ...out.manual.map(l => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?)").bind(id, l.id, c.mode === 'manual' ? 'manual' : 'captcha', l.form_url, t, t)),
+      ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?, ?)").bind(id, l.id, l.form_url, sid, t, t)
+      : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)").bind(id, l.id, l.form_url, sid, t, t)),
+    ...out.manual.map(l => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?)").bind(id, l.id, c.mode === 'manual' ? 'manual' : 'captcha', l.form_url, sid, t, t)),
   ];
   for (const part of chunk(stmts, 400)) await env.DB.batch(part);
-  await assignVariants(env, id);
+  await assignVariants(env, id);   // only touches the new rows that belong to variant B, C or D
   await setLeadStatus(env, [...out.add, ...out.manual].map(l => l.id), 1, [0]);
   if (c.status === 'active' && c.mode !== 'manual') ctxTick(env, id);
   return json(summary);
@@ -495,6 +503,9 @@ export async function undoManualSends(env, leadIds) {
 /* ------------------------------------------------------------------ items (campaign results, manual queue, messages) */
 export async function listItems(env, url) {
   const q = url.searchParams, where = [], vals = [];
+  // Just the status of a few items (the Manual queue checks the forms you opened with Fill form when you come back to it).
+  const only = [...new Set((q.get('ids') || '').split(',').map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, 100);
+  if (only.length) return json({ items: (await env.DB.prepare(`SELECT id, status FROM outreach WHERE id IN (${inList(only.length)})`).bind(...only).all()).results });
   const cid = +q.get('campaign') || 0;
   if (cid) { where.push('o.campaign_id = ?'); vals.push(cid); }
   const st = (q.get('status') || '').split(',').filter(s => STATUSES.includes(s));
@@ -962,7 +973,7 @@ export async function reviewItem(env, oid, b) {
 
 /* ------------------------------------------------------------------ health alerts */
 /** Problems worth your attention, shown in the app: failed runs, stalled campaigns, a full Manual queue. */
-export async function healthAlerts(env) {
+export async function healthAlerts(env, manual) {
   const t = now(), out = [];
   const failed = (await env.DB.prepare(`SELECT s.id, s.error, c.name FROM searches s JOIN campaigns c ON c.id = s.campaign_id WHERE s.kind = 'outreach' AND s.status = 'failed' AND s.finished_at >= ? ORDER BY s.id DESC LIMIT 3`).bind(t - 864e5).all()).results;
   for (const f of failed) {
@@ -982,7 +993,7 @@ export async function healthAlerts(env) {
     if (t - since > 60 * 60000) out.push({ level: 'warn', key: 'stall-' + c.id, text: `“${c.name}” is in its sending hours with ${c.queued} leads waiting, but nothing has gone out for over an hour.`, href: `#campaign/${c.id}` });
   }
   // Same count as the Manual queue: only launched campaigns put work there (drafts and paused ones wait).
-  const manual = (await env.DB.prepare("SELECT COUNT(*) AS n FROM outreach o JOIN campaigns c ON c.id = o.campaign_id WHERE o.status = 'manual' AND c.status = 'active'").first()).n;
+  manual ??= (await env.DB.prepare("SELECT COUNT(*) AS n FROM outreach o JOIN campaigns c ON c.id = o.campaign_id WHERE o.status = 'manual' AND c.status = 'active'").first()).n;
   if (manual >= 25) out.push({ level: 'warn', key: 'manual', text: `${manual} forms are waiting in your Manual queue.`, href: '#manual' });
   const paused = (await env.DB.prepare("SELECT id, name, v FROM campaigns c JOIN meta m ON m.k = 'autopause:' || c.id WHERE c.status = 'paused'").all()).results;
   for (const p of paused) { let why = ''; try { why = JSON.parse(p.v).why; } catch { /* plain */ } out.push({ level: 'bad', key: 'autopause-' + p.id, text: `“${p.name}” was paused automatically: ${why}`, href: `#campaign/${p.id}` }); }
