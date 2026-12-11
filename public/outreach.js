@@ -40,8 +40,8 @@ const startLbl = c => scheduled(c) ? `Starts ${new Intl.DateTimeFormat('en-US', 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const hourLbl = h => h === 0 || h === 24 ? '12am' : h === 12 ? '12pm' : h < 12 ? `${h}am` : `${h - 12}pm`;
 function daysLbl(w) {
-  if (w === '0123456') return 'Every day'; if (w === '12345') return 'Mon–Fri';
-  return [...w].map(d => DAYS[+d]).join(', ');
+  if (w === '0123456') return 'Every day'; if (w === '12345') return 'Mon–Fri'; if (w === '06') return 'Sat and Sun';
+  return [...w].sort((a, z) => ((+a + 6) % 7) - ((+z + 6) % 7)).map(d => DAYS[+d]).join(', ');   // the week starts on Monday
 }
 const schedLbl = c => `${daysLbl(c.weekdays)}, ${hourLbl(c.window_start)}–${hourLbl(c.window_end)} PT`;
 const contacted = c => c.counts.sent + c.counts.submitted + c.counts.sent_manual;
@@ -596,7 +596,7 @@ function mountCampaign(arg) {
 /* ------------------------------------------------------------------ add leads (from Leads, or from the campaign page) */
 // Each add makes a batch. From the campaign page you pick where the leads come from (a search, a list, or what's selected
 // on the Leads page) and how many; from the Leads page you pick the campaign. Either way you choose when the batch sends.
-const AC = { ids: [], cid: null, includeContacted: false, summary: null, fixed: false, src: null, limitOn: false, limit: 200, when: 'now', date: '', time: '', name: '', pre: null };
+const AC = { ids: [], cid: null, includeContacted: false, summary: null, fixed: false, src: null, limitOn: false, limit: 200, when: 'now', date: '', time: '', name: '', pre: null, more: false };
 /** Searches and lists that hold leads, newest first, with how many each has (read from the leads already in the browser). */
 function leadSources() {
   const n = new Map(), bump = k => n.set(k, (n.get(k) || 0) + 1);
@@ -623,7 +623,7 @@ function pickSource(v) {
   AC.ids = r.ids; AC.pre = r.pre; AC.name = src && src.v !== 'sel' ? src.name : '';
 }
 export function addToCampaign(ids) {
-  Object.assign(AC, { ids, summary: null, includeContacted: false, fixed: false, src: 'sel', pre: null, limitOn: false, when: 'now', name: '' });
+  Object.assign(AC, { ids, summary: null, includeContacted: false, fixed: false, src: 'sel', pre: null, limitOn: false, when: 'now', name: '', pace: null, more: false });
   if (!OS.loaded) { loadOutreach().then(() => addToCampaign(ids)); return; }
   const live = OS.campaigns.filter(c => c.status !== 'archived');
   AC.cid = live.find(c => c.id === AC.cid)?.id ?? live[0]?.id ?? null;
@@ -632,7 +632,7 @@ export function addToCampaign(ids) {
 }
 /** "Add leads" on a campaign page: stays on the page. */
 function addLeadsFor(c) {
-  Object.assign(AC, { cid: c.id, fixed: true, summary: null, includeContacted: false, limitOn: false, when: 'now' });
+  Object.assign(AC, { cid: c.id, fixed: true, summary: null, includeContacted: false, limitOn: false, when: 'now', pace: null, more: false });
   const srcs = leadSources();
   pickSource(srcs[0]?.v ?? null);
   acModal();
@@ -681,7 +681,8 @@ function acModal() {
       ${c && c.mode !== 'manual' ? `<div class="field"><span class="flabel">When this batch sends</span><div class="acwhen">
         ${whenOpt('now', 'With the campaign', c.status === 'active' ? 'Joins the queue now, at the campaign’s pace.' : 'Sends once you start the campaign.')}
         ${whenOpt('later', 'Start on a date', 'Nothing in this batch goes out before then.', `<div class="st-pick"><input class="input" type="date" id="ac-date" min="${today}" value="${AC.date}" aria-label="Batch start date"><select class="input" id="ac-time" aria-label="Batch start time">${timeOpts(AC.time)}</select><span class="st-tz">Los Angeles time</span></div>`)}
-        ${whenOpt('hold', 'Hold it', 'Waits until you press Start on the batch.')}</div></div>` : ''}
+        ${whenOpt('hold', 'Hold it', 'Waits until you press Start on the batch.')}</div></div>
+      <details class="acmore" ${AC.more ? 'open' : ''}><summary>Its own hours and forms per day <span class="help">optional</span></summary>${paceFields(c, AC.pace || {}, 'ap')}</details>` : ''}
       <div class="acsum" id="ac-sum">${acSumHTML()}</div>` : ''}
       <div class="help" id="ac-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="acgo" ${capped(AC.summary) && capped(AC.summary).add + capped(AC.summary).manual ? '' : 'disabled'}>${acGoLabel()}</button></div></div></div>`;
@@ -705,17 +706,63 @@ async function acSummary() {
 async function acGo() {
   const btn = document.querySelector('[data-o="acgo"]'); btn.disabled = true;
   let batch = { name: AC.name.trim(), when: AC.when };
+  const c0 = OS.campaigns.find(x => x.id === AC.cid);
+  if (c0 && c0.mode !== 'manual' && A.$('#ap-dl')) { const pr = paceRead('ap'); if (pr.error) { A.$('#ac-err').textContent = pr.error; btn.disabled = false; return; } Object.assign(batch, pr.v); }
   if (AC.when === 'later') { batch.start_at = ptToMs(AC.date, AC.time); if (!batch.start_at || batch.start_at < Date.now()) { A.$('#ac-err').textContent = 'Pick a date and time in the future for this batch.'; btn.disabled = false; return; } }
   try {
     const r = await A.api('POST', `/api/campaigns/${AC.cid}/leads`, { ids: AC.ids, includeContacted: AC.includeContacted, limit: AC.limitOn ? AC.limit : null, batch });
     A.closeOverlay(); if (AC.src === 'sel') A.clearSelection(); A.sync(); await loadOutreach();
     const c = OS.campaigns.find(x => x.id === AC.cid);
-    A.toast(`${A.fmt(r.add + r.manual)} leads added to ${c?.name || 'the campaign'}${AC.when === 'hold' ? ' as a held batch' : AC.when === 'later' ? `, starting ${fmtWhen(batch.start_at)}` : ''}`);
+    A.toast(`${A.fmt(r.add + r.manual)} leads added to ${c?.name || 'the campaign'}${AC.when === 'hold' ? ' as a held batch' : AC.when === 'later' ? `, starting ${fmtWhen(batch.start_at)}` : ''}${paceLbl(batch) ? `, sending ${paceLbl(batch)}` : ''}`);
     if (AC.fixed && curCampaign()?.id === AC.cid) { const P = cp(AC.cid); P.items = null; A.render(); loadBatches(AC.cid); }
     else showOpenLink(AC.cid);
   } catch (e) { A.$('#ac-err').textContent = e.message; btn.disabled = false; }
 }
 const fmtWhen = t => `${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(t))} PT`;
+
+/* ------------------------------------------------------------------ a batch's own hours, days and forms per day */
+/** What a batch does differently from its campaign, in a few words ('' when it follows the campaign). */
+function paceLbl(bt) {
+  const out = [];
+  if (bt.window_start != null) out.push(`${hourLbl(bt.window_start)}–${hourLbl(bt.window_end)}`);
+  if (bt.weekdays != null) out.push(daysLbl(bt.weekdays));
+  if (bt.daily_limit != null) out.push(`${A.fmt(bt.daily_limit)} a day`);
+  return out.join(', ');
+}
+/** The three fields; v is { window_start, window_end, weekdays, daily_limit } with null meaning "the campaign's". */
+function paceFields(c, v, pre) {
+  const ownH = v.window_start != null, ownD = v.weekdays != null, days = v.weekdays ?? c.weekdays;
+  return `<div class="bpf">
+    <div class="field"><label class="ck"><input type="checkbox" id="${pre}-oh" ${ownH ? 'checked' : ''}> Its own sending hours <span class="opt-tag">Pacific</span></label>
+      <div class="sset-inline bp-sub" ${ownH ? '' : 'hidden'}><select class="input" id="${pre}-ws" aria-label="From">${hourOpts(v.window_start ?? c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" id="${pre}-we" aria-label="Until">${hourOpts(v.window_end ?? c.window_end, 1, 24)}</select></div>
+      <span class="help bp-def" ${ownH ? 'hidden' : ''}>Same as the campaign: ${hourLbl(c.window_start)}–${hourLbl(c.window_end)}.</span></div>
+    <div class="field"><label class="ck"><input type="checkbox" id="${pre}-od" ${ownD ? 'checked' : ''}> Its own sending days</label>
+      <div class="days bp-sub" role="group" id="${pre}-days" ${ownD ? '' : 'hidden'}>${[1, 2, 3, 4, 5, 6, 0].map(d => `<button type="button" class="${days.includes(String(d)) ? 'on' : ''}" data-ncday="${d}" aria-pressed="${days.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div>
+      <span class="help bp-def" ${ownD ? 'hidden' : ''}>Same as the campaign: ${daysLbl(c.weekdays)}.</span></div>
+    <div class="field"><label for="${pre}-dl">Forms per day from this batch</label><input class="input" id="${pre}-dl" type="number" min="1" max="2000" placeholder="Campaign's pace" value="${v.daily_limit ?? ''}" style="max-width:170px">
+      <span class="help">Leave it empty to share the campaign's ${A.fmt(c.daily_limit)} a day. A number here is spread over the batch's hours and kept free for it. The campaign's ${A.fmt(c.daily_limit)} a day stays the most for everything.</span></div></div>`;
+}
+/** Read the fields back; returns the payload or an error message. */
+function paceRead(pre) {
+  const v = { window_start: null, window_end: null, weekdays: null, daily_limit: null };
+  if (A.$(`#${pre}-oh`)?.checked) {
+    v.window_start = +A.$(`#${pre}-ws`).value; v.window_end = +A.$(`#${pre}-we`).value;
+    if (!(v.window_end > v.window_start)) return { error: 'The sending hours end before they start.' };
+  }
+  if (A.$(`#${pre}-od`)?.checked) {
+    v.weekdays = [...document.querySelectorAll(`#${pre}-days [data-ncday].on`)].map(x => x.dataset.ncday).sort().join('');
+    if (!v.weekdays) return { error: 'Pick at least one sending day.' };
+  }
+  const dl = (A.$(`#${pre}-dl`)?.value || '').trim();
+  if (dl) { v.daily_limit = Math.round(+dl); if (!(v.daily_limit >= 1)) return { error: 'Forms per day has to be 1 or more.' }; }
+  return { v };
+}
+function batchPaceModal(c, bt) {
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Batch hours and pace" style="width:min(500px,100%)">
+    <div class="card-h"><div><h2>Hours and pace for “${A.esc(bt.name)}”</h2><p>Only this batch changes. The rest of the campaign keeps its own schedule.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b">${paceFields(c, bt, 'bp')}<div class="help" id="bp-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="btpaceok" data-bid="${bt.id}">Save</button></div></div></div>`;
+}
 
 /* ------------------------------------------------------------------ batches on the campaign page */
 async function loadBatches(id) {
@@ -741,12 +788,13 @@ function batchesHTML(c) {
     const parts = [bSent(n) && `${A.fmt(bSent(n))} sent`, waiting && `${A.fmt(waiting)} waiting`, n.manual && `${A.fmt(n.manual)} need you`, (n.failed || 0) + (n.skipped || 0) && `${A.fmt((n.failed || 0) + (n.skipped || 0))} failed or skipped`].filter(Boolean);
     const paused = bt.held || (bt.start_at && bt.start_at > Date.now());
     const main = c.mode === 'manual' || !waiting ? '' : paused ? `<button class="btn sm" data-o="btstart" data-bid="${bt.id}">${A.ic('play', 12)}Start now</button>` : `<button class="btn sm ghost" data-o="bthold" data-bid="${bt.id}">Hold</button>`;
-    const menu = P.btMenu === bt.id ? `<div class="menu" role="menu">${c.mode !== 'manual' && waiting ? `<button role="menuitem" data-o="btsched" data-bid="${bt.id}">Schedule a start</button>` : ''}<button role="menuitem" data-o="btrename" data-bid="${bt.id}">${A.ic('edit', 14)}Rename</button>${tot - bSent(n) ? `<button role="menuitem" class="danger" data-o="btremove" data-bid="${bt.id}">${A.ic('trash', 14)}Remove unsent leads</button>` : ''}</div>` : '';
-    return `<div class="btrow"><div class="bt-main"><b>${A.esc(bt.name)}</b><span class="help">Added ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric' }).format(new Date(bt.created_at))} · ${A.fmt(tot)} lead${tot === 1 ? '' : 's'}${parts.length ? ' · ' + parts.join(' · ') : ''}</span></div>
+    const menu = P.btMenu === bt.id ? `<div class="menu" role="menu">${c.mode !== 'manual' && waiting ? `<button role="menuitem" data-o="btsched" data-bid="${bt.id}">Schedule a start</button>` : ''}${c.mode !== 'manual' ? `<button role="menuitem" data-o="btpace" data-bid="${bt.id}">${A.ic('clock', 14)}Hours and pace</button>` : ''}<button role="menuitem" data-o="btrename" data-bid="${bt.id}">${A.ic('edit', 14)}Rename</button>${tot - bSent(n) ? `<button role="menuitem" class="danger" data-o="btremove" data-bid="${bt.id}">${A.ic('trash', 14)}Remove unsent leads</button>` : ''}</div>` : '';
+    const own = c.mode !== 'manual' ? paceLbl(bt) : '';
+    return `<div class="btrow"><div class="bt-main"><b>${A.esc(bt.name)}</b>${own ? `<span class="bt-own">${A.ic('clock', 11)}${A.esc(own)}</span>` : ''}<span class="help">Added ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric' }).format(new Date(bt.created_at))} · ${A.fmt(tot)} lead${tot === 1 ? '' : 's'}${parts.length ? ' · ' + parts.join(' · ') : ''}</span></div>
       <div class="bt-bar seg">${tot ? `<i style="width:${(bSent(n) / tot * 100).toFixed(1)}%;background:var(--ok)"></i><i style="width:${((n.manual || 0) / tot * 100).toFixed(1)}%;background:var(--manual)"></i>` : ''}</div>
       <span class="pill" style="--c:${col}">${st}</span><div class="bt-acts">${main}<div class="kebab"><button class="iconbtn sm" data-o="btmenu" data-bid="${bt.id}" aria-label="More batch actions" aria-haspopup="menu">⋯</button>${menu}</div></div></div>`;
   };
-  return `<div class="card btcard"><div class="card-h"><div><h3>Batches</h3><p class="help" style="margin:2px 0 0">Each time you add leads they form a batch. Hold one or give it its own start date. Forms that need you go to the Manual queue right away.</p></div></div>
+  return `<div class="card btcard"><div class="card-h"><div><h3>Batches</h3><p class="help" style="margin:2px 0 0">Each time you add leads they form a batch. Hold one, give it a start date, or its own hours and forms per day. Forms that need you go to the Manual queue right away.</p></div></div>
     ${bs.map(row).join('')}${earlier ? `<div class="btrow earlier"><div class="bt-main"><b>Added earlier</b><span class="help">${A.fmt(earlier)} lead${earlier === 1 ? '' : 's'} from before batches. They send first.</span></div></div>` : ''}</div>`;
 }
 async function batchOp(c, bid, payload, msg) {
@@ -1316,6 +1364,11 @@ async function onClick(e) {
       if (!at || at < Date.now()) { A.$('#bs-err').textContent = 'Pick a date and time in the future.'; break; }
       b.disabled = true; if (await batchOp(c, +b.dataset.bid, { when: 'later', start_at: at }, `Batch starts ${fmtWhen(at)}.`)) A.closeOverlay(); else b.disabled = false; break;
     }
+    case 'btpace': { const bt = cp(c.id).batches?.find(x => x.id === +b.dataset.bid); if (bt) batchPaceModal(c, bt); break; }
+    case 'btpaceok': {
+      const r = paceRead('bp'); if (r.error) { A.$('#bp-err').textContent = r.error; break; }
+      b.disabled = true; if (await batchOp(c, +b.dataset.bid, r.v, paceLbl(r.v) ? `Batch now sends ${paceLbl(r.v)}.` : 'Batch follows the campaign’s schedule again.')) A.closeOverlay(); else b.disabled = false; break;
+    }
     case 'btrename': { const bt = cp(c.id).batches?.find(x => x.id === +b.dataset.bid); if (bt) batchRenameModal(bt); break; }
     case 'btrenameok': { const name = A.$('#br-name').value.trim(); if (!name) break; b.disabled = true; if (await batchOp(c, +b.dataset.bid, { name }, 'Batch renamed')) A.closeOverlay(); else b.disabled = false; break; }
     case 'btremove': { const bt = cp(c.id).batches?.find(x => x.id === +b.dataset.bid); if (bt) batchRemoveModal(bt); break; }
@@ -1327,7 +1380,7 @@ async function onClick(e) {
     }
     case 'dupcamp': duplicateModal(c); break;
     case 'dupok': { const name = A.$('#dp-name').value.trim(); b.disabled = true; try { await duplicate(+b.dataset.cid, name); } catch (err) { A.$('#dp-err').textContent = err.message; b.disabled = false; } break; }
-    case 'start': startModal(c); break;
+    case 'start': if (c.counts.total && !cp(c.id).batches) await loadBatches(c.id); startModal(c); break;
     case 'startok': {
       const later = A.$('#st-later')?.checked; let start_at = null;
       if (later) { start_at = ptToMs(A.$('#st-date').value, A.$('#st-time').value); if (!start_at || start_at < Date.now()) { A.$('#st-err').textContent = 'Pick a date and time in the future.'; return; } }
@@ -1487,18 +1540,23 @@ function startModal(c) {
   const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date(Date.now() + 864e5));
   const times = []; for (let h = 0; h < 24; h++) for (const m of [0, 30]) times.push(`${String(h).padStart(2, '0')}:${m ? '30' : '00'}`);
   const tl = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
-  const queued = c.counts.queued + c.counts.sending, perDay = perDayFor(c), ss = sendersOf(c), days = Math.ceil(queued / perDay);
+  // Leads in a batch on hold or scheduled for later aren't sent yet, so they're counted apart and left out of the estimate.
+  const waiting = c.counts.queued + c.counts.sending, tn = Date.now(), bs = cp(c.id).batches || [];
+  const later = Math.min(waiting, bs.filter(bt => bt.held || (bt.start_at && bt.start_at > tn)).reduce((a, bt) => a + bWaiting(bt.counts), 0));
+  const ownPaced = bs.filter(bt => !bt.held && !(bt.start_at && bt.start_at > tn) && paceLbl(bt)).length;
+  const queued = waiting - later, perDay = perDayFor(c), ss = sendersOf(c), days = Math.ceil(queued / perDay);
+  const laterLbl = later ? `${A.fmt(later)} more in batches on hold or scheduled` : '';
   const who = ss.length ? `<span class="stm-avs">${ss.slice(0, 4).map(x => `<i title="${A.esc(x.label)}">${A.esc(initials(x))}</i>`).join('')}</span>${ss.length === 1 ? A.esc(ss[0].label) : `${ss.length} profiles`}` : 'No sender yet';
   const tile = (ic, label, value, sub) => `<div class="stm-t"><span class="stm-ic">${A.ic(ic, 15)}</span><div><span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal stm" data-stop role="dialog" aria-label="Start campaign">
     <div class="stm-hero"><button class="btn ghost sm stm-x" data-act="close" aria-label="Close">${A.ic('x')}</button><span class="stm-badge">${A.ic('play', 16)}</span><h2>Ready to start “${A.esc(c.name)}”</h2>
-      <p>${queued ? `${A.fmt(queued)} lead${queued === 1 ? '' : 's'} will get your message, spread across your sending hours.` : 'No leads are waiting yet. Leads you add later go out on this schedule.'}</p></div>
+      <p>${queued ? `${A.fmt(queued)} lead${queued === 1 ? '' : 's'} will get your message, spread across your sending hours.${later ? ` ${A.fmt(later)} more wait in batches on hold or scheduled for later.` : ''}` : later ? `All ${A.fmt(later)} leads are in batches on hold or scheduled for later, so nothing goes out until those start.` : 'No leads are waiting yet. Leads you add later go out on this schedule.'}</p></div>
     <div class="stm-b">
       <div class="stm-grid">
-        ${tile('campaigns', 'Leads waiting', A.fmt(queued), (c.variants || []).length ? `${1 + c.variants.length} message variants` : '')}
+        ${tile('campaigns', 'Ready to send', A.fmt(queued), laterLbl || ((c.variants || []).length ? `${1 + c.variants.length} message variants` : ''))}
         ${tile('senders', 'Sends as', who, ss.length > 1 ? 'Leads shared evenly' : '')}
         ${tile('shield', 'Per day', `Up to ${A.fmt(perDay)}`, perDay < c.daily_limit ? `New profiles warm up first (limit ${A.fmt(c.daily_limit)})` : '')}
-        ${tile('clock', 'Sending hours', A.esc(schedLbl(c)), queued ? `All sent by about ${finishLbl(c, queued, perDay)}${days > 1 ? ` (${days} sending days)` : ''}` : '')}
+        ${tile('clock', 'Sending hours', A.esc(schedLbl(c)), ownPaced ? `${ownPaced} batch${ownPaced === 1 ? ' has its' : 'es have their'} own hours or pace` : queued ? `All sent by about ${finishLbl(c, queued, perDay)}${days > 1 ? ` (${days} sending days)` : ''}` : '')}
       </div>
       <div class="stm-when" role="radiogroup" aria-label="When to start">
         <label class="stm-o on" id="st-o1"><input type="radio" name="stwhen" id="st-now" checked><span class="stm-oic">${A.ic('play', 14)}</span><span><b>Start now</b><small>${inWindowNow(c) ? 'The first forms go out within a few minutes.' : `It's outside your sending hours, so sending begins ${nextWindowLbl(c)}.`}</small></span></label>
@@ -1569,7 +1627,8 @@ function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
-  if (t.name === 'accamp') { AC.cid = +t.value; AC.summary = null; acModal(); acSummary(); return; }
+  if (t.name === 'accamp') { if (A.$('#ap-dl')) { AC.pace = paceRead('ap').v || AC.pace; AC.more = !!document.querySelector('.acmore')?.open; } AC.cid = +t.value; AC.summary = null; acModal(); acSummary(); return; }
+  if (/^(ap|bp)-o[hd]$/.test(t.id)) { const f = t.closest('.field'); f.querySelector('.bp-sub').hidden = !t.checked; f.querySelector('.bp-def').hidden = t.checked; return; }
   const pick = t.closest && t.closest('[data-spick]');
   if (pick) {
     const key = pick.dataset.spick; t.closest('.spchip')?.classList.toggle('on', t.checked);

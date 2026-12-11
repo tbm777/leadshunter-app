@@ -40,3 +40,21 @@ export function paceAllowance({ limit, sent, startH, endH, nowH }) {
 export function allowedNow({ pace, campaignLeft, senderLeft, toolLeft }) {
   return Math.max(0, Math.min(pace, campaignLeft, senderLeft, toolLeft));
 }
+
+/**
+ * Split a profile's forms for the day between the campaigns sending as it, fairly: each campaign wants d forms; a
+ * campaign that wants less than an even share gets what it wants, and what it leaves goes to the others.
+ * users: [{ id, d }] → { id: forms }.
+ */
+export function fairShares(cap, users) {
+  const out = {}, rest = [...users].sort((a, z) => a.d - z.d);
+  let left = Math.max(0, Math.floor(cap));
+  while (rest.length) {
+    const each = Math.floor(left / rest.length);
+    if (rest[0].d <= each) { const u = rest.shift(); out[u.id] = u.d; left -= u.d; continue; }
+    const extra = left - each * rest.length;
+    rest.forEach((u, i) => { out[u.id] = each + (i < extra ? 1 : 0); });
+    break;
+  }
+  return out;
+}
