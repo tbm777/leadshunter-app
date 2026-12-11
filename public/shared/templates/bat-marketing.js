@@ -1,6 +1,6 @@
 // "The Bat Marketing" outreach file. Page 1: the campaign's subject and message. Page 2: the offer.
 // Pure function shared by the app (live preview) and the runner (PDF/PNG). `assets` holds URLs or data URIs.
-const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+export const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 export const ASSETS = { r: 'dmsans-400.woff2', m: 'dmsans-500.woff2', b: 'dmsans-700.woff2', mascot: 'bat-mascot.webp' };
 
 export const DEFAULTS = {
@@ -18,7 +18,7 @@ export const DEFAULTS = {
 };
 
 // Message → paragraphs. A trailing sign-off ("Best,\nDustin\nThe Bat Marketing") gets the name in bold and the company in grey.
-function messageHTML(message) {
+export function messageHTML(message) {
   const paras = String(message || '').replace(/\r/g, '').trim().split(/\n\s*\n/);
   const last = paras[paras.length - 1] || '';
   const lines = last.split('\n').map(s => s.trim()).filter(Boolean);
@@ -84,7 +84,7 @@ export function render(data, a) {
 }
 
 // Long subjects or messages: shrink type until page 1 fits above the footer. Runs inside the rendered page.
-function fit() {
+export function fit() {
   document.fonts.ready.then(() => {
     const p = document.querySelector('.p1'), msg = document.getElementById('msg'), h = document.getElementById('subj'), foot = p.querySelector('.foot');
     const over = () => msg.getBoundingClientRect().bottom > foot.getBoundingClientRect().top - 24;
