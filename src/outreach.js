@@ -317,19 +317,20 @@ export async function addLeads(env, id, b) {
       if (SENT.includes(r.status)) contacted.add(r.lead_id);
     }
   }
-  const out = { add: [], manual: [], skipped: { already: 0, dnc: 0, contacted: 0, noWebsite: 0, profile: 0, noForm: 0 } };
+  // Sites the robot can't send to go to the Manual queue with their reason, so your team can reach them by hand.
+  const out = { add: [], manual: [], skipped: { already: 0, dnc: 0, contacted: 0, noWebsite: 0 }, why: { captcha: 0, profile: 0, noForm: 0 } };
   for (const l of leads) {
     if (l.deleted) continue;
     if (inThis.has(l.id)) out.skipped.already++;
     else if (l.status === 3) out.skipped.dnc++;
     else if (!b.includeContacted && (l.status === 2 || l.status === 4 || contacted.has(l.id))) out.skipped.contacted++;
     else if (!l.website) out.skipped.noWebsite++;
-    else if (l.site_status === 7 || (() => { try { return isSocialHost(new URL(l.website).hostname); } catch { return false; } })()) out.skipped.profile++;
-    else if (l.form_status === 2) out.skipped.noForm++;
-    else if (l.form_status === 1) out.manual.push(l);   // CAPTCHA known from the website check: straight to the manual queue
+    else if (l.site_status === 7 || (() => { try { return isSocialHost(new URL(l.website).hostname); } catch { return false; } })()) { out.why.profile++; out.manual.push([l, 'directory-page']); }
+    else if (l.form_status === 2) { out.why.noForm++; out.manual.push([l, 'no-contact-form']); }
+    else if (l.form_status === 1) { out.why.captcha++; out.manual.push([l, 'captcha']); }   // CAPTCHA known from the website check
     else out.add.push(l);
   }
-  const summary = { add: c.mode === 'manual' ? 0 : out.add.length, manual: out.manual.length + (c.mode === 'manual' ? out.add.length : 0), captcha: out.manual.length, mode: c.mode || 'auto', skipped: out.skipped };
+  const summary = { add: c.mode === 'manual' ? 0 : out.add.length, manual: out.manual.length + (c.mode === 'manual' ? out.add.length : 0), captcha: out.why.captcha, why: out.why, mode: c.mode || 'auto', skipped: out.skipped };
   if (b.dry) return json(summary);
   const t = now(), sid = c.sender_id ?? null;
   // New rows start with the campaign's own sender (variant A), so with no extra variants nothing needs rewriting after.
@@ -337,11 +338,11 @@ export async function addLeads(env, id, b) {
     ...out.add.map(l => c.mode === 'manual'
       ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?, ?)").bind(id, l.id, l.form_url, sid, t, t)
       : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)").bind(id, l.id, l.form_url, sid, t, t)),
-    ...out.manual.map(l => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?)").bind(id, l.id, c.mode === 'manual' ? 'manual' : 'captcha', l.form_url, sid, t, t)),
+    ...out.manual.map(([l, why]) => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?)").bind(id, l.id, why, l.form_url, sid, t, t)),
   ];
   for (const part of chunk(stmts, 400)) await env.DB.batch(part);
   await assignVariants(env, id);   // only touches the new rows that belong to variant B, C or D
-  await setLeadStatus(env, [...out.add, ...out.manual].map(l => l.id), 1, [0]);
+  await setLeadStatus(env, [...out.add.map(l => l.id), ...out.manual.map(([l]) => l.id)], 1, [0]);
   if (c.status === 'active' && c.mode !== 'manual') ctxTick(env, id);
   return json(summary);
 }
@@ -846,7 +847,9 @@ export async function runnerItems(env, s, params) {
   });
 }
 // Skips that are a decision, not a problem: these stay skipped. Every other robot failure or skip goes to the Manual queue.
-const FINAL_SKIPS = ['do not contact', 'replied', 'already contacted', 'skipped by you', 'no-solicitation', 'site did not load'];
+// Skips that stay skipped: the team's own choices (do not contact, replied, contacted, skipped or site down by hand).
+// Everything else the robot couldn't send, a "no solicitation" notice included, goes to the Manual queue with its reason.
+const FINAL_SKIPS = ['do not contact', 'replied', 'already contacted', 'skipped by you', 'site did not load'];
 const toYou = (st, reason) => st === 'failed' || st === 'ready' || (st === 'skipped' && !FINAL_SKIPS.includes(reason));
 const RESULT = { confirmed: 'sent', submitted: 'submitted', manual: 'manual', failed: 'failed', ready: 'ready', skipped: 'skipped' };
 export async function runnerResult(env, s, params, b) {
@@ -884,10 +887,13 @@ export async function runnerResult(env, s, params, b) {
       await logEvent(env, { id: oid, lead_id: o.lead_id, campaign_id: params.campaign_id, step: o.step }, toManual ? 'manual' : 'failed', reason);
     } else if (o) {
       // Failed or skipped by the robot: it's yours to send from the Manual queue (no automatic retry, so no extra runs).
-      const final = toYou(st, b.reason) ? 'manual' : st;
+      // A lead marked do not contact (or replied) while it was being sent never goes to Manual.
+      const stop = !SENT.includes(st) && await env.DB.prepare('SELECT status FROM leads WHERE id = ? AND status IN (3,4)').bind(o.lead_id).first();
+      const final = stop ? 'skipped' : toYou(st, b.reason) ? 'manual' : st;
+      const why = stop ? (stop.status === 3 ? 'do not contact' : 'replied') : reason;
       await env.DB.batch([
         env.DB.prepare('UPDATE outreach SET status = ?, reason = ?, evidence = ?, answers = ?, form_url = COALESCE(?, form_url), sent_at = ?, updated_at = ? WHERE id = ?')
-          .bind(final, final === 'sent' ? null : reason, evidence, answers, formUrl, SENT.includes(final) ? t : null, t, oid),
+          .bind(final, final === 'sent' ? null : why, evidence, answers, formUrl, SENT.includes(final) ? t : null, t, oid),
         env.DB.prepare('UPDATE searches SET checked = checked + 1, heartbeat_at = ? WHERE id = ?').bind(t, s.id),
       ]);
       if (SENT.includes(final)) { await setLeadStatus(env, [o.lead_id], 2, [0, 1]); await afterSent(env, oid, final, evidence); }
