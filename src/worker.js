@@ -58,7 +58,7 @@ async function route(req, env, url, ctx) {
   let mm;
 
   if (p === '/api/bootstrap' && m === 'GET') {
-    ctx.waitUntil(env.DB.prepare("INSERT INTO meta (k, v) VALUES ('origin', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(url.origin).run().catch(() => {}));
+    ctx.waitUntil(env.DB.prepare("INSERT INTO meta (k, v) VALUES ('origin', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE meta.v IS NOT excluded.v").bind(url.origin).run().catch(() => {}));
     return bootstrap(env);
   }
   if (p === '/api/outreach' && m === 'GET') return O.outreachOverview(env);
