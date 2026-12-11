@@ -1217,10 +1217,29 @@ function scoreCard() {
     <div class="card-b"><div class="sc-rows">${SCORE.lines.map(l => `<div class="sc-row"><span>${esc(l.label)}</span><b class="num">${l.value == null ? '—' : esc(String(l.value)) + (l.unit ? ' ' + esc(l.unit) : '')}</b>${tag(l.pass)}<small>${esc(l.note)}</small></div>`).join('')}</div>
     ${st.length ? `<div class="sc-stages"><h6>Where the time goes (typical / slowest 5%)</h6>${st.map(([k, v]) => `<div><span>${label[k] || k}</span><b class="num">${v.p50} s</b><small class="num">${v.p95} s</small></div>`).join('')}</div>` : ''}</div></div>`;
 }
+/** Lead totals for the Usage page, counted from the leads this browser already holds (no Cloudflare reads). */
+function ptMidnight(at = new Date()) {
+  const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(at).split('-').map(Number);
+  const hm = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  for (const off of [8, 7]) { const t = Date.UTC(y, m - 1, d, off); if (hm.format(new Date(t)) === '00:00') return t; }
+  return Date.UTC(y, m - 1, d, 8);
+}
+function leadStats() {
+  const today = ptMidnight(), t = Date.now(), d7 = t - 7 * 864e5, d30 = t - 30 * 864e5, o = { total: 0, today: 0, d7: 0, d30: 0, openForm: 0, captcha: 0 };
+  for (const l of ST.byId.values()) {
+    o.total++;
+    if (l.created_at >= today) o.today++;
+    if (l.created_at >= d7) o.d7++;
+    if (l.created_at >= d30) o.d30++;
+    if (l.form_status === 0) o.openForm++;
+    else if (l.form_status === 1) o.captcha++;
+  }
+  return o;
+}
 function usageHTML() {
   if (USAGE_ERR) return `<div class="banner">${ic('alert', 18)}<div><b>Couldn't load usage</b>${esc(USAGE_ERR)}</div></div>`;
   if (!USAGE) return `<div class="card card-b"><span class="spin"></span>&nbsp; Loading usage…</div>`;
-  const u = USAGE, cf = u.cloudflare || {}, gh = u.github || {}, L = u.leads || {}, T = u.today || {}, lim = u.limits;
+  const u = USAGE, cf = u.cloudflare || {}, gh = u.github || {}, L = leadStats(), T = u.today || {}, lim = u.limits;
   const cfCard = cf.connected ? `<div class="card ucard"><div class="card-h"><div><h3>Cloudflare today</h3><p>Free plan · day ${esc(cf.day || '')} (UTC)</p></div></div><div class="card-b ugrid">
       ${cf.workerRequests != null ? meter('Worker requests', cf.workerRequests, lim.workerRequests, cf.workerErrors ? `${fmt(cf.workerErrors)} errors` : '') : ''}
       ${cf.d1RowsWritten != null ? meter('Database rows written', cf.d1RowsWritten, lim.d1RowsWritten) : ''}

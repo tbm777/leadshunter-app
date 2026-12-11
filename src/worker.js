@@ -35,6 +35,7 @@ export default {
     ctx.waitUntil((async () => {
       await reclaimStale(env);
       await O.settleJobs(env);
+      await O.recountDaily(env);
       // Scheduled runs have no request, so use the address saved when someone last used the app.
       const origin = (await env.DB.prepare("SELECT v FROM meta WHERE k = 'origin'").first())?.v || '';
       await O.runSchedules({ ...env, ORIGIN: origin });
@@ -215,7 +216,9 @@ async function bootstrap(env) {
   const [ind, srch, hid, seq] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM industries ORDER BY position, name COLLATE NOCASE'),
     env.DB.prepare(`SELECT ${SEARCH_COLS} FROM searches WHERE hidden = 0 AND kind != 'outreach' ORDER BY id DESC LIMIT 60`),
-    env.DB.prepare('SELECT id, name FROM searches WHERE hidden = 1 OR id <= (SELECT COALESCE(MIN(id), 0) FROM (SELECT id FROM searches WHERE hidden = 0 AND kind != \'outreach\' ORDER BY id DESC LIMIT 60))'),
+    // Names of lead searches the list above leaves out. kind != 'outreach' uses a small index of lead searches, so the
+    // sending runs (one row each) are never read here.
+    env.DB.prepare('SELECT id, name FROM searches WHERE kind != \'outreach\' AND (hidden = 1 OR id <= (SELECT COALESCE(MIN(id), 0) FROM (SELECT id FROM searches WHERE hidden = 0 AND kind != \'outreach\' ORDER BY id DESC LIMIT 60)))'),
     env.DB.prepare("SELECT CAST(v AS INTEGER) AS v FROM meta WHERE k = 'seq'"),
   ]);
   return json({ industries: ind.results.map(industryOut), searches: srch.results.map(searchOut), hiddenNames: Object.fromEntries(hid.results.map(r => [r.id, r.name])), seq: seq.results[0]?.v || 0, config: configCheck(env), cols: LEAD_COLS });
@@ -757,16 +760,13 @@ async function githubUsage(env) {
   } catch (e) { return { connected: true, error: e.message }; }
 }
 async function usage(env) {
+  // Lead totals are counted in the browser, which already holds every lead: counting them here read the whole table.
   const today = ptMidnight(), t = now();
-  const [leadsQ, searchQ] = await env.DB.batch([
-    env.DB.prepare(`SELECT COUNT(*) AS total, SUM(created_at >= ?) AS today, SUM(created_at >= ?) AS d7, SUM(created_at >= ?) AS d30,
-      SUM(website IS NOT NULL) AS withSite, SUM(form_status = 0) AS openForm, SUM(form_status = 1) AS captcha, SUM(email IS NOT NULL) AS emails FROM leads WHERE deleted = 0`).bind(today, t - 7 * 864e5, t - 30 * 864e5),
-    env.DB.prepare("SELECT SUM(kind = 'search') AS searches, SUM(kind = 'check') AS checkJobs, COALESCE(SUM(CASE WHEN kind != 'outreach' THEN checked END), 0) AS checked, COALESCE(SUM(new_count), 0) AS added, SUM(kind = 'outreach') AS outreachJobs FROM searches WHERE created_at >= ?").bind(today),
-  ]);
+  const searchQ = await env.DB.prepare("SELECT SUM(kind = 'search') AS searches, SUM(kind = 'check') AS checkJobs, COALESCE(SUM(CASE WHEN kind != 'outreach' THEN checked END), 0) AS checked, COALESCE(SUM(new_count), 0) AS added, SUM(kind = 'outreach') AS outreachJobs FROM searches WHERE created_at >= ? AND id > COALESCE((SELECT id FROM searches WHERE created_at < ? ORDER BY id DESC LIMIT 1), 0)").bind(today, today).all();   // walks back from the newest run and stops at yesterday's
   const [cloudflare, github] = await Promise.all([cloudflareUsage(env), githubUsage(env)]);
   return json({
-    at: t, leads: leadsQ.results[0], today: searchQ.results[0],
-    storage: { bytes: leadsQ.meta?.size_after || searchQ.meta?.size_after || null, limit: 500 * 1024 * 1024 },
+    at: t, today: searchQ.results[0],
+    storage: { bytes: searchQ.meta?.size_after || null, limit: 500 * 1024 * 1024 },
     cloudflare, github,
     limits: { workerRequests: 100000, d1RowsRead: 5000000, d1RowsWritten: 100000, kvReads: 100000, kvWrites: 1000 },
   });
