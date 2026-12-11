@@ -6,7 +6,7 @@
 //
 // It builds a fresh local database from migrations/, adds a sender and N leads with open contact forms, then times each
 // step of a normal manual campaign: create it, add the leads, edit the message (the editor saves after each pause in
-// typing), change two settings, and send 10 forms from the Manual queue.
+// typing), change two settings, send 10 forms from the Manual queue, and send one with the browser extension.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -39,8 +39,8 @@ const proxy = await getPlatformProxy({ configPath: CONFIG, persist: { path: join
 const raw = proxy.env.DB;
 
 // A D1 wrapper that adds up meta.rows_written for every statement (first() and raw() go through all() so we see meta).
-let written = 0;
-const add = r => { written += r?.meta?.rows_written || 0; return r; };
+let written = 0, read = 0;
+const add = r => { written += r?.meta?.rows_written || 0; read += r?.meta?.rows_read || 0; return r; };
 const wrap = s => ({
   _s: s,
   bind: (...a) => wrap(s.bind(...a)),
@@ -64,7 +64,7 @@ const leadIds = (await raw.prepare('SELECT id FROM leads ORDER BY id').all()).re
 
 const O = await import('../src/outreach.js');
 const rows = [];
-async function step(label, fn) { const before = written; await fn(); rows.push([label, written - before]); }
+async function step(label, fn) { const w0 = written, r0 = read; await fn(); rows.push([label, written - w0, read - r0]); }
 
 let cid;
 await step('Create the manual campaign', async () => { cid = (await (await O.saveCampaign(env, { name: 'Manual test', sender_id: sender, subject: 'Hello', message: '', mode: 'manual' })).json()).campaign.id; });
@@ -75,10 +75,17 @@ await step('Change 2 settings', async () => { await O.saveCampaign(env, { name: 
 await step('Launch it', () => O.setCampaignStatus(env, cid, { status: 'active' }));
 const oids = (await raw.prepare("SELECT id FROM outreach WHERE campaign_id = ? AND status = 'manual' ORDER BY id LIMIT 10").bind(cid).all()).results.map(r => r.id);
 await step('Send 10 forms from the Manual queue', async () => { for (const oid of oids) await O.itemAction(env, oid, { action: 'sent' }); });
+// The extension path: Fill form only opens the site (nothing reaches Cloudflare); the extension then reports the send once.
+const queue = () => Promise.all([O.listItems(env, new URL('http://x/?status=manual&order=recent&limit=500&tokens=1')), O.outreachOverview(env)]);
+let tok;
+await step('Open the Manual queue', async () => { const [r] = await queue(); tok = (await r.json()).items.find(i => !oids.includes(i.id)); });
+await step('Fill form, extension marks it sent', () => O.extSent(env, { oid: tok.id, token: tok.fill_token, evidence: 'Thank you for your message' }));
+await step('Extension reports the same form again', () => O.extSent(env, { oid: tok.id, token: tok.fill_token, evidence: 'Thank you' }));
+await step('Back to the queue: check the opened form', () => O.listItems(env, new URL(`http://x/?ids=${tok.id}`)));
+await step('Back after 5 minutes: full queue reload', queue);
 
-const total = rows.reduce((s, r) => s + r[1], 0);
-const w = Math.max(...rows.map(r => r[0].length));
-console.log(`\nD1 rows written, manual campaign with ${N} leads\n`);
-for (const [l, n] of rows) console.log(`  ${l.padEnd(w)}  ${String(n).padStart(9)}`);
-console.log(`  ${'Total'.padEnd(w)}  ${String(total).padStart(9)}\n`);
+const w = Math.max(...rows.map(r => r[0].length)), col = n => String(n).padStart(9);
+console.log(`\nD1 rows, manual campaign with ${N} leads\n\n  ${''.padEnd(w)}    written       read`);
+for (const [l, n, r] of rows) console.log(`  ${l.padEnd(w)}  ${col(n)}  ${col(r)}`);
+console.log(`  ${'Total'.padEnd(w)}  ${col(rows.reduce((s, r) => s + r[1], 0))}  ${col(rows.reduce((s, r) => s + r[2], 0))}\n`);
 await proxy.dispose();

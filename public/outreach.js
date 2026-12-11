@@ -745,11 +745,40 @@ async function loadManual() {
     await loadOutreach();   // fresh campaigns and senders: the Fill form link carries them
     const r = await A.api('GET', '/api/outreach/items?status=manual&order=recent&limit=500&tokens=1');
     const cur = MQ.items[MQ.sel]?.id;
-    MQ.items = r.items; MQ.loaded = true;
+    MQ.items = r.items; MQ.loaded = true; MQ.loadedAt = Date.now();
     const keep = MQ.items.findIndex(i => i.id === cur); MQ.sel = keep >= 0 ? keep : Math.min(MQ.sel || 0, Math.max(0, MQ.items.length - 1));
     if (MQ.checked) for (const id of [...MQ.checked]) if (!MQ.items.some(i => i.id === id)) MQ.checked.delete(id);
     if (A.currentView() === 'manual') A.render();
   } catch (e) { A.toast(e.message, 'alert'); } finally { MQ.loading = false; }
+}
+/* Coming back from a site opened with Fill form: ask only about the forms you opened (the extension may have marked them
+   sent) instead of reloading the whole queue and every campaign's counts, which reads every row each time. The full
+   reload still happens when the queue is more than 5 minutes old. */
+function mqOpened() { const it = MQ.items[MQ.sel]; if (it) (MQ.opened ||= new Set()).add(it.id); }
+async function mqCheckOpened() {
+  const ids = [...MQ.opened].slice(-100);
+  const r = await A.api('GET', `/api/outreach/items?ids=${ids.join(',')}`);
+  const still = new Set(r.items.filter(x => x.status === 'manual').map(x => x.id)), cur = MQ.items[MQ.sel]?.id;
+  let gone = 0;
+  for (const id of ids) {
+    if (still.has(id)) continue;
+    MQ.opened.delete(id);
+    const i = MQ.items.findIndex(x => x.id === id); if (i < 0) continue;
+    MQ.items.splice(i, 1); MQ.checked?.delete(id); gone++;
+  }
+  if (!gone) return;
+  const keep = MQ.items.findIndex(x => x.id === cur);
+  MQ.sel = keep >= 0 ? keep : Math.min(MQ.sel || 0, Math.max(0, MQ.items.length - 1));
+  MQ.done = (MQ.done || 0) + gone; OS.manual = Math.max(0, OS.manual - gone); A.renderNav('manual');
+  if (A.currentView() === 'manual') A.render();
+  A.sync();
+}
+function mqBack() {
+  if (document.hidden || A.currentView() !== 'manual' || !MQ.loaded || MQ.fresh) return;
+  const stale = Date.now() - (MQ.loadedAt || 0) > 5 * 60e3;
+  if (!stale && !MQ.opened?.size) return;
+  MQ.fresh = true;
+  (stale ? loadManual() : mqCheckOpened().catch(() => loadManual())).finally(() => { MQ.fresh = false; });
 }
 async function mqAction(act, outcome) {
   const it = MQ.items[MQ.sel]; if (!it) return;
@@ -1301,7 +1330,7 @@ function onKey(e) {
   else if (k === 's') { e.preventDefault(); mqAction('sent'); }
   else if (k === 'r') { const it = MQ.items[MQ.sel], c = it && OS.campaigns.find(x => x.id === it.campaign_id); if (c && c.mode !== 'manual') { e.preventDefault(); mqAction('retry'); } }
   else if (k === 'x') { e.preventDefault(); mqAction('skip'); }
-  else if (k === 'f') { const a = document.querySelector('a.mqopen'); if (a) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); } }
+  else if (k === 'f') { const a = document.querySelector('a.mqopen'); if (a) { e.preventDefault(); mqOpened(); window.open(a.href, '_blank', 'noopener'); } }
 }
 
 /* ------------------------------------------------------------------ lead panel: campaign history */
@@ -1370,7 +1399,8 @@ export function install(ctx) {
   document.addEventListener('touchmove', (e) => { if (ntDrag.started || ntDrag.armed && ntDrag.card) e.preventDefault(); }, { passive: false });
   window.addEventListener('hashchange', () => { stopPoll(); flushSave(); ntFlush(); flushSteps(); });
   document.addEventListener('lh-ext-ready', () => { if (A.currentView() === 'manual' && MQ.loaded) A.render(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && A.currentView() === 'manual' && MQ.loaded && !MQ.fresh) { MQ.fresh = true; loadManual().then(() => { MQ.fresh = false; }); loadOutreach(); } });
+  document.addEventListener('click', (e) => { if (e.target.closest?.('[data-mqopened]')) mqOpened(); }, true);
+  document.addEventListener('visibilitychange', mqBack);
   window.addEventListener('beforeunload', () => { if (pendingSave) navigator.sendBeacon && flushSave(); });
 }
 // Campaigns dot: only for problems with a campaign you haven't dismissed (a full Manual queue already has its own count).

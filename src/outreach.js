@@ -81,12 +81,11 @@ export async function stopSequences(env, leadIds, why) {
 /* ------------------------------------------------------------------ overview */
 export async function outreachOverview(env) {
   const today = ptMidnight();
-  const [snd, cmp, stats, todayQ, manual, jobs, stp, sq, vr, vs] = await env.DB.batch([
+  const [snd, cmp, stats, todayQ, jobs, stp, sq, vr, vs] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM senders WHERE archived = 0 ORDER BY id'),
     env.DB.prepare("SELECT * FROM campaigns WHERE status != 'archived' ORDER BY id DESC"),
     env.DB.prepare('SELECT campaign_id, status, COUNT(*) AS n FROM outreach GROUP BY campaign_id, status'),
     env.DB.prepare(`SELECT campaign_id, COUNT(*) AS n FROM outreach WHERE sent_at >= ? AND status IN ('sent','submitted','sent_manual') GROUP BY campaign_id`).bind(today),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM outreach o JOIN campaigns c ON c.id = o.campaign_id WHERE o.status = 'manual' AND c.status = 'active'"),
     env.DB.prepare("SELECT id, campaign_id, status, params, to_check, checked, created_at, started_at, finished_at, error, run_url FROM searches WHERE kind = 'outreach' AND id IN (SELECT MAX(id) FROM searches WHERE kind = 'outreach' GROUP BY campaign_id)"),
     env.DB.prepare('SELECT * FROM campaign_steps ORDER BY campaign_id, step'),
     env.DB.prepare(SEQ_SQL('')),
@@ -101,12 +100,14 @@ export async function outreachOverview(env) {
   for (const r of stats.results) (by[r.campaign_id] ||= {})[r.status] = r.n;
   const td = Object.fromEntries(todayQ.results.map(r => [r.campaign_id, r.n]));
   const jb = Object.fromEntries(jobs.results.map(j => [j.campaign_id, jobOut(j)]));
+  // The Manual queue count comes from the per-status counts above (launched campaigns only), not a second pass over outreach.
+  const manual = cmp.results.reduce((n, c) => n + (c.status === 'active' ? by[c.id]?.manual || 0 : 0), 0);
   return json({
     senders: snd.results.map(senderOut),
     campaigns: cmp.results.map(c => campaignOut(c, by[c.id] || {}, td[c.id] || 0, jb[c.id] || null, stepsBy[c.id] || [], seqBy[c.id] || {}, varBy[c.id] || [], vstBy[c.id] || [])),
-    manual: manual.results[0].n,
+    manual,
     limits: await limitsSummary(env),
-    alerts: await healthAlerts(env),
+    alerts: await healthAlerts(env, manual),
   });
 }
 function jobOut(j) {
@@ -502,6 +503,9 @@ export async function undoManualSends(env, leadIds) {
 /* ------------------------------------------------------------------ items (campaign results, manual queue, messages) */
 export async function listItems(env, url) {
   const q = url.searchParams, where = [], vals = [];
+  // Just the status of a few items (the Manual queue checks the forms you opened with Fill form when you come back to it).
+  const only = [...new Set((q.get('ids') || '').split(',').map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, 100);
+  if (only.length) return json({ items: (await env.DB.prepare(`SELECT id, status FROM outreach WHERE id IN (${inList(only.length)})`).bind(...only).all()).results });
   const cid = +q.get('campaign') || 0;
   if (cid) { where.push('o.campaign_id = ?'); vals.push(cid); }
   const st = (q.get('status') || '').split(',').filter(s => STATUSES.includes(s));
@@ -969,7 +973,7 @@ export async function reviewItem(env, oid, b) {
 
 /* ------------------------------------------------------------------ health alerts */
 /** Problems worth your attention, shown in the app: failed runs, stalled campaigns, a full Manual queue. */
-export async function healthAlerts(env) {
+export async function healthAlerts(env, manual) {
   const t = now(), out = [];
   const failed = (await env.DB.prepare(`SELECT s.id, s.error, c.name FROM searches s JOIN campaigns c ON c.id = s.campaign_id WHERE s.kind = 'outreach' AND s.status = 'failed' AND s.finished_at >= ? ORDER BY s.id DESC LIMIT 3`).bind(t - 864e5).all()).results;
   for (const f of failed) {
@@ -989,7 +993,7 @@ export async function healthAlerts(env) {
     if (t - since > 60 * 60000) out.push({ level: 'warn', key: 'stall-' + c.id, text: `“${c.name}” is in its sending hours with ${c.queued} leads waiting, but nothing has gone out for over an hour.`, href: `#campaign/${c.id}` });
   }
   // Same count as the Manual queue: only launched campaigns put work there (drafts and paused ones wait).
-  const manual = (await env.DB.prepare("SELECT COUNT(*) AS n FROM outreach o JOIN campaigns c ON c.id = o.campaign_id WHERE o.status = 'manual' AND c.status = 'active'").first()).n;
+  manual ??= (await env.DB.prepare("SELECT COUNT(*) AS n FROM outreach o JOIN campaigns c ON c.id = o.campaign_id WHERE o.status = 'manual' AND c.status = 'active'").first()).n;
   if (manual >= 25) out.push({ level: 'warn', key: 'manual', text: `${manual} forms are waiting in your Manual queue.`, href: '#manual' });
   const paused = (await env.DB.prepare("SELECT id, name, v FROM campaigns c JOIN meta m ON m.k = 'autopause:' || c.id WHERE c.status = 'paused'").all()).results;
   for (const p of paused) { let why = ''; try { why = JSON.parse(p.v).why; } catch { /* plain */ } out.push({ level: 'bad', key: 'autopause-' + p.id, text: `“${p.name}” was paused automatically: ${why}`, href: `#campaign/${p.id}` }); }
