@@ -36,15 +36,20 @@ function variantGroups(c, vs) {
     ...vs.map(v => ({ variant: v.variant, sender_id: v.sender_id || c.sender_id, subject: v.subject || c.subject, message: v.message, version: v.msg_version || 1 }))];
 }
 const UNSENT = "campaign_id = ? AND sent_at IS NULL AND step = 1 AND status IN ('queued','manual','failed','skipped')";
-/** Spread unsent leads across the variants (by row id, so it's even and stable) and set the sender each will go out as. */
+/**
+ * Spread unsent leads across the variants (by row id, so it's even and stable) and set the sender each will go out as.
+ * Only rows whose variant or sender actually changes are written: Cloudflare counts every row an UPDATE touches, even when
+ * the value stays the same, and a manual campaign keeps all its leads unsent until you send them, so rewriting them all on
+ * every save used up the daily write limit in minutes.
+ */
 export async function assignVariants(env, cid) {
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(cid).first(); if (!c) return;
   const g = variantGroups(c, await variantsOf(env, cid)), n = g.length;
   const pick = n === 1 ? 'NULL' : `CASE id % ${n} ${g.map((x, i) => `WHEN ${i} THEN '${x.variant}'`).join(' ')} END`;
   const snd = `CASE COALESCE(variant, 'A') ${g.map(x => `WHEN '${x.variant}' THEN ${x.sender_id == null ? 'NULL' : +x.sender_id}`).join(' ')} ELSE ${c.sender_id == null ? 'NULL' : +c.sender_id} END`;
   await env.DB.batch([
-    env.DB.prepare(`UPDATE outreach SET variant = ${pick} WHERE ${UNSENT}`).bind(cid),
-    env.DB.prepare(`UPDATE outreach SET sender_id = ${snd} WHERE campaign_id = ? AND sent_at IS NULL AND status != 'sending'`).bind(cid),
+    env.DB.prepare(`UPDATE outreach SET variant = ${pick} WHERE ${UNSENT} AND variant IS NOT ${pick}`).bind(cid),
+    env.DB.prepare(`UPDATE outreach SET sender_id = ${snd} WHERE campaign_id = ? AND sent_at IS NULL AND status != 'sending' AND sender_id IS NOT ${snd}`).bind(cid),
   ]);
 }
 
@@ -197,7 +202,8 @@ export async function saveCampaign(env, b, id) {
   const cols = Object.keys(v);
   if (id) await env.DB.prepare(`UPDATE campaigns SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), now(), id).run();
   else id = (await env.DB.prepare(`INSERT INTO campaigns (${cols.join(', ')}, created_at, updated_at) VALUES (${inList(cols.length)}, ?, ?) RETURNING id`).bind(...Object.values(v), now(), now()).first()).id;
-  await assignVariants(env, id);
+  // Only a new campaign or a new sender profile changes who its leads go out as (message and settings edits don't).
+  if (!cur || v.sender_id !== cur.sender_id) await assignVariants(env, id);
   // Switching mode moves waiting leads: manual → all to the manual queue; auto → back to the robot's queue.
   if (cur && v.mode !== (cur.mode || 'auto')) {
     const t = now();
@@ -297,7 +303,7 @@ async function setLeadStatus(env, ids, status, onlyFrom = null) {
 
 /** Add leads. With dry: true, only report what would happen (the confirm step in the app). */
 export async function addLeads(env, id, b) {
-  const c = await env.DB.prepare('SELECT id, status, mode FROM campaigns WHERE id = ?').bind(id).first();
+  const c = await env.DB.prepare('SELECT id, status, mode, sender_id FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
   const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Number.isInteger))].slice(0, 20000);
   if (!ids.length) throw new HttpError(400, 'Select at least one lead.');
@@ -324,15 +330,16 @@ export async function addLeads(env, id, b) {
   }
   const summary = { add: c.mode === 'manual' ? 0 : out.add.length, manual: out.manual.length + (c.mode === 'manual' ? out.add.length : 0), captcha: out.manual.length, mode: c.mode || 'auto', skipped: out.skipped };
   if (b.dry) return json(summary);
-  const t = now();
+  const t = now(), sid = c.sender_id ?? null;
+  // New rows start with the campaign's own sender (variant A), so with no extra variants nothing needs rewriting after.
   const stmts = [
     ...out.add.map(l => c.mode === 'manual'
-      ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?)").bind(id, l.id, l.form_url, t, t)
-      : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?)").bind(id, l.id, l.form_url, t, t)),
-    ...out.manual.map(l => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?)").bind(id, l.id, c.mode === 'manual' ? 'manual' : 'captcha', l.form_url, t, t)),
+      ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?, ?)").bind(id, l.id, l.form_url, sid, t, t)
+      : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)").bind(id, l.id, l.form_url, sid, t, t)),
+    ...out.manual.map(l => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?)").bind(id, l.id, c.mode === 'manual' ? 'manual' : 'captcha', l.form_url, sid, t, t)),
   ];
   for (const part of chunk(stmts, 400)) await env.DB.batch(part);
-  await assignVariants(env, id);
+  await assignVariants(env, id);   // only touches the new rows that belong to variant B, C or D
   await setLeadStatus(env, [...out.add, ...out.manual].map(l => l.id), 1, [0]);
   if (c.status === 'active' && c.mode !== 'manual') ctxTick(env, id);
   return json(summary);
