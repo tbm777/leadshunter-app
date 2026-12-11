@@ -5,10 +5,53 @@ import { checkMessage } from './shared/msgcheck.js';
 // A merge tag button: friendly label, inserts the bracketed tag at the cursor.
 const vchip = (t, attr) => `<button type="button" class="vchip" data-${attr}="[${t}]" title="Insert [${t}]"><span class="vchip-plus">+</span>${t.charAt(0) + t.slice(1).toLowerCase()}</button>`;
 import { render as renderFile, ASSETS } from './shared/templates/bat-marketing.js';
+import { render as renderPlain, ASSETS as PLAIN_ASSETS } from './shared/templates/plain.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
+import { noteMoves } from './shared/order.js';
 
 let A;                       // helpers from app.js
 const OS = { loaded: false, senders: [], campaigns: [], manual: 0 };
+/* Businesses: sender profiles and Playbook notes belong to one. The Sender profiles and Playbook pages show one business
+   at a time (BZ.cur, remembered on this device). A campaign sends for the business its profiles belong to. */
+const BZ = { list: [], cur: +(globalThis.localStorage?.getItem('lh-biz') || 0) };
+function setBiz(list) { if (Array.isArray(list)) BZ.list = list; if (!BZ.list.some(z => z.id === BZ.cur)) BZ.cur = BZ.list[0]?.id || 1; }
+function pickBiz(id) { BZ.cur = id; try { localStorage.setItem('lh-biz', String(id)); } catch { /* private mode */ } }
+const bizName = id => BZ.list.find(z => z.id === id)?.name || '';
+const multiBiz = () => BZ.list.length > 1;
+const bizOfSender = id => OS.senders.find(s => s.id === id)?.business_id;
+/** The business a campaign sends for: the one its sender profiles belong to (null with no profile yet). */
+function campBiz(c) { for (const id of [...campSenderIds(c), ...(c.variants || []).map(v => v.sender_id)]) { const z = id && bizOfSender(id); if (z) return z; } return null; }
+/** Tabs for the Sender profiles and Playbook pages: one per business with how many it has, plus Add business. */
+function bizBar(countOf) {
+  return `<div class="bizbar"><div class="tabs" role="tablist" aria-label="Businesses">${BZ.list.map(z => `<button role="tab" aria-selected="${z.id === BZ.cur}" class="${z.id === BZ.cur ? 'on' : ''}" data-biz="${z.id}">${A.esc(z.name)}<span class="n">${countOf(z.id)}</span></button>`).join('')}</div>
+    <button class="btn sm ghost" data-o="editbiz" title="Rename or delete this business">${A.ic('edit', 13)}Rename</button><button class="btn sm" data-o="newbiz">${A.ic('plus', 13)}Add business</button></div>`;
+}
+function bizModal(z) {
+  const empty = z && !OS.senders.some(s => s.business_id === z.id) && !(NT.loaded && NT.notes.some(n => n.business_id === z.id));
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="${z ? 'Rename business' : 'Add business'}">
+    <div class="card-h"><div><h2>${z ? 'Rename business' : 'Add a business'}</h2><p>${z ? 'Its sender profiles and Playbook notes stay with it.' : 'Sender profiles and Playbook notes are kept per business, and a campaign sends for one business.'}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b"><div class="field"><label for="bz-name">Business name</label><input class="input" id="bz-name" maxlength="60" value="${A.esc(z?.name || '')}" placeholder="e.g. Bright Roofing Co" autocomplete="off"></div>
+      <div class="help" id="bz-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end">${z && BZ.list.length > 1 ? `<button class="btn ghost" data-o="delbiz" data-bid="${z.id}" style="margin-right:auto;color:var(--bad)" ${empty ? '' : 'disabled title="Move or delete its sender profiles and notes first"'}>Delete</button>` : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="savebiz" data-bid="${z?.id || ''}">${z ? 'Save' : 'Add business'}</button></div></div></div>`;
+  setTimeout(() => A.$('#bz-name')?.focus(), 0);
+}
+async function saveBiz(id) {
+  const name = A.$('#bz-name').value.trim();
+  try {
+    const r = await A.api(id ? 'PUT' : 'POST', id ? `/api/businesses/${id}` : '/api/businesses', { name });
+    const i = BZ.list.findIndex(z => z.id === r.business.id); if (i >= 0) BZ.list[i] = r.business; else BZ.list.push(r.business);
+    pickBiz(r.business.id); A.closeOverlay(); A.render(); A.toast(id ? 'Business renamed' : `Added ${r.business.name}`);
+  } catch (e) { A.$('#bz-err').textContent = e.message; }
+}
+/** Whether the campaign's business has its own branded file (otherwise forms that need a file get a plain PDF). */
+const branded = c => { const z = BZ.list.find(x => x.id === (campBiz(c) || BZ.list[0]?.id)); return !z || z.branded; };
+/** Sender options for a select, grouped by business when there's more than one (only one business's with onlyBiz). */
+function senderOpts(selId, onlyBiz) {
+  const opt = s => `<option value="${s.id}" ${s.id === selId ? 'selected' : ''}>${A.esc(s.label)} · ${A.esc(s.email)}</option>`;
+  const ss = OS.senders.filter(s => !onlyBiz || s.business_id === onlyBiz);
+  if (!multiBiz() || onlyBiz) return ss.map(opt).join('');
+  return BZ.list.map(z => { const g = ss.filter(s => s.business_id === z.id); return g.length ? `<optgroup label="${A.esc(z.name)}">${g.map(opt).join('')}</optgroup>` : ''; }).join('');
+}
 const CP = {};               // campaign page state, per open campaign
 const MQ = { items: [], sel: 0, loading: false };
 let pollT = 0;
@@ -78,7 +121,7 @@ export async function loadOutreach() {
     const r = await A.api('GET', '/api/outreach');
     // Results per variant come only with a campaign's own page: keep the ones already loaded.
     for (const c of r.campaigns) { const was = OS.campaigns.find(x => x.id === c.id); if (was?.vstats && !Object.keys(c.vstats || {}).length) c.vstats = was.vstats; }
-    OS.senders = r.senders; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true;
+    setBiz(r.businesses); OS.senders = r.senders; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true;
     A.renderNav(A.currentView());
   } catch (e) { if (e.status !== 401) console.warn('Outreach unavailable', e); }
 }
@@ -136,7 +179,7 @@ function campRow(c) {
   const seg = (v, col) => v ? `<i style="width:${(v / Math.max(1, tot) * 100).toFixed(2)}%;background:${col}"></i>` : '';
   const live = jobActive(c.job);
   return `<a class="camp" href="#campaign/${c.id}">
-    <div><h4>${A.esc(c.name)}</h4><div class="meta">${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}<span>${s ? A.esc(s.label) : '<span style="color:var(--warn)">No sender</span>'}</span>${c.mode === 'manual' ? '<span>You send from the Manual queue</span>' : `<span>${c.daily_limit}/day</span><span>${schedLbl(c)}</span>`}</div></div>
+    <div><h4>${A.esc(c.name)}</h4><div class="meta">${multiBiz() && campBiz(c) ? `<span class="bizlbl">${A.esc(bizName(campBiz(c)))}</span>` : ''}${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}<span>${s ? A.esc(s.label) : '<span style="color:var(--warn)">No sender</span>'}</span>${c.mode === 'manual' ? '<span>You send from the Manual queue</span>' : `<span>${c.daily_limit}/day</span><span>${schedLbl(c)}</span>`}</div></div>
     <div class="prog"><div class="t"><span><b class="num" style="color:var(--ink)">${A.fmt(done)}</b> of ${A.fmt(tot)} contacted</span>${n.manual ? `<span style="color:var(--manual)">${A.fmt(n.manual)} need you</span>` : ''}</div>
       <div class="seg">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(n.failed + n.skipped, 'var(--bad)')}${seg(n.sending, 'var(--warn)')}</div></div>
     <div class="ctoday">${live ? `<span class="okline" style="color:var(--warn)"><span class="spin"></span>${c.job.mode === 'test' ? 'Testing' : 'Sending'} ${c.job.done}/${c.job.total}</span>` : `<b class="num">${A.fmt(c.today)}</b><span> / ${c.daily_limit} today</span>`}</div></a>`;
@@ -153,8 +196,22 @@ function modeOpts(cur, name) {
 /** Pick one or more sender profiles: one chip each, plus a New profile chip. key says where it lives ('nc' or 'settings'). */
 function senderPicker(sel, key) {
   if (!OS.senders.length) return `<div class="spick-empty"><span class="help">No sender profile yet. Forms need your name, email and phone.</span><button type="button" class="btn" data-o="newsender">${A.ic('plus', 13)}Create a profile</button></div>`;
-  return `<div class="spick" data-spick="${key}" role="group" aria-label="Sender profiles">${OS.senders.map(s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}><span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span><i class="spck">${A.ic('check', 11)}</i></label>`; }).join('')}<button type="button" class="spchip spadd" data-o="newsender">${A.ic('plus', 14)}<span class="sptx"><b>New profile</b></span></button></div>
+  return `<div class="spick" data-spick="${key}" role="group" aria-label="Sender profiles">${spickChips(sel)}<button type="button" class="spchip spadd" data-o="newsender">${A.ic('plus', 14)}<span class="sptx"><b>New profile</b></span></button></div>
     <span class="help" data-spickhelp="${key}">${spickHelp(sel.length)}</span>`;
+}
+/** One chip per profile; with several businesses, a heading per business, and once a profile is ticked the other
+ *  businesses' profiles are locked (a campaign sends for one business). */
+function spickChips(sel) {
+  const lock = sel.length ? bizOfSender(sel[0]) : null;
+  const chip = s => { const on = sel.includes(s.id), off = multiBiz() && lock && s.business_id !== lock; return `<label class="spchip ${on ? 'on' : ''} ${off ? 'off' : ''}" data-sbiz="${s.business_id}" ${off ? `title="This campaign sends for ${A.esc(bizName(lock))}"` : ''}><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''}><span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span><i class="spck">${A.ic('check', 11)}</i></label>`; };
+  if (!multiBiz()) return OS.senders.map(chip).join('');
+  return BZ.list.map(z => { const g = OS.senders.filter(s => s.business_id === z.id); return g.length ? `<div class="spgrp">${A.esc(z.name)}</div>${g.map(chip).join('')}` : ''; }).join('');
+}
+/** After a tick: lock or unlock the other businesses' chips. */
+function spickLock(pick) {
+  if (!multiBiz()) return;
+  const first = pick.querySelector('input:checked'), lock = first ? +first.closest('.spchip').dataset.sbiz : null;
+  pick.querySelectorAll('.spchip[data-sbiz]').forEach(l => { const off = !!lock && +l.dataset.sbiz !== lock; l.classList.toggle('off', off); l.querySelector('input').disabled = off; l.title = off ? `This campaign sends for ${bizName(lock)}` : ''; });
 }
 const spickHelp = n => (n > 1 ? `Leads are shared evenly between the ${n} profiles, so no single profile sends too many.` : 'Pick more than one to share the leads between them, so no single profile sends too many.');
 /** The ticked profiles, keeping the order they had (the first one is the main profile) and adding new ticks at the end. */
@@ -165,7 +222,7 @@ function pickedSenders(key, before = []) {
 const hourOpts = (sel, from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${hourLbl(h)}</option>`).join('');
 /** New campaign: one screen with the name, sender profiles, forms per day and sending hours. The message comes next. */
 function newCampaignModal(then, st = {}) {
-  const sel = st.senders || (OS.senders[0] ? [OS.senders[0].id] : []);
+  const first = OS.senders.find(s => s.business_id === BZ.cur) || OS.senders[0], sel = st.senders || (first ? [first.id] : []);
   const days = st.weekdays ?? '12345';
   NC.order = [...sel];
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal ncm" data-stop role="dialog" aria-label="New campaign">
@@ -377,7 +434,7 @@ function messageTab(c) {
       <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
         ${isA && sendersOf(c).length > 1
           ? `<div class="field"><span class="flabel">Send as</span><div class="sset-inline"><span class="help" style="flex:1">The campaign's ${sendersOf(c).length} profiles, sharing the leads evenly: ${A.esc(sendersOf(c).map(x => x.label).join(', '))}</span><button class="btn" data-ctab="settings">Change</button></div></div>`
-          : `<div class="field"><label for="m-sender">Send as</label><div class="sset-inline"><select class="input" id="m-sender">${isA ? '<option value="">Choose a sender profile</option>' : `<option value="">Same as the campaign${sendersOf(c).length ? ` (${A.esc(sendersOf(c).map(x => x.label).join(', '))})` : ''}</option>`}${OS.senders.map(s => `<option value="${s.id}" ${s.id === (isA ? c.sender_id : v.sender_id) ? 'selected' : ''}>${A.esc(s.label)} · ${A.esc(s.email)}</option>`).join('')}</select><button class="btn" data-o="newsender">${A.ic('plus', 13)}New</button></div></div>`}
+          : `<div class="field"><label for="m-sender">Send as</label><div class="sset-inline"><select class="input" id="m-sender">${isA ? '<option value="">Choose a sender profile</option>' : `<option value="">Same as the campaign${sendersOf(c).length ? ` (${A.esc(sendersOf(c).map(x => x.label).join(', '))})` : ''}</option>`}${senderOpts(isA ? c.sender_id : v.sender_id, isA && !(c.variants || []).some(x => x.sender_id) ? null : campBiz(c))}</select><button class="btn" data-o="newsender">${A.ic('plus', 13)}New</button></div></div>`}
         <div class="field"><label for="m-subj">Subject</label><input class="input big" id="m-subj" data-msave value="${A.esc(v.subject)}" maxlength="200" placeholder="${isA ? 'Quick question about [Company Name]' : A.esc(c.subject ? `Same as A: ${c.subject}` : 'Same as variant A')}"></div>
         <div class="field"><div class="row" style="justify-content:space-between"><label for="m-body">Message</label><span class="help num" id="m-count">${v.message.length} characters</span></div>
           <textarea class="input mbody" id="m-body" data-msave maxlength="5000" placeholder="Hi [Company Name] team,&#10;&#10;…&#10;&#10;Best,&#10;Your name&#10;Your company">${A.esc(v.message)}</textarea></div>
@@ -397,9 +454,9 @@ function renderPreview(c) {
   A.$('#pv-who').textContent = lead === SAMPLE ? 'Sample business' : `${cleanCompanyName(lead.name)}${leads.length > 1 ? ` · ${P.previewIdx + 1}/${leads.length}` : ''}`;
   const s = personalize(subj, lead), m = personalize(body, lead);
   if (P.previewMode === 'file') {
-    const assets = Object.fromEntries(Object.entries(ASSETS).map(([k, f]) => [k, `/templates/assets/${f}`]));
+    const plain = !branded(c), assets = Object.fromEntries(Object.entries(plain ? PLAIN_ASSETS : ASSETS).map(([k, f]) => [k, `/templates/assets/${f}`]));
     el.innerHTML = `<div class="pvfile"><div class="pvscale"><iframe title="File preview" sandbox="allow-scripts" id="pv-frame"></iframe></div></div><p class="help" style="margin:10px 0 0">Uploaded only when a form requires a file. Image-only forms get page 1 as an image.</p>`;
-    const fr = A.$('#pv-frame'); fr.srcdoc = renderFile({ subject: s, message: m }, assets);
+    const fr = A.$('#pv-frame'), snd = senderOf(c), ep = snd ? engineProfile(snd) : {}; fr.srcdoc = plain ? renderPlain({ subject: s, message: m, brand: ep.company, website: ep.website }, assets) : renderFile({ subject: s, message: m }, assets);
     scalePreview();
   } else {
     const snd = A.$('#m-body') ? vSender(c, curVar(c)) : senderOf(c);
@@ -524,9 +581,10 @@ async function saveSteps(c) {
 }
 async function playbookPicker(c) {
   if (!NT.loaded) await loadNotes();
+  const zb = campBiz(c), notes = NT.notes.filter(n => !zb || n.business_id === zb);
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Use from Playbook">
-    <div class="card-h"><div><h2>Use from Playbook</h2><p>Copies the note's subject and message into this step.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <div class="card-b" style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto">${NT.notes.length ? NT.notes.map(n => `<button class="opt sm pbpick" data-pbnote="${n.id}"><div style="text-align:left"><b>${A.esc(n.title || 'Untitled')}</b><span>${A.esc((n.subject || n.body || '').replace(/\s+/g, ' ').slice(0, 90))}</span></div></button>`).join('') : '<p class="help" style="margin:0">Your Playbook is empty. Write notes there first.</p>'}</div></div></div>`;
+    <div class="card-h"><div><h2>Use from Playbook</h2><p>Copies the note's subject and message into this step.${zb && multiBiz() ? ` Notes from ${A.esc(bizName(zb))}.` : ''}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto">${notes.length ? notes.map(n => `<button class="opt sm pbpick" data-pbnote="${n.id}"><div style="text-align:left"><b>${A.esc(n.title || 'Untitled')}</b><span>${A.esc((n.subject || n.body || '').replace(/\s+/g, ' ').slice(0, 90))}</span></div></button>`).join('') : `<p class="help" style="margin:0">${zb && multiBiz() ? `No Playbook notes for ${A.esc(bizName(zb))} yet.` : 'Your Playbook is empty.'} Write notes there first.</p>`}</div></div></div>`;
 }
 
 /* settings tab */
@@ -546,7 +604,7 @@ function settingsTab(c) {
       </div>
       <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>`)}
     ${sec('Attachment', 'Only for forms that require a file.', `
-      <div class="sfile"><div class="sfile-ic">${A.ic('copy', 18)}</div><div><b>The Bat Marketing</b><span>PDF with your message and offer</span></div><button class="btn sm" data-o="previewfile">Preview</button></div>`)}
+      <div class="sfile"><div class="sfile-ic">${A.ic('copy', 18)}</div><div>${branded(c) ? `<b>${A.esc(bizName(campBiz(c) || 1) || 'The Bat Marketing')}</b><span>PDF with your message and offer</span>` : `<b>Plain PDF</b><span>Your subject and message, with your company and website</span>`}</div><button class="btn sm" data-o="previewfile">Preview</button></div>`)}
     ${sec('Duplicate campaign', 'A new draft with the same message, follow-ups, variants, sender profiles and schedule.', `<div><button class="btn" data-o="dupcamp">${A.ic('copy', 14)}Duplicate</button></div>`)}
     ${sec('Delete campaign', 'Removes the campaign and its results.', `<div><button class="btn danger-out" data-o="delcamp">${A.ic('trash', 14)}Delete campaign</button></div>`, 'sset-danger')}
   </div>`;
@@ -1011,16 +1069,18 @@ const NT = { notes: [], loaded: false, sel: null, q: '', tag: 'all' };
 const NOTE_TAGS = [['idea', 'Idea', 'var(--info)'], ['draft', 'Draft', 'var(--warn)'], ['ready', 'Ready', 'var(--ok)'], ['flow', 'Flow', 'var(--manual)']];
 const byOrder = (a, z) => (z.pinned - a.pinned) || (a.position - z.position) || (z.id - a.id);
 const tagOf = k => NOTE_TAGS.find(t => t[0] === k) || NOTE_TAGS[0];
-async function loadNotes() { try { NT.notes = (await A.api('GET', '/api/notes')).notes; NT.loaded = true; if (NT.sel == null && NT.notes[0]) NT.sel = NT.notes[0].id; if (A.currentView() === 'playbook') A.render(); } catch (e) { A.toast(e.message, 'alert'); } }
-const ntFiltered = () => { const q = NT.q.trim().toLowerCase(); return NT.notes.filter(n => (NT.tag === 'all' || n.tag === NT.tag) && (!q || `${n.title} ${n.subject} ${n.body}`.toLowerCase().includes(q))); };
+async function loadNotes() { try { const r = await A.api('GET', '/api/notes'); setBiz(r.businesses); NT.notes = r.notes; NT.loaded = true; if (NT.sel == null && NT.notes[0]) NT.sel = NT.notes[0].id; if (A.currentView() === 'playbook') A.render(); } catch (e) { A.toast(e.message, 'alert'); } }
+const ntMine = () => NT.notes.filter(n => n.business_id === BZ.cur);
+const ntFiltered = () => { const q = NT.q.trim().toLowerCase(); return ntMine().filter(n => (NT.tag === 'all' || n.tag === NT.tag) && (!q || `${n.title} ${n.subject} ${n.body}`.toLowerCase().includes(q))); };
 // A slight, stable tilt per note so the board looks like real paper.
 const tilt = id => (((id * 37) % 7) - 3) * 0.55;
 function messagesView() {
   if (!NT.loaded) { loadNotes(); return loading(); }
-  const list = ntFiltered();
+  const list = ntFiltered(), mine = ntMine();
   return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Playbook</h1><p>Your outreach playbook: angles, message drafts and follow-up flows. When one's ready, send it to a campaign in one click.</p></div>
     <div class="row"><button class="btn primary" data-o="newnote">${A.ic('plus')}New note</button></div></div>
-  ${NT.notes.length ? `<div class="desk-bar"><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search notes" value="${A.esc(NT.q)}" autocomplete="off"></div>
+  ${bizBar(id => NT.notes.filter(n => n.business_id === id).length)}
+  ${mine.length ? `<div class="desk-bar"><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search notes" value="${A.esc(NT.q)}" autocomplete="off"></div>
       <div class="tabs" id="nt-tabs">${ntTabs()}</div></div>
     <div class="desk" id="nt-list">${ntList()}</div>`
   : `<div class="desk desk-empty">
@@ -1028,7 +1088,7 @@ function messagesView() {
       ${[['Missed calls angle', 'idea', 'When a homeowner calls and nobody picks up, they call the next contractor…'], ['Website refresh pitch', 'draft', 'I spotted a few quick wins on your website that could bring you more calls…'], ['3-touch follow-up flow', 'flow', 'Day 1: contact form, website angle\nDay 4: follow-up\nDay 9: last touch']].map(([t, g, b], i) => `<button class="paper" data-o="newnote" data-title="${t}" data-ntype="${g}" data-body="${A.esc(b)}" style="--tilt:${[1.2, -0.8, 1.6][i]}deg"><span class="tape" style="--tape:${tagOf(g)[2]}"></span><b class="hand">${t}</b><p>${A.esc(b)}</p><span class="stamp" style="--c:${tagOf(g)[2]}">${tagOf(g)[1]}</span></button>`).join('')}
     </div><p class="help" style="text-align:center;margin-top:-6px">Pick a starter or a blank page. Merge tags like [Company Name] work here too.</p>`}`;
 }
-const ntTabs = () => [['all', 'All'], ...NOTE_TAGS].map(([k, l]) => `<button class="${NT.tag === k ? 'on' : ''}" data-nttag="${k}">${l}<span class="n">${k === 'all' ? NT.notes.length : NT.notes.filter(n => n.tag === k).length}</span></button>`).join('');
+const ntTabs = () => { const mine = ntMine(); return [['all', 'All'], ...NOTE_TAGS].map(([k, l]) => `<button class="${NT.tag === k ? 'on' : ''}" data-nttag="${k}">${l}<span class="n">${k === 'all' ? mine.length : mine.filter(n => n.tag === k).length}</span></button>`).join(''); };
 function ntList() {
   setTimeout(() => { const t = A.$('#nt-tabs'); if (t) t.innerHTML = ntTabs(); }, 0);   // stage counts follow every change
   const list = ntFiltered();
@@ -1059,7 +1119,7 @@ function ntEditor() {
     <div class="sticky" style="--tilt:${tilt(n.id + 3) + 2}deg"><span class="sticky-h hand">Notes</span><textarea id="nt-memo" class="hand" placeholder="The angle, who it's for, what worked…">${A.esc(n.memo || '')}</textarea></div>
     <div class="sheet-bar">
       <div class="stamps">${NOTE_TAGS.map(([k, l, c]) => `<button class="stamp ${n.tag === k ? 'on' : ''}" style="--c:${c}" data-notetag="${k}">${l}</button>`).join('')}</div>
-      <div class="row" style="gap:6px"><button class="iconbtn" data-o="pinnote" title="${n.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="Pin">${n.pinned ? '📌' : '📍'}</button><button class="iconbtn" data-o="delnote" title="Delete" aria-label="Delete note">${A.ic('trash', 15)}</button><button class="btn" data-o="notecopy">${A.ic('copy', 14)}Copy</button><button class="btn primary" data-o="notetocamp" ${n.body.trim() ? '' : 'disabled'}>${A.ic('campaigns', 14)}Use in a campaign</button></div>
+      <div class="row" style="gap:6px">${multiBiz() ? `<select class="input sm" id="nt-biz" aria-label="Business" title="Move this note to another business">${BZ.list.map(z => `<option value="${z.id}" ${z.id === n.business_id ? 'selected' : ''}>${A.esc(z.name)}</option>`).join('')}</select>` : ''}<button class="iconbtn" data-o="pinnote" title="${n.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="Pin">${n.pinned ? '📌' : '📍'}</button><button class="iconbtn" data-o="delnote" title="Delete" aria-label="Delete note">${A.ic('trash', 15)}</button><button class="btn" data-o="notecopy">${A.ic('copy', 14)}Copy</button><button class="btn primary" data-o="notetocamp" ${n.body.trim() ? '' : 'disabled'}>${A.ic('campaigns', 14)}Use in a campaign</button></div>
     </div></div></div>`;
 }
 function openNote(id) { NT.sel = id; A.$('#overlay').innerHTML = ntEditor(); setTimeout(() => A.$('#nt-body')?.focus(), 0); }
@@ -1078,7 +1138,7 @@ async function ntFlush(extra) {
   catch (e) { A.toast(e.message, 'alert'); }
 }
 function noteToCampaignModal(n) {
-  const live = OS.campaigns.filter(c => c.status !== 'archived');
+  const live = OS.campaigns.filter(c => c.status !== 'archived' && (!campBiz(c) || campBiz(c) === n.business_id));
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Use in a campaign">
     <div class="card-h"><div><h2>Use “${A.esc(n.title || 'this note')}” in a campaign</h2><p>Replaces the campaign's subject and message. Sends already made keep the version they used.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:8px">
@@ -1125,15 +1185,17 @@ async function ntPointerUp() {
   d.ghost.remove(); d.card.classList.remove('paper-placeholder'); document.body.classList.remove('dragging-notes');
   ntDrag.justDropped = true; setTimeout(() => { ntDrag.justDropped = false; }, 60);
   const ids = [...document.querySelectorAll('.desk .paper[data-note]')].map(x => +x.dataset.note);
-  ids.forEach((id, i) => { const n = NT.notes.find(x => x.id === id); if (n) n.position = i; });
+  const items = noteMoves(NT.notes, ids);
+  for (const [id, pos] of items) { const n = NT.notes.find(x => x.id === id); if (n) n.position = pos; }
   NT.notes.sort(byOrder); d.card = null;
   A.$('#nt-list').innerHTML = ntList();   // pinned notes stay first
-  try { await A.api('PUT', '/api/notes/order', { ids: NT.notes.map(n => n.id) }); } catch (e) { A.toast(e.message, 'alert'); }
+  if (items.length) try { await A.api('PUT', '/api/notes/order', { items }); } catch (e) { A.toast(e.message, 'alert'); }
 }
 
 /* ------------------------------------------------------------------ sender profiles */
 function sendersView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'senders' && A.render()); return loading(); }
+  const mine = OS.senders.filter(s => s.business_id === BZ.cur);
   const camps = id => OS.campaigns.filter(c => (campSenderIds(c).includes(id) || (c.variants || []).some(v => v.sender_id === id)) && c.status !== 'archived');
   const row = (icon, val, auto, label) => `<div class="spc-row"><span class="spc-ic" title="${label}">${A.ic(icon, 15)}</span><span class="spc-v ${auto ? 'auto' : ''}">${A.esc(val)}</span>${auto ? '<span class="spc-auto" title="Empty in your profile, so forms get this default">auto</span>' : ''}</div>`;
   const card = s => {
@@ -1167,8 +1229,9 @@ function sendersView() {
     <div><span class="spc-hi">${A.ic('building', 14)}</span><b>When a form asks</b><small>Company, website and address</small></div>
     <div><span class="spc-hi">${A.ic('shield', 14)}</span><b>Never blank</b><small>Empty fields get a safe default, marked <em>auto</em></small></div>
   </div>
-  <div class="spcs">${OS.senders.map(card).join('')}
-    <button class="spc spc-add" data-o="newsender"><span class="spc-plus">${A.ic('plus', 20)}</span><b>New profile</b><span>Another name or brand to send as</span></button></div>`;
+  ${bizBar(id => OS.senders.filter(s => s.business_id === id).length)}
+  <div class="spcs">${mine.map(card).join('')}
+    <button class="spc spc-add" data-o="newsender"><span class="spc-plus">${A.ic('plus', 20)}</span><b>New profile</b><span>${mine.length ? 'Another name to send as' : 'The first profile'} for ${A.esc(bizName(BZ.cur))}</span></button></div>`;
 }
 const fbHint = (k, s) => SENDER_FALLBACKS[k] ? SENDER_FALLBACKS[k].hint(s) : '';
 function senderDrawer(s = {}, onSaved) {
@@ -1185,13 +1248,15 @@ function senderDrawer(s = {}, onSaved) {
     <section><h5>Questions the form asks that aren't in your profile</h5><span class="help" style="margin-top:-4px">The robot answers these so a form never fails for a missing value. Your subject and message come from the campaign.</span>
       <dl class="fblist">${OTHER_FIELDS.map(([k, v]) => `<div><dt>${A.esc(k)}</dt><dd>${A.esc(v)}</dd></div>`).join('')}</dl></section>
     <section><h5>Profile name</h5>${f('label', 'Shown in the app', s.company || 'e.g. The Bat Marketing')}</section>
+    ${multiBiz() ? `<section><h5>Business</h5><div class="field"><label for="sp-biz">Sends for</label><select class="input" id="sp-biz">${BZ.list.map(z => `<option value="${z.id}" ${z.id === (s.business_id || BZ.cur) ? 'selected' : ''}>${A.esc(z.name)}</option>`).join('')}</select><span class="help">Campaigns pick profiles from one business.</span></div></section>` : ''}
     <div class="help" id="sp-err" style="color:var(--bad);padding:0 20px"></div>
     <div class="drawer-foot">${s.id ? `<button class="btn ghost" data-o="delsender" data-sid="${s.id}" style="margin-right:auto;color:var(--bad)">Delete</button>` : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="savesender" data-sid="${s.id || ''}">${s.id ? 'Save changes' : 'Create profile'}</button></div></div></div>`;
-  senderDrawer.onSaved = onSaved;
+  senderDrawer.onSaved = onSaved; senderDrawer.biz = s.business_id || BZ.cur;
   setTimeout(() => A.$('#sp-first_name')?.focus(), 0);
 }
 async function saveSender(id) {
   const b = {}; for (const k of ['first_name', 'last_name', 'email', 'phone', 'company', 'website', 'address', 'city', 'state', 'zip', 'label']) b[k] = A.$('#sp-' + k).value;
+  if (A.$('#sp-biz')) b.business_id = +A.$('#sp-biz').value; else if (!id) b.business_id = senderDrawer.biz || BZ.cur;
   const btn = document.querySelector('[data-o="savesender"]'); btn.disabled = true;
   try {
     const r = await A.api(id ? 'PUT' : 'POST', id ? `/api/senders/${id}` : '/api/senders', b);
@@ -1239,6 +1304,8 @@ async function onClick(e) {
     if (P.step === 1) { A.$('#m-subj').value = n.subject || A.$('#m-subj').value; A.$('#m-body').value = n.body; queueSave(c); }
     else { const st = c.steps.find(x => x.step === P.step); st.subject = n.subject || st.subject; st.message = n.body; A.$('#c-tab').innerHTML = tabHTML(c); queueSteps(c, true); }
     renderPreview(c); A.toast(`Used “${n.title || 'note'}”`); return; }
+  const bzt = t.closest('[data-biz]');
+  if (bzt) { pickBiz(+bzt.dataset.biz); NT.tag = 'all'; NT.q = ''; A.render(); return; }
   const tab = t.closest('[data-ctab]');
   if (tab) { const c = curCampaign(); if (!c) return; await flushSave(); flushSteps(); cp(c.id).tab = tab.dataset.ctab; A.render(); return; }
   const flt = t.closest('[data-ofilter]');
@@ -1286,11 +1353,15 @@ async function onClick(e) {
   const c = curCampaign();
   switch (b.dataset.o) {
     case 'newcamp': newCampaignModal(); break;
+    case 'newbiz': bizModal(); break;
+    case 'editbiz': bizModal(BZ.list.find(z => z.id === BZ.cur)); break;
+    case 'savebiz': saveBiz(+b.dataset.bid || 0); break;
+    case 'delbiz': try { await A.api('DELETE', `/api/businesses/${+b.dataset.bid}`); BZ.list = BZ.list.filter(z => z.id !== +b.dataset.bid); setBiz(); pickBiz(BZ.cur); A.closeOverlay(); A.render(); A.toast('Business deleted'); } catch (err) { A.$('#bz-err').textContent = err.message; } break;
     case 'newcampok': createCampaign(); break;
     case 'newsender': {
       // From the New campaign form: make the profile, then show the form again with it ticked.
-      if (A.$('#nc-name')) { const st = ncState(), then = newCampaignModal.then; senderDrawer({}, s => { NC.order = [...st.senders, s.id]; newCampaignModal(then, { ...st, senders: NC.order }); }); break; }
-      senderDrawer({}, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { senders: [...campSenderIds(c), s.id] }).then(() => A.render())) : null); break;
+      if (A.$('#nc-name')) { const st = ncState(), then = newCampaignModal.then; senderDrawer({ business_id: bizOfSender(st.senders[0]) || BZ.cur }, s => { NC.order = [...st.senders, s.id]; newCampaignModal(then, { ...st, senders: NC.order }); }); break; }
+      senderDrawer(c ? { business_id: campBiz(c) || BZ.cur } : {}, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { senders: [...campSenderIds(c), s.id] }).then(() => A.render())) : null); break;
     }
     case 'addvariant': await variantOp(c, 'add'); break;
     case 'mqmore': MQ.more = !MQ.more; mqRender(['detail']); break;
@@ -1405,7 +1476,7 @@ async function onClick(e) {
     case 'previewfile': { const P = cp(c.id); P.tab = 'message'; P.previewMode = 'file'; A.render(); setTimeout(() => document.querySelector('.pvcard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100); break; }
     case 'reviewnoconf': { const P = cp(c.id); P.tab = 'leads'; P.filter = 'noconf'; P.items = null; A.render(); break; }
     case 'newnote': {
-      try { const r = await A.api('POST', '/api/notes', { title: b.dataset.title || '', tag: b.dataset.ntype || 'idea', body: b.dataset.body || '' }); NT.notes.unshift(r.note); NT.notes.sort(byOrder); NT.tag = 'all'; NT.q = ''; A.render(); openNote(r.note.id); setTimeout(() => (b.dataset.title ? A.$('#nt-body') : A.$('#nt-title'))?.focus(), 0); }
+      try { const r = await A.api('POST', '/api/notes', { title: b.dataset.title || '', tag: b.dataset.ntype || 'idea', body: b.dataset.body || '', business_id: BZ.cur }); NT.notes.unshift(r.note); NT.notes.sort(byOrder); NT.tag = 'all'; NT.q = ''; A.render(); openNote(r.note.id); setTimeout(() => (b.dataset.title ? A.$('#nt-body') : A.$('#nt-title'))?.focus(), 0); }
       catch (err) { A.toast(err.message, 'alert'); }
       break;
     }
@@ -1423,7 +1494,7 @@ async function onClick(e) {
       const n = NT.notes.find(x => x.id === NT.sel), v = document.querySelector('[name="ntcamp"]:checked')?.value; b.disabled = true;
       try {
         let cid;
-        if (v === 'new') { const r = await A.api('POST', '/api/campaigns', { name: n.title || 'New campaign', sender_id: OS.senders[0]?.id || null, subject: n.subject || DEFAULT_SUBJECT, message: n.body }); cid = r.campaign.id; upsertCampaign(r.campaign); }
+        if (v === 'new') { const r = await A.api('POST', '/api/campaigns', { name: n.title || 'New campaign', sender_id: OS.senders.find(s => s.business_id === n.business_id)?.id || null, subject: n.subject || DEFAULT_SUBJECT, message: n.body }); cid = r.campaign.id; upsertCampaign(r.campaign); }
         else { cid = +v; const r = await A.api('PUT', `/api/campaigns/${cid}`, { ...(n.subject ? { subject: n.subject } : {}), message: n.body }); upsertCampaign(r.campaign); }
         A.closeOverlay(); cp(cid).tab = 'message'; location.hash = `#campaign/${cid}`; A.toast('Message added to the campaign');
       } catch (err) { A.$('#ntc-err').textContent = err.message; b.disabled = false; }
@@ -1569,10 +1640,11 @@ function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
+  if (t.id === 'nt-biz') { const to = +t.value; ntFlush({ business_id: to }).then(() => { if (NT.notes.find(x => x.id === NT.sel)?.business_id !== to) return; A.closeOverlay(); A.render(); A.toast(`Moved to ${bizName(to)}`); }); return; }
   if (t.name === 'accamp') { AC.cid = +t.value; AC.summary = null; acModal(); acSummary(); return; }
   const pick = t.closest && t.closest('[data-spick]');
   if (pick) {
-    const key = pick.dataset.spick; t.closest('.spchip')?.classList.toggle('on', t.checked);
+    const key = pick.dataset.spick; t.closest('.spchip')?.classList.toggle('on', t.checked); spickLock(pick);
     if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); const h = A.$('[data-spickhelp="nc"]'); if (h) h.textContent = spickHelp(NC.order.length); return; }
     if (key === 'settings' && c) {
       const next = pickedSenders('settings', campSenderIds(c));
