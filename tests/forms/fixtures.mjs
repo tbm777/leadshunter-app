@@ -643,9 +643,9 @@ FIXTURES.push(
     html: () => layout('Peak Roofing', basic('button-bound-recaptcha', '', '<button type="submit" class="g-recaptcha" data-sitekey="x" data-callback="onSubmit" style="width:320px;height:60px">Send Message</button>')),
   },
   {
-    id: 'newsletter-captcha', industry: 'Dentist', note: 'A visible reCAPTCHA belongs to the footer newsletter form, not the contact form: the contact form must be sent', mode: 'html',
+    id: 'footer-form-captcha', industry: 'Dentist', note: 'A visible reCAPTCHA belongs to the footer newsletter form, not the contact form: the contact form must be sent', mode: 'html',
     req: ['name', 'email', 'message'],
-    html: () => layout('Maple Dental', `${basic('newsletter-captcha')}<div style="height:900px"></div><footer><form action="/newsletter" method="post"><label>Newsletter email<input type="email" name="nl"></label>
+    html: () => layout('Maple Dental', `${basic('footer-form-captcha')}<div style="height:900px"></div><footer><form action="/newsletter" method="post"><label>Newsletter email<input type="email" name="nl"></label>
       <div class="g-recaptcha" data-sitekey="x" style="width:304px;height:78px;border:1px solid #ccc"></div><button>Subscribe</button></form></footer>`),
   },
   {

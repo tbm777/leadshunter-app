@@ -66,10 +66,12 @@ function scanInPage(prevMax) {
     if (f.some(e => e.type === 'email' || /mail/i.test(e.name + labelOf(e)))) s += 3;
     if (f.some(e => e.type === 'tel' || /phone/i.test(e.name + labelOf(e)))) s += 2;
     s += Math.min(4, text.length);
-    if (root.getAttribute && (root.getAttribute('role') === 'search' || /search/i.test(root.className + ' ' + (root.action || '')))) s -= 20;
+    // Only the action's path says what the form is for: the site's own address ("researchpros.com") never does.
+    const act = (() => { try { return root.tagName === 'FORM' && root.getAttribute('action') ? new URL(root.getAttribute('action'), location.href).pathname : ''; } catch { return ''; } })();
+    if (root.getAttribute && (root.getAttribute('role') === 'search' || /search/i.test(root.className + ' ' + act))) s -= 20;
     if (f.length === 1 && /search|^s$|^q$/i.test(f[0].name || f[0].type)) s -= 20;
     if (f.length <= 2 && !f.some(e => e.tagName === 'TEXTAREA') && f.some(e => e.type === 'email') && !f.some(e => /name/i.test(e.name + labelOf(e)))) s -= 8; // newsletter
-    if (/newsletter|subscribe|login|sign.?in|password/i.test((root.className || '') + ' ' + (root.id || '') + ' ' + (root.action || ''))) s -= 10;
+    if (/newsletter|subscribe|login|sign.?in|password/i.test((root.className || '') + ' ' + (root.id || '') + ' ' + act)) s -= 10;
     if (f.some(e => e.type === 'password')) s -= 30;
     // A contact form always has somewhere to write a message (possibly on a later step). Without one it's a signup, login or newsletter form.
     const all = fieldsIn(root);
