@@ -1634,6 +1634,6 @@ installSelects();
 installOutreach({
   $, esc, fmt, ic, api, toast, closeOverlay, whenPT, ST, V, MOUNT, TITLES, CRUMBS, NAV_ACTIVE, render, renderNav, sync: () => sync(),
   openLead: (id) => { if (ST.byId.has(id)) leadDrawer(id); else toast('This lead is no longer in your list.', 'alert'); },
-  currentView: () => CURRENT_VIEW, currentArg: () => CURRENT_ARG, clearSelection: () => { L$.sel.clear(); if ($('#vt')) { renderSel(); renderRows(); } },
+  selection: () => [...L$.sel], currentView: () => CURRENT_VIEW, currentArg: () => CURRENT_ARG, clearSelection: () => { L$.sel.clear(); if ($('#vt')) { renderSel(); renderRows(); } },
 });
 boot();

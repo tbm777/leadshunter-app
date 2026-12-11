@@ -12,7 +12,7 @@ function fakeEnv(rows = {}) {
   const sql = [], calls = [];
   const stmt = (q, args = []) => ({
     bind: (...a) => stmt(q, a),
-    first: async () => { sql.push(q); calls.push({ q, args }); if (/FROM campaigns WHERE id/.test(q)) return { ...CAMPAIGN }; if (/FROM senders WHERE id/.test(q)) return { id: 7 }; if (/RETURNING CAST/.test(q)) return { v: 100 + (args[0] || 0) }; return null; },
+    first: async () => { sql.push(q); calls.push({ q, args }); if (/FROM campaigns WHERE id/.test(q)) return { ...CAMPAIGN }; if (/FROM senders WHERE id/.test(q)) return { id: 7 }; if (/RETURNING CAST/.test(q)) return { v: 100 + (args[0] || 0) }; if (/INSERT INTO campaign_batches/.test(q)) return { id: 5 }; return null; },
     all: async () => {
       sql.push(q); calls.push({ q, args });
       for (const [k, v] of Object.entries(rows)) if (q.includes(k)) return { results: v };

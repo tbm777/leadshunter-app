@@ -343,23 +343,118 @@ export async function addLeads(env, id, b) {
     else if (l.form_status === 1) { out.why.captcha++; out.manual.push([l, 'captcha']); }   // CAPTCHA known from the website check
     else out.add.push(l);
   }
-  const summary = { add: c.mode === 'manual' ? 0 : out.add.length, manual: out.manual.length + (c.mode === 'manual' ? out.add.length : 0), captcha: out.why.captcha, why: out.why, mode: c.mode || 'auto', skipped: out.skipped };
+  // "Only the first N": robot-ready leads (an open contact form found) first, so a capped batch sends the most forms.
+  const available = out.add.length + out.manual.length;
+  const limit = Math.floor(+b.limit) > 0 ? Math.floor(+b.limit) : null;
+  if (limit && available > limit) {
+    const ready = out.add.filter(l => l.form_status === 0), other = out.add.filter(l => l.form_status !== 0);
+    const pick = [...ready, ...other, ...out.manual.map(([l]) => l)].slice(0, limit), keep = new Set(pick.map(l => l.id));
+    out.add = out.add.filter(l => keep.has(l.id));
+    out.manual = out.manual.filter(([l]) => keep.has(l.id));
+    out.why = { captcha: 0, profile: 0, noForm: 0 };
+    for (const [, why] of out.manual) out.why[why === 'captcha' ? 'captcha' : why === 'no-contact-form' ? 'noForm' : 'profile']++;
+  }
+  const summary = { add: c.mode === 'manual' ? 0 : out.add.length, manual: out.manual.length + (c.mode === 'manual' ? out.add.length : 0), captcha: out.why.captcha, why: out.why, mode: c.mode || 'auto', skipped: out.skipped, available, limited: available - out.add.length - out.manual.length };
   if (b.dry) return json(summary);
   const t = now(), sid = c.sender_id ?? null;
+  if (!out.add.length && !out.manual.length) return json({ ...summary, batch: null });
+  // The batch these leads arrive in, with its start: with the campaign (default), on a date, or held.
+  const bt = batchStart(b.batch);
+  const batch = await env.DB.prepare('INSERT INTO campaign_batches (campaign_id, name, start_at, held, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id')
+    .bind(id, str(b.batch?.name, 80) || `Added ${ptDateLbl(t)}`, bt.start_at, bt.held, t).first();
+  const bid = batch.id;
   // New rows start with the campaign's own sender (variant A), so with no extra variants nothing needs rewriting after.
   const stmts = [
     ...out.add.map(l => c.mode === 'manual'
-      ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?, ?)").bind(id, l.id, l.form_url, sid, t, t)
-      : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)").bind(id, l.id, l.form_url, sid, t, t)),
-    ...out.manual.map(([l, why]) => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?)").bind(id, l.id, why, l.form_url, sid, t, t)),
+      ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, l.form_url, sid, bid, t, t)
+      : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, l.form_url, sid, bid, t, t)),
+    ...out.manual.map(([l, why]) => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, why, l.form_url, sid, bid, t, t)),
   ];
-  for (const part of chunk(stmts, 400)) await env.DB.batch(part);
+  const oids = [];
+  for (const part of chunk(stmts, 400)) for (const r of await env.DB.batch(part)) for (const x of r?.results || []) oids.push(x.id);
+  // One write records the batch's id range (it's what lets a run read only this batch's rows).
+  if (oids.length) await env.DB.prepare('UPDATE campaign_batches SET first_id = ?, last_id = ?, added = ? WHERE id = ?').bind(oids.reduce((a, x) => Math.min(a, x)), oids.reduce((a, x) => Math.max(a, x)), oids.length, bid).run();
+  else await env.DB.prepare('DELETE FROM campaign_batches WHERE id = ?').bind(bid).run();
+  summary.batch = oids.length ? bid : null;
   await assignVariants(env, id);   // only touches the new rows that belong to variant B, C or D
   await setLeadStatus(env, [...out.add.map(l => l.id), ...out.manual.map(([l]) => l.id)], 1, [0]);
   if (c.status === 'active' && c.mode !== 'manual') ctxTick(env, id);
   return json(summary);
 }
 function ctxTick(env, id) { env.CTX?.waitUntil(env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first().then(c => c && tickCampaign(env, c)).catch(() => {})); }
+
+/* ------------------------------------------------------------------ batches */
+/** A batch's start from the request: { when: 'now' | 'later' | 'hold', start_at }. Defaults to sending with the campaign. */
+export function batchStart(x = {}) {
+  if (x?.when === 'hold' || x?.held === true) return { start_at: null, held: 1 };
+  if (x?.when === 'later' || x?.start_at) {
+    const at = Math.floor(+x.start_at);
+    if (!(at > now() - 60e3) || at > now() + 366 * 864e5) throw new HttpError(400, 'Pick a start time in the future for this batch.');
+    return { start_at: at, held: 0 };
+  }
+  return { start_at: null, held: 0 };
+}
+const ptDateLbl = t => new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric' }).format(new Date(t));
+/** Can the robot send this batch's leads at time t? */
+export const batchOpen = (bt, t) => !bt.held && !(bt.start_at && bt.start_at > t);
+/**
+ * Where a sending run may claim queued leads, oldest first: leads added before batches existed, then each open batch by
+ * its id range. A held or scheduled batch is left out entirely, so its leads are never read while they wait.
+ * Each part is { batch: id | null, lo, hi } (outreach ids, inclusive).
+ */
+export function claimPlan(batches, t) {
+  const firsts = batches.map(x => x.first_id).filter(v => v != null);
+  const plan = [{ batch: null, lo: 0, hi: firsts.length ? Math.min(...firsts) - 1 : Number.MAX_SAFE_INTEGER }];
+  for (const bt of [...batches].sort((a, z) => a.id - z.id)) if (batchOpen(bt, t)) plan.push({ batch: bt.id, lo: bt.first_id ?? 0, hi: bt.last_id ?? Number.MAX_SAFE_INTEGER });
+  return plan;
+}
+async function batchesOf(env, cid) { return (await env.DB.prepare('SELECT * FROM campaign_batches WHERE campaign_id = ? ORDER BY id').bind(cid).all()).results; }
+const batchOut = (bt, counts = {}) => ({ id: bt.id, name: bt.name, start_at: bt.start_at || null, held: !!bt.held, added: bt.added || 0, created_at: bt.created_at, counts });
+/** A campaign's batches with their progress. Each count reads only that batch's id range (one row per lead in it). */
+export async function listBatches(env, id) {
+  const bs = await batchesOf(env, id);
+  if (!bs.length) return json({ batches: [] });
+  const res = await env.DB.batch(bs.map(bt => env.DB.prepare('SELECT status, COUNT(*) AS n FROM outreach WHERE campaign_id = ? AND id BETWEEN ? AND ? AND batch_id = ? GROUP BY status').bind(id, bt.first_id ?? 0, bt.last_id ?? 0, bt.id)));
+  return json({ batches: bs.map((bt, i) => batchOut(bt, Object.fromEntries(res[i].results.map(r => [r.status, r.n])))).reverse() });
+}
+/** Hold, start now, schedule or rename a batch: one row written, whatever the batch's size. */
+export async function saveBatch(env, id, bid, b) {
+  const bt = await env.DB.prepare('SELECT * FROM campaign_batches WHERE id = ? AND campaign_id = ?').bind(bid, id).first();
+  if (!bt) throw new HttpError(404, 'Batch not found.');
+  const v = { name: b.name !== undefined ? (str(b.name, 80) || bt.name) : bt.name, start_at: bt.start_at, held: bt.held };
+  if (b.when !== undefined) Object.assign(v, batchStart(b));
+  await env.DB.prepare('UPDATE campaign_batches SET name = ?, start_at = ?, held = ? WHERE id = ?').bind(v.name, v.start_at, v.held, bid).run();
+  if (b.when === 'now') ctxTick(env, id);
+  // Only this batch's own row changed, so send it back without recounting leads (the page keeps the counts it has).
+  return json({ batch: batchOut({ ...bt, ...v }, null) });
+}
+/** Take a batch's leads that haven't been sent out of the campaign (sent ones and their follow-ups stay). */
+export async function removeBatch(env, id, bid) {
+  const bt = await env.DB.prepare('SELECT * FROM campaign_batches WHERE id = ? AND campaign_id = ?').bind(bid, id).first();
+  if (!bt) throw new HttpError(404, 'Batch not found.');
+  const r = await env.DB.prepare("DELETE FROM outreach WHERE campaign_id = ? AND id BETWEEN ? AND ? AND batch_id = ? AND sent_at IS NULL AND step = 1 AND status IN ('queued','manual','failed','skipped') RETURNING lead_id").bind(id, bt.first_id ?? 0, bt.last_id ?? 0, bid).all();
+  const leadIds = r.results.map(x => x.lead_id);
+  await setLeadStatus(env, leadIds, 0, [1]);
+  if (!(await env.DB.prepare('SELECT 1 FROM outreach WHERE campaign_id = ? AND id BETWEEN ? AND ? AND batch_id = ? LIMIT 1').bind(id, bt.first_id ?? 0, bt.last_id ?? 0, bid).first()))
+    await env.DB.prepare('DELETE FROM campaign_batches WHERE id = ?').bind(bid).run();
+  return json({ removed: leadIds.length });
+}
+
+/* ------------------------------------------------------------------ duplicate */
+/** A new draft campaign with the same message, variants, follow-ups, sender and schedule. No leads are copied. */
+export async function duplicateCampaign(env, id, b) {
+  const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first();
+  if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
+  const t = now(), name = str(b.name, 80) || `${c.name} (copy)`.slice(0, 80);
+  if (c.sender_id && !(await env.DB.prepare('SELECT id FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) c.sender_id = null;
+  const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, subject, message, file_template, mode, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, c.sender_id, c.subject, c.message, c.file_template, c.mode || 'auto', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO campaign_steps (campaign_id, step, channel, delay_days, subject, message) SELECT ?, step, channel, delay_days, subject, message FROM campaign_steps WHERE campaign_id = ?').bind(nc.id, id),
+    env.DB.prepare('INSERT INTO campaign_variants (campaign_id, variant, subject, message, sender_id, msg_version) SELECT ?, variant, subject, message, sender_id, 1 FROM campaign_variants WHERE campaign_id = ?').bind(nc.id, id),
+  ]);
+  return getCampaign(env, nc.id);
+}
 
 export async function removeItems(env, id, b) {
   const oids = [...new Set((b.ids || []).map(Number).filter(Number.isInteger))].slice(0, 5000);
@@ -399,6 +494,7 @@ export async function deleteCampaign(env, id, b) {
     env.DB.prepare('DELETE FROM variant_messages WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM meta WHERE k = ?').bind('autopause:' + id),
     env.DB.prepare('UPDATE searches SET campaign_id = NULL WHERE campaign_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM campaign_batches WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM campaigns WHERE id = ?').bind(id),
   ]);
   return json({ ok: true, freed: free.length });
@@ -696,10 +792,16 @@ async function startJob(env, c, mode, count, perSender = null) {
     // New leads: an even share per variant, each within its sender profile's room today; then fill any space left.
     const groups = variantGroups(c, vs), room = { ...(perSender || {}) };
     let left = count - fu; n = fu;
+    // Queued leads in open batches only (oldest first); each part reads just its own id range.
+    const plan = claimPlan(await batchesOf(env, c.id), t);
     const claim = async (g, k) => {
-      if (k <= 0) return 0;
-      const got = (await env.DB.prepare("UPDATE outreach SET status = 'sending', job_id = ?, msg_version = ?, sender_id = ?, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND status = 'queued' AND COALESCE(variant, 'A') = ? ORDER BY id LIMIT ?) RETURNING id")
-        .bind(job.id, g.version, g.sender_id, t, c.id, g.variant, k).all()).results.length;
+      let got = 0;
+      for (const seg of plan) {
+        if (k - got <= 0) break;
+        const where = seg.batch == null ? 'batch_id IS NULL' : 'batch_id = ?';
+        got += (await env.DB.prepare(`UPDATE outreach SET status = 'sending', job_id = ?, msg_version = ?, sender_id = ?, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND status = 'queued' AND id BETWEEN ? AND ? AND ${where} AND COALESCE(variant, 'A') = ? ORDER BY id LIMIT ?) RETURNING id`)
+          .bind(job.id, g.version, g.sender_id, t, c.id, seg.lo, seg.hi, ...(seg.batch == null ? [] : [seg.batch]), g.variant, k - got).all()).results.length;   // RETURNING counts only outreach rows
+      }
       if (perSender && g.sender_id in room) room[g.sender_id] -= got;
       left -= got; n += got; return got;
     };
@@ -736,7 +838,10 @@ export async function runCampaign(env, id, b) {
     count = Math.min(count || 5, L.campaignLeft, L.senderLeft, L.toolLeft, BATCH * 5);
   }
   const r = await startJob(env, c, mode, count, mode === 'send' ? (await limitsFor(env, c)).perSender : null);
-  if (r.empty) throw new HttpError(409, 'Nothing queued. Add leads to this campaign first.');
+  if (r.empty) {
+    const waiting = mode === 'send' && (await batchesOf(env, id)).some(bt => !batchOpen(bt, now()));
+    throw new HttpError(409, waiting ? 'Nothing is ready to send: the leads still queued are in a batch on hold or scheduled for later. Start that batch first.' : 'Nothing queued. Add leads to this campaign first.');
+  }
   if (r.error) throw new HttpError(r.error.startsWith('A run') ? 409 : 502, r.error);
   return getCampaign(env, id);
 }

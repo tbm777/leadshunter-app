@@ -150,8 +150,9 @@ function newCampaignModal(then) {
     <div class="card-h"><div><h2>New campaign</h2><p>You can change everything later.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
       <div class="field"><label for="nc-name">Name</label><input class="input big" id="nc-name" placeholder="e.g. Roofers, missed calls" autocomplete="off"></div>
-      <div class="field"><label for="nc-sender">Send as</label>${OS.senders.length ? `<select class="input" id="nc-sender">${OS.senders.map(s => `<option value="${s.id}">${A.esc(s.label)} · ${A.esc(s.email)}</option>`).join('')}</select>` : `<div class="help">No sender profile yet. You can add one in Settings after creating the campaign.</div>`}</div>
-      <div class="field"><span class="flabel">How it sends</span>${modeOpts('auto', 'ncmode')}</div>
+      ${OS.campaigns.length ? `<div class="field"><label for="nc-from">Start from</label><select class="input" id="nc-from"><option value="">A blank campaign</option>${OS.campaigns.map(x => `<option value="${x.id}">A copy of “${A.esc(x.name)}”</option>`).join('')}</select><span class="help" id="nc-fromhelp" hidden>Copies the message, follow-ups, variants, sender and schedule. Leads and results aren’t copied.</span></div>` : ''}
+      <div id="nc-blank" style="display:flex;flex-direction:column;gap:14px"><div class="field"><label for="nc-sender">Send as</label>${OS.senders.length ? `<select class="input" id="nc-sender">${OS.senders.map(s => `<option value="${s.id}">${A.esc(s.label)} · ${A.esc(s.email)}</option>`).join('')}</select>` : `<div class="help">No sender profile yet. You can add one in Settings after creating the campaign.</div>`}</div>
+      <div class="field"><span class="flabel">How it sends</span>${modeOpts('auto', 'ncmode')}</div></div>
       <div class="help" id="nc-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="newcampok">Create campaign</button></div></div></div>`;
   newCampaignModal.then = then;
@@ -162,6 +163,13 @@ async function createCampaign() {
   const name = A.$('#nc-name').value.trim(), btn = document.querySelector('[data-o="newcampok"]');
   if (!name) { A.$('#nc-err').textContent = 'Give it a name.'; return; }
   btn.disabled = true;
+  const from = +(A.$('#nc-from')?.value || 0);
+  if (from) {
+    try { const r = await A.api('POST', `/api/campaigns/${from}/duplicate`, { name }); upsertCampaign(r.campaign); A.closeOverlay();
+      if (newCampaignModal.then) { const f = newCampaignModal.then; newCampaignModal.then = null; f(r.campaign); } else { cp(r.campaign.id).tab = 'leads'; location.hash = `#campaign/${r.campaign.id}`; } }
+    catch (e) { A.$('#nc-err').textContent = e.message; btn.disabled = false; }
+    return;
+  }
   try {
     const r = await A.api('POST', '/api/campaigns', { name, sender_id: A.$('#nc-sender') ? +A.$('#nc-sender').value : null, subject: DEFAULT_SUBJECT, message: '', mode: document.querySelector('[name="ncmode"]:checked')?.value || 'auto' });
     upsertCampaign(r.campaign); A.closeOverlay();
@@ -190,7 +198,7 @@ function cmeta(c) {
 }
 function actionsHTML(c) {
   // Done: offer the next useful step, not a Pause or Resume that would do nothing.
-  if (finished(c)) return `${c.counts.manual ? `<a class="btn" href="#manual">${A.ic('manual', 14)}Manual queue <span class="n num">${A.fmt(c.counts.manual)}</span></a>` : ''}<button class="btn primary" data-o="addleads">${A.ic('plus', 13)}Add leads</button>`;
+  if (finished(c)) return `${c.counts.manual ? `<a class="btn" href="#manual">${A.ic('manual', 14)}Manual queue <span class="n num">${A.fmt(c.counts.manual)}</span></a>` : ''}<button class="btn" data-o="dupcamp">${A.ic('copy', 13)}Duplicate</button><button class="btn primary" data-o="addleads">${A.ic('plus', 13)}Add leads</button>`;
   if (c.mode === 'manual') {
     return `${c.status === 'active' ? `<a class="btn" href="#manual" data-o="toqueue">${A.ic('manual', 14)}Open Manual queue${c.counts.manual ? ` <span class="n num">${A.fmt(c.counts.manual)}</span>` : ''}</a><button class="btn" data-o="pause">Pause</button>` : `<button class="btn primary" data-o="launchmanual">${A.ic('play', 13)}${c.status === 'paused' ? 'Resume' : 'Launch campaign'}</button>`}`;
   }
@@ -246,10 +254,11 @@ const FILTERS = [['all', 'All', null], ['queued', 'Queued', 'queued,sending'], [
 function leadsTab(c) {
   const P = cp(c.id), n = c.counts;
   const cnt = { all: n.total, queued: n.queued + n.sending, sent: contacted(c), noconf: n.submitted, manual: n.manual, failed: n.failed, skipped: n.skipped };
-  if (!n.total) return `<div class="card"><div class="empty"><b>No leads in this campaign yet</b>Go to Leads, select the businesses you want, then choose “Add to campaign”.<div style="margin-top:14px"><button class="btn primary" data-o="addleads">${A.ic('leads', 14)}Pick leads</button></div></div></div>`;
+  if (!n.total) return `<div class="card"><div class="empty"><b>No leads in this campaign yet</b>Add leads from one of your searches or lists. You can add more batches later, each with its own start.<div style="margin-top:14px"><button class="btn primary" data-o="addleads">${A.ic('plus', 14)}Add leads</button></div></div></div>`;
   return `<div class="card">
     <div class="card-h ofilters"><div class="tabs">${FILTERS.filter(([k]) => k !== 'noconf' || cnt.noconf).map(([k, l]) => `<button class="${P.filter === k ? 'on' : ''}" data-ofilter="${k}">${l}<span class="n">${A.fmt(cnt[k])}</span></button>`).join('')}</div><button class="btn ghost sm" data-o="addleads">${A.ic('plus', 13)}Add leads</button></div>
     <div id="c-items">${itemsHTML(c)}</div></div>
+    <div id="c-batches">${batchesHTML(c)}</div>
     ${(c.counts.to_review || 0) ? `<div class="rvbar">${A.ic('check', 14)}<span><b class="num">${A.fmt(c.counts.to_review)}</b> test result${c.counts.to_review === 1 ? '' : 's'} waiting for your check</span><button class="btn sm" data-o="testreview">Review now</button></div>` : ''}`;
 }
 function selBar(c) {
@@ -508,6 +517,7 @@ function settingsTab(c) {
       <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>`)}
     ${sec('Attachment', 'Only for forms that require a file.', `
       <div class="sfile"><div class="sfile-ic">${A.ic('copy', 18)}</div><div><b>The Bat Marketing</b><span>PDF with your message and offer</span></div><button class="btn sm" data-o="previewfile">Preview</button></div>`)}
+    ${sec('Duplicate campaign', 'A new draft with the same message, follow-ups, variants, sender and schedule.', `<div><button class="btn" data-o="dupcamp">${A.ic('copy', 14)}Duplicate</button></div>`)}
     ${sec('Delete campaign', 'Removes the campaign and its results.', `<div><button class="btn danger-out" data-o="delcamp">${A.ic('trash', 14)}Delete campaign</button></div>`, 'sset-danger')}
   </div>`;
 }
@@ -536,7 +546,7 @@ async function refreshCampaign(id, { items = true } = {}) {
   const changed = !was || !P.prevJob || was.done !== P.prevJob.done || was.status !== P.prevJob.status;
   if (items && changed && P.tab === 'leads') loadItems(id);
   if (was && jobActive(was) && c.job && !jobActive(c.job)) {
-    stopPoll(); loadItems(id); A.sync(); loadOutreach();
+    stopPoll(); loadItems(id); loadBatches(id); A.sync(); loadOutreach();
     A.toast(c.job.status === 'failed' ? 'The run failed. See the banner for details.' : c.job.mode === 'test' ? 'Test run finished. Nothing was sent.' : `Run finished: ${contacted(c)} sent in total`, c.job.status === 'failed' ? 'alert' : 'check');
   }
   if (jobActive(c.job) && !pollT) pollT = setInterval(() => { if (!document.hidden) refreshCampaign(id).catch(() => {}); }, 8000);   // no polling while the tab is in the background
@@ -548,51 +558,206 @@ function mountCampaign(arg) {
   const P = cp(id); P.prevJob = c.job ? { id: c.job.id, status: c.job.status, done: c.job.done } : null;
   { const P = cp(id); if (!(P.req && P.reqDone !== P.req)) loadItems(id); }   // the list may already be loading from the first render
   if (P.tab === 'message') renderPreview(c);
+  // Batch counts cost one row read per lead, so they're kept for 10 minutes and reloaded after a change or a finished run.
+  if (c.counts.total && !(P.batchesAt > Date.now() - 6e5)) loadBatches(id);
   refreshCampaign(id, { items: false }).catch(() => {});
 }
 
-/* ------------------------------------------------------------------ add to campaign (from Leads) */
-const AC = { ids: [], cid: null, includeContacted: false, summary: null };
+/* ------------------------------------------------------------------ add leads (from Leads, or from the campaign page) */
+// Each add makes a batch. From the campaign page you pick where the leads come from (a search, a list, or what's selected
+// on the Leads page) and how many; from the Leads page you pick the campaign. Either way you choose when the batch sends.
+const AC = { ids: [], cid: null, includeContacted: false, summary: null, fixed: false, src: null, limitOn: false, limit: 200, when: 'now', date: '', time: '', name: '', pre: null };
+/** Searches and lists that hold leads, newest first, with how many each has (read from the leads already in the browser). */
+function leadSources() {
+  const n = new Map(), bump = k => n.set(k, (n.get(k) || 0) + 1);
+  for (const L of A.ST.leads) { bump(L.search_id); const ls = A.ST.leadLists.get(L.id); if (ls) for (const id of ls) bump('l' + id); }
+  const sel = A.selection ? A.selection().length : 0;
+  return [
+    ...(sel ? [{ v: 'sel', name: 'Selected on the Leads page', n: sel }] : []),
+    ...A.ST.lists.filter(l => n.get('l' + l.id)).map(l => ({ v: 'l' + l.id, name: l.name, n: n.get('l' + l.id), kind: 'List' })),
+    ...[...n.keys()].filter(k => typeof k === 'number').sort((a, z) => z - a).map(id => ({ v: id, name: A.ST.searches.find(x => x.id === id)?.name || A.ST.hiddenNames?.[id] || `Search #${id}`, n: n.get(id), kind: 'Search' })),
+  ];
+}
+/** The leads of a source, minus the ones a campaign can't take anyway (counted here, so the server reads fewer rows). */
+function sourceLeads(v) {
+  const all = v === 'sel' ? A.selection().map(id => A.ST.byId.get(id)).filter(Boolean)
+    : typeof v === 'string' && v[0] === 'l' ? A.ST.leads.filter(L => A.ST.leadLists.get(L.id)?.has(+v.slice(1)))
+    : A.ST.leads.filter(L => L.search_id === v);
+  const pre = { dnc: 0, noWebsite: 0, contacted: 0 }, ids = [];
+  for (const L of all) { if (L.status === 3) pre.dnc++; else if (!AC.includeContacted && (L.status === 2 || L.status === 4)) pre.contacted++; else if (!L.website) pre.noWebsite++; else ids.push(L.id); }
+  return { ids, pre };
+}
+function pickSource(v) {
+  const src = leadSources().find(x => String(x.v) === String(v)); AC.src = src ? src.v : null;
+  const r = AC.src != null ? sourceLeads(AC.src) : { ids: [], pre: null };
+  AC.ids = r.ids; AC.pre = r.pre; AC.name = src && src.v !== 'sel' ? src.name : '';
+}
 export function addToCampaign(ids) {
-  AC.ids = ids; AC.summary = null; AC.includeContacted = false;
+  Object.assign(AC, { ids, summary: null, includeContacted: false, fixed: false, src: 'sel', pre: null, limitOn: false, when: 'now', name: '' });
   if (!OS.loaded) { loadOutreach().then(() => addToCampaign(ids)); return; }
   const live = OS.campaigns.filter(c => c.status !== 'archived');
   AC.cid = live.find(c => c.id === AC.cid)?.id ?? live[0]?.id ?? null;
   acModal();
   if (AC.cid) acSummary();
 }
-function acModal() {
-  const live = OS.campaigns.filter(c => c.status !== 'archived'), s = AC.summary;
-  const sk = s ? Object.entries({ already: 'already in this campaign', contacted: 'already contacted', dnc: 'do not contact', noWebsite: 'no website' }).filter(([k]) => s.skipped[k]).map(([k, l]) => `${A.fmt(s.skipped[k])} ${l}`) : [];
-  const total = s ? s.add + s.manual : 0;
-  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Add to campaign">
-    <div class="card-h"><div><h2>Add ${A.fmt(AC.ids.length)} lead${AC.ids.length === 1 ? '' : 's'} to a campaign</h2><p>Nothing is sent until the campaign is started.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <div class="card-b" style="display:flex;flex-direction:column;gap:10px">
-      ${live.length ? `<div class="acpick">${live.map(c => `<label class="opt sm ${AC.cid === c.id ? 'on' : ''}"><input type="radio" name="accamp" value="${c.id}" ${AC.cid === c.id ? 'checked' : ''}><div><b>${A.esc(c.name)}</b><span>${CSTATUS[c.status][0]}${c.mode === 'manual' ? ' · Manual' : ''} · ${A.fmt(c.counts.total)} leads · ${A.fmt(contacted(c))} sent</span></div></label>`).join('')}</div>` : `<p style="margin:0;color:var(--muted)">You don't have a campaign yet.</p>`}
-      <button class="linkbtn" data-o="acnew" style="align-self:flex-start">${A.ic('plus', 12)} New campaign</button>
-      ${AC.cid ? `<div class="acsum">${!s ? `<span class="spin"></span> Checking these leads…` : `
-        ${s.mode === 'manual' ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to your Manual queue to send yourself (manual campaign)</div>` : `<div class="acline ok"><b class="num">${A.fmt(s.add)}</b> will be queued for sending</div>
-        ${s.manual ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to the Manual queue for your team: ${Object.entries({ captcha: 'CAPTCHA', noForm: 'no contact form found', profile: 'directory or social page instead of a website' }).filter(([k]) => s.why?.[k]).map(([k, l]) => `${A.fmt(s.why[k])} ${l}`).join(', ') || 'their form has a CAPTCHA'}</div>` : ''}`}
-        ${sk.length ? `<div class="acline skip"><b class="num">${A.fmt(Object.values(s.skipped).reduce((a, b) => a + b, 0))}</b> skipped: ${sk.join(', ')}</div>` : ''}
-        ${s.skipped.contacted || AC.includeContacted ? `<label class="ck"><input type="checkbox" id="ac-inc" ${AC.includeContacted ? 'checked' : ''}> Include leads I've already contacted</label>` : ''}`}</div>` : ''}
-      <div class="help" id="ac-err" style="color:var(--bad)"></div></div>
-    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="acgo" ${s && total ? '' : 'disabled'}>${s ? `Add ${A.fmt(total)} lead${total === 1 ? '' : 's'}` : 'Add leads'}</button></div></div></div>`;
+/** "Add leads" on a campaign page: stays on the page. */
+function addLeadsFor(c) {
+  Object.assign(AC, { cid: c.id, fixed: true, summary: null, includeContacted: false, limitOn: false, when: 'now' });
+  const srcs = leadSources();
+  pickSource(srcs[0]?.v ?? null);
+  acModal();
+  if (AC.ids.length) acSummary();
 }
+function acSumHTML() {
+  let s = AC.summary; const c = OS.campaigns.find(x => x.id === AC.cid);
+  if (!AC.cid || (AC.fixed && !AC.ids.length && !(AC.pre && (AC.pre.dnc + AC.pre.noWebsite + AC.pre.contacted)))) return '';
+  if (!s) return `<span class="spin"></span> Checking these leads…`;
+  s = capped(s);
+  const skipped = { ...s.skipped }; if (AC.pre) for (const k in AC.pre) skipped[k] += AC.pre[k];
+  const sk = Object.entries({ already: 'already in this campaign', contacted: 'already contacted', dnc: 'do not contact', noWebsite: 'no website' }).filter(([k]) => skipped[k]).map(([k, l]) => `${A.fmt(skipped[k])} ${l}`);
+  return `${s.mode === 'manual' ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to your Manual queue to send yourself (manual campaign)</div>` : `<div class="acline ok"><b class="num">${A.fmt(s.add)}</b> will be queued for sending</div>
+    ${s.manual ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to the Manual queue for your team: ${Object.entries({ captcha: 'CAPTCHA', noForm: 'no contact form found', profile: 'directory or social page instead of a website' }).filter(([k]) => s.why?.[k]).map(([k, l]) => `${A.fmt(s.why[k])} ${l}`).join(', ') || 'their form has a CAPTCHA'}</div>` : ''}`}
+    ${s.limited ? `<div class="acline skip"><b class="num">${A.fmt(s.limited)}</b> more stay out of this batch. Leads with a contact form the robot can fill come first.</div>` : ''}
+    ${sk.length ? `<div class="acline skip"><b class="num">${A.fmt(Object.values(skipped).reduce((a, b) => a + b, 0))}</b> skipped: ${sk.join(', ')}</div>` : ''}
+    ${skipped.contacted || AC.includeContacted ? `<label class="ck"><input type="checkbox" id="ac-inc" ${AC.includeContacted ? 'checked' : ''}> Include leads I've already contacted</label>` : ''}`;
+}
+/** The dry run is asked once per set of leads; "Only N" is applied here the way the server applies it (open forms first). */
+function capped(s) {
+  if (!s || !AC.limitOn) return s;
+  const add = Math.min(s.add, AC.limit), manual = Math.min(s.manual, AC.limit - add);
+  return { ...s, add, manual, limited: s.add + s.manual - add - manual, why: manual === s.manual ? s.why : {} };
+}
+function acGoLabel() { const s = capped(AC.summary), total = s ? s.add + s.manual : 0; return s ? `Add ${A.fmt(total)} lead${total === 1 ? '' : 's'}` : 'Add leads'; }
+function acModal() {
+  const live = OS.campaigns.filter(c => c.status !== 'archived'), c = OS.campaigns.find(x => x.id === AC.cid);
+  const srcs = AC.fixed ? leadSources() : [];
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+  if (!AC.date) AC.date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date(Date.now() + 864e5));
+  if (!AC.time) AC.time = `${String(c?.window_start ?? 8).padStart(2, '0')}:00`;
+  const whenOpt = (v, t, d, extra = '') => `<label class="opt sm ${AC.when === v ? 'on' : ''}"><input type="radio" name="acwhen" value="${v}" ${AC.when === v ? 'checked' : ''}><div style="flex:1"><b>${t}</b><span>${d}</span>${extra}</div></label>`;
+  const n = AC.ids.length;
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Add to campaign">
+    <div class="card-h"><div><h2>${AC.fixed ? `Add leads to “${A.esc(c?.name || 'campaign')}”` : `Add ${A.fmt(n)} lead${n === 1 ? '' : 's'} to a campaign`}</h2><p>They form a new batch. Nothing is sent until the campaign is started.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:12px">
+      ${AC.fixed ? (srcs.length ? `<div class="field"><label for="ac-src">Leads from</label><select class="input" id="ac-src">${srcs.map(x => `<option value="${A.esc(String(x.v))}" ${String(x.v) === String(AC.src) ? 'selected' : ''}>${x.kind ? `${x.kind}: ` : ''}${A.esc(x.name)} · ${A.fmt(x.n)} lead${x.n === 1 ? '' : 's'}</option>`).join('')}</select><span class="help">Or select leads on the <a href="#leads" data-act="close">Leads page</a>, then come back here.</span></div>`
+        : `<p style="margin:0;color:var(--muted)">No leads yet. Run a search on the Leads page first.</p>`)
+      : `${live.length ? `<div class="acpick">${live.map(x => `<label class="opt sm ${AC.cid === x.id ? 'on' : ''}"><input type="radio" name="accamp" value="${x.id}" ${AC.cid === x.id ? 'checked' : ''}><div><b>${A.esc(x.name)}</b><span>${CSTATUS[x.status][0]}${x.mode === 'manual' ? ' · Manual' : ''} · ${A.fmt(x.counts.total)} leads · ${A.fmt(contacted(x))} sent</span></div></label>`).join('')}</div>` : `<p style="margin:0;color:var(--muted)">You don't have a campaign yet.</p>`}
+      <button class="linkbtn" data-o="acnew" style="align-self:flex-start">${A.ic('plus', 12)} New campaign</button>`}
+      ${AC.cid && (!AC.fixed || srcs.length) ? `
+      <div class="field"><span class="flabel">How many</span><div class="acmany">
+        <label class="ck"><input type="radio" name="aclim" value="all" ${AC.limitOn ? '' : 'checked'}> All of them</label>
+        <label class="ck"><input type="radio" name="aclim" value="some" ${AC.limitOn ? 'checked' : ''}> Only <input class="input acn" id="ac-limit" type="number" min="1" max="20000" value="${AC.limit}" aria-label="How many leads"> leads</label></div></div>
+      <div class="field"><label for="ac-name">Batch name</label><input class="input" id="ac-name" maxlength="80" placeholder="e.g. Dallas roofers, week 1" value="${A.esc(AC.name)}"></div>
+      ${c && c.mode !== 'manual' ? `<div class="field"><span class="flabel">When this batch sends</span><div class="acwhen">
+        ${whenOpt('now', 'With the campaign', c.status === 'active' ? 'Joins the queue now, at the campaign’s pace.' : 'Sends once you start the campaign.')}
+        ${whenOpt('later', 'Start on a date', 'Nothing in this batch goes out before then.', `<div class="st-pick"><input class="input" type="date" id="ac-date" min="${today}" value="${AC.date}" aria-label="Batch start date"><select class="input" id="ac-time" aria-label="Batch start time">${timeOpts(AC.time)}</select><span class="st-tz">Los Angeles time</span></div>`)}
+        ${whenOpt('hold', 'Hold it', 'Waits until you press Start on the batch.')}</div></div>` : ''}
+      <div class="acsum" id="ac-sum">${acSumHTML()}</div>` : ''}
+      <div class="help" id="ac-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="acgo" ${capped(AC.summary) && capped(AC.summary).add + capped(AC.summary).manual ? '' : 'disabled'}>${acGoLabel()}</button></div></div></div>`;
+}
+const timeOpts = sel => { const out = []; for (let h = 0; h < 24; h++) for (const m of [0, 30]) { const t = `${String(h).padStart(2, '0')}:${m ? '30' : '00'}`; out.push(`<option value="${t}" ${t === sel ? 'selected' : ''}>${h % 12 || 12}:${m ? '30' : '00'} ${h < 12 ? 'AM' : 'PM'}</option>`); } return out.join(''); };
+function acRefreshSum() {
+  const el = A.$('#ac-sum'); if (el) el.innerHTML = acSumHTML();
+  const s = capped(AC.summary), go = document.querySelector('[data-o="acgo"]'); if (go) { go.disabled = !(s && s.add + s.manual); go.textContent = acGoLabel(); }
+}
+let acReq = 0;
 async function acSummary() {
-  AC.summary = null; acModal();
-  try { AC.summary = await A.api('POST', `/api/campaigns/${AC.cid}/leads`, { ids: AC.ids, dry: true, includeContacted: AC.includeContacted }); }
-  catch (e) { A.toast(e.message, 'alert'); }
-  if (document.querySelector('[aria-label="Add to campaign"]')) acModal();
+  const me = ++acReq; AC.summary = null;
+  if (!document.querySelector('[aria-label="Add to campaign"]')) acModal(); else acRefreshSum();
+  if (!AC.ids.length) { if (AC.pre) AC.summary = { add: 0, manual: 0, why: {}, mode: OS.campaigns.find(x => x.id === AC.cid)?.mode || 'auto', skipped: { already: 0, dnc: 0, contacted: 0, noWebsite: 0 }, limited: 0 }; acRefreshSum(); return; }
+  try {
+    const r = await A.api('POST', `/api/campaigns/${AC.cid}/leads`, { ids: AC.ids, dry: true, includeContacted: AC.includeContacted });
+    if (me === acReq) AC.summary = r;
+  } catch (e) { A.toast(e.message, 'alert'); }
+  if (me === acReq) acRefreshSum();
 }
 async function acGo() {
   const btn = document.querySelector('[data-o="acgo"]'); btn.disabled = true;
+  let batch = { name: AC.name.trim(), when: AC.when };
+  if (AC.when === 'later') { batch.start_at = ptToMs(AC.date, AC.time); if (!batch.start_at || batch.start_at < Date.now()) { A.$('#ac-err').textContent = 'Pick a date and time in the future for this batch.'; btn.disabled = false; return; } }
   try {
-    const r = await A.api('POST', `/api/campaigns/${AC.cid}/leads`, { ids: AC.ids, includeContacted: AC.includeContacted });
-    A.closeOverlay(); A.clearSelection(); A.sync(); await loadOutreach();
+    const r = await A.api('POST', `/api/campaigns/${AC.cid}/leads`, { ids: AC.ids, includeContacted: AC.includeContacted, limit: AC.limitOn ? AC.limit : null, batch });
+    A.closeOverlay(); if (AC.src === 'sel') A.clearSelection(); A.sync(); await loadOutreach();
     const c = OS.campaigns.find(x => x.id === AC.cid);
-    A.toast(`${A.fmt(r.add + r.manual)} leads added to ${c?.name || 'the campaign'}`);
-    showOpenLink(AC.cid);
+    A.toast(`${A.fmt(r.add + r.manual)} leads added to ${c?.name || 'the campaign'}${AC.when === 'hold' ? ' as a held batch' : AC.when === 'later' ? `, starting ${fmtWhen(batch.start_at)}` : ''}`);
+    if (AC.fixed && curCampaign()?.id === AC.cid) { const P = cp(AC.cid); P.items = null; A.render(); loadBatches(AC.cid); }
+    else showOpenLink(AC.cid);
   } catch (e) { A.$('#ac-err').textContent = e.message; btn.disabled = false; }
+}
+const fmtWhen = t => `${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(t))} PT`;
+
+/* ------------------------------------------------------------------ batches on the campaign page */
+async function loadBatches(id) {
+  try { const r = await A.api('GET', `/api/campaigns/${id}/batches`); cp(id).batches = r.batches; cp(id).batchesAt = Date.now(); } catch { return; }
+  const c = curCampaign(); if (c && c.id === id && A.$('#c-batches')) A.$('#c-batches').innerHTML = batchesHTML(c);
+}
+const bSent = n => (n.sent || 0) + (n.submitted || 0) + (n.sent_manual || 0);
+const bWaiting = n => (n.queued || 0) + (n.sending || 0);
+function batchState(c, bt) {
+  const n = bt.counts, waiting = bWaiting(n);
+  if (c.mode === 'manual') return ['In your Manual queue', 'var(--manual)'];
+  if (!waiting) return [bSent(n) ? 'Done' : 'Nothing waiting', 'var(--ok)'];
+  if (bt.held) return ['On hold', 'var(--warn)'];
+  if (bt.start_at && bt.start_at > Date.now()) return [`Starts ${fmtWhen(bt.start_at)}`, 'var(--info)'];
+  return c.status === 'active' ? ['Sending', 'var(--ok)'] : ['Ready', 'var(--idle)'];
+}
+function batchesHTML(c) {
+  const P = cp(c.id), bs = P.batches || [];
+  if (!bs.length) return '';
+  const inBatches = bs.reduce((a, bt) => a + Object.values(bt.counts).reduce((x, y) => x + y, 0), 0), earlier = Math.max(0, c.counts.total - inBatches);
+  const row = bt => {
+    const n = bt.counts, tot = Object.values(n).reduce((a, b) => a + b, 0), [st, col] = batchState(c, bt), waiting = bWaiting(n);
+    const parts = [bSent(n) && `${A.fmt(bSent(n))} sent`, waiting && `${A.fmt(waiting)} waiting`, n.manual && `${A.fmt(n.manual)} need you`, (n.failed || 0) + (n.skipped || 0) && `${A.fmt((n.failed || 0) + (n.skipped || 0))} failed or skipped`].filter(Boolean);
+    const paused = bt.held || (bt.start_at && bt.start_at > Date.now());
+    const main = c.mode === 'manual' || !waiting ? '' : paused ? `<button class="btn sm" data-o="btstart" data-bid="${bt.id}">${A.ic('play', 12)}Start now</button>` : `<button class="btn sm ghost" data-o="bthold" data-bid="${bt.id}">Hold</button>`;
+    const menu = P.btMenu === bt.id ? `<div class="menu" role="menu">${c.mode !== 'manual' && waiting ? `<button role="menuitem" data-o="btsched" data-bid="${bt.id}">Schedule a start</button>` : ''}<button role="menuitem" data-o="btrename" data-bid="${bt.id}">${A.ic('edit', 14)}Rename</button>${tot - bSent(n) ? `<button role="menuitem" class="danger" data-o="btremove" data-bid="${bt.id}">${A.ic('trash', 14)}Remove unsent leads</button>` : ''}</div>` : '';
+    return `<div class="btrow"><div class="bt-main"><b>${A.esc(bt.name)}</b><span class="help">Added ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric' }).format(new Date(bt.created_at))} · ${A.fmt(tot)} lead${tot === 1 ? '' : 's'}${parts.length ? ' · ' + parts.join(' · ') : ''}</span></div>
+      <div class="bt-bar seg">${tot ? `<i style="width:${(bSent(n) / tot * 100).toFixed(1)}%;background:var(--ok)"></i><i style="width:${((n.manual || 0) / tot * 100).toFixed(1)}%;background:var(--manual)"></i>` : ''}</div>
+      <span class="pill" style="--c:${col}">${st}</span><div class="bt-acts">${main}<div class="kebab"><button class="iconbtn sm" data-o="btmenu" data-bid="${bt.id}" aria-label="More batch actions" aria-haspopup="menu">⋯</button>${menu}</div></div></div>`;
+  };
+  return `<div class="card btcard"><div class="card-h"><div><h3>Batches</h3><p class="help" style="margin:2px 0 0">Each time you add leads they form a batch. Hold one or give it its own start date. Forms that need you go to the Manual queue right away.</p></div></div>
+    ${bs.map(row).join('')}${earlier ? `<div class="btrow earlier"><div class="bt-main"><b>Added earlier</b><span class="help">${A.fmt(earlier)} lead${earlier === 1 ? '' : 's'} from before batches. They send first.</span></div></div>` : ''}</div>`;
+}
+async function batchOp(c, bid, payload, msg) {
+  try { const r = await A.api('PUT', `/api/campaigns/${c.id}/batches/${bid}`, payload), P = cp(c.id); P.batches = (P.batches || []).map(x => x.id === r.batch.id ? { ...r.batch, counts: x.counts } : x); P.btMenu = null; A.$('#c-batches').innerHTML = batchesHTML(c); if (msg) A.toast(msg); return true; }
+  catch (e) { A.toast(e.message, 'alert'); return false; }
+}
+function batchSchedModal(c, bt) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+  const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date(Date.now() + 864e5));
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Schedule batch" style="width:min(460px,100%)">
+    <div class="card-h"><div><h2>Start “${A.esc(bt.name)}” later</h2><p>Nothing in this batch goes out before this time. The campaign’s hours and daily limit still apply.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b"><div class="st-pick"><input class="input" type="date" id="bs-date" min="${today}" value="${tomorrow}" aria-label="Start date"><select class="input" id="bs-time" aria-label="Start time">${timeOpts(`${String(c.window_start).padStart(2, '0')}:00`)}</select><span class="st-tz">Los Angeles time</span></div><div class="help" id="bs-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="btschedok" data-bid="${bt.id}">Schedule</button></div></div></div>`;
+}
+function batchRenameModal(bt) {
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Rename batch" style="width:min(420px,100%)">
+    <div class="card-h"><div><h2>Rename batch</h2></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b"><input class="input big" id="br-name" maxlength="80" value="${A.esc(bt.name)}" aria-label="Batch name"></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="btrenameok" data-bid="${bt.id}">Save</button></div></div></div>`;
+  setTimeout(() => A.$('#br-name')?.select(), 0);
+}
+function batchRemoveModal(bt) {
+  const n = bt.counts, left = Object.values(n).reduce((a, b) => a + b, 0) - bSent(n) - (n.sending || 0);
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Remove batch" style="width:min(460px,100%)">
+    <div class="card-h"><div><h2>Remove ${A.fmt(left)} unsent lead${left === 1 ? '' : 's'}?</h2><p>They leave “${A.esc(bt.name)}” and go back to New, unless another campaign has them. Leads already contacted and their follow-ups stay.</p></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="btremoveok" data-bid="${bt.id}">${A.ic('trash', 14)}Remove</button></div></div></div>`;
+}
+
+/* ------------------------------------------------------------------ duplicate a campaign */
+function duplicateModal(c) {
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Duplicate campaign" style="width:min(460px,100%)">
+    <div class="card-h"><div><h2>Duplicate “${A.esc(c.name)}”</h2><p>A new draft with the same message, follow-ups, variants, sender and schedule. Leads and results aren’t copied.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b"><div class="field"><label for="dp-name">Name</label><input class="input big" id="dp-name" maxlength="80" value="${A.esc(`${c.name} (copy)`.slice(0, 80))}"></div><div class="help" id="dp-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="dupok" data-cid="${c.id}">${A.ic('copy', 14)}Duplicate</button></div></div></div>`;
+  setTimeout(() => A.$('#dp-name')?.select(), 0);
+}
+async function duplicate(fromId, name) {
+  const r = await A.api('POST', `/api/campaigns/${fromId}/duplicate`, { name });
+  upsertCampaign(r.campaign); A.closeOverlay(); cp(r.campaign.id).tab = 'leads';
+  location.hash = `#campaign/${r.campaign.id}`; A.toast('Copied. Add leads, then start it.');
+  return r.campaign;
 }
 function showOpenLink(id) {
   const t = A.$('#toast'); if (!t) return;
@@ -1013,7 +1178,7 @@ const curCampaign = () => A.currentView() === 'campaign' ? OS.campaigns.find(c =
 
 async function onClick(e) {
   const t = e.target;
-  if (!t.closest('.kebab')) { document.querySelectorAll('.oi .menu').forEach(m => m.remove()); if (CMENU.open) { CMENU.open = false; const c0 = curCampaign(); const el = A.$('#c-actions'); if (c0 && el) el.innerHTML = actionsHTML(c0); } }
+  if (!t.closest('.kebab')) { { const c0 = curCampaign(); if (c0 && cp(c0.id).btMenu) { cp(c0.id).btMenu = null; const el = A.$('#c-batches'); if (el) el.innerHTML = batchesHTML(c0); } } document.querySelectorAll('.oi .menu').forEach(m => m.remove()); if (CMENU.open) { CMENU.open = false; const c0 = curCampaign(); const el = A.$('#c-actions'); if (c0 && el) el.innerHTML = actionsHTML(c0); } }
   const cpy = t.closest('[data-copy]');
   if (cpy) {
     try { await navigator.clipboard.writeText(cpy.dataset.copy); } catch { A.toast('Copy failed. Select the text instead.', 'alert'); return; }
@@ -1105,7 +1270,27 @@ async function onClick(e) {
     case 'editsender': senderDrawer(OS.senders.find(s => s.id === +b.dataset.sid)); break;
     case 'savesender': saveSender(+b.dataset.sid || 0); break;
     case 'delsender': try { await A.api('DELETE', `/api/senders/${+b.dataset.sid}`); OS.senders = OS.senders.filter(s => s.id !== +b.dataset.sid); A.closeOverlay(); A.render(); A.toast('Profile deleted'); } catch (err) { A.$('#sp-err').textContent = err.message; } break;
-    case 'addleads': location.hash = '#leads'; A.toast('Select leads, then choose “Add to campaign”'); break;
+    case 'addleads': if (c) addLeadsFor(c); else location.hash = '#leads'; break;
+    case 'btmenu': { const P = cp(c.id), id = +b.dataset.bid; P.btMenu = P.btMenu === id ? null : id; A.$('#c-batches').innerHTML = batchesHTML(c); break; }
+    case 'btstart': await batchOp(c, +b.dataset.bid, { when: 'now' }, c.status === 'active' ? 'Batch started. It joins the queue now.' : 'Batch released. It sends once the campaign is started.'); break;
+    case 'bthold': await batchOp(c, +b.dataset.bid, { when: 'hold' }, 'Batch on hold. Nothing more from it goes out until you start it.'); break;
+    case 'btsched': { const bt = cp(c.id).batches?.find(x => x.id === +b.dataset.bid); if (bt) batchSchedModal(c, bt); break; }
+    case 'btschedok': {
+      const at = ptToMs(A.$('#bs-date').value, A.$('#bs-time').value);
+      if (!at || at < Date.now()) { A.$('#bs-err').textContent = 'Pick a date and time in the future.'; break; }
+      b.disabled = true; if (await batchOp(c, +b.dataset.bid, { when: 'later', start_at: at }, `Batch starts ${fmtWhen(at)}.`)) A.closeOverlay(); else b.disabled = false; break;
+    }
+    case 'btrename': { const bt = cp(c.id).batches?.find(x => x.id === +b.dataset.bid); if (bt) batchRenameModal(bt); break; }
+    case 'btrenameok': { const name = A.$('#br-name').value.trim(); if (!name) break; b.disabled = true; if (await batchOp(c, +b.dataset.bid, { name }, 'Batch renamed')) A.closeOverlay(); else b.disabled = false; break; }
+    case 'btremove': { const bt = cp(c.id).batches?.find(x => x.id === +b.dataset.bid); if (bt) batchRemoveModal(bt); break; }
+    case 'btremoveok': {
+      b.disabled = true;
+      try { const r = await A.api('POST', `/api/campaigns/${c.id}/batches/${+b.dataset.bid}/remove`); A.closeOverlay(); A.toast(`${A.fmt(r.removed)} unsent lead${r.removed === 1 ? '' : 's'} removed`); cp(c.id).btMenu = null; cp(c.id).items = null; A.sync(); await loadOutreach(); A.render(); loadBatches(c.id); }
+      catch (err) { A.toast(err.message, 'alert'); b.disabled = false; }
+      break;
+    }
+    case 'dupcamp': duplicateModal(c); break;
+    case 'dupok': { const name = A.$('#dp-name').value.trim(); b.disabled = true; try { await duplicate(+b.dataset.cid, name); } catch (err) { A.$('#dp-err').textContent = err.message; b.disabled = false; } break; }
     case 'start': startModal(c); break;
     case 'startok': {
       const later = A.$('#st-later')?.checked; let start_at = null;
@@ -1286,6 +1471,8 @@ function onInput(e) {
   if (c && t.id === 'st-ch') { const st = c.steps.find(x => x.step === cp(c.id).step); queueSteps(c, true); st.channel = t.value; A.$('#c-tab').innerHTML = tabHTML(c); try { renderPreview(c); } catch { /* task preview */ } return; }
   if (c && t.id === 'st-body' && A.$('#st-count')) A.$('#st-count').textContent = `${t.value.length} / 160 characters${t.value.length > 160 ? ` (${Math.ceil(t.value.length / 153)} texts)` : ' (one text)'}`;
   if (c && ['st-subj', 'st-body', 'st-delay'].includes(t.id)) { lastField = t.id; const sw = A.$('#st-warn'); if (sw) sw.innerHTML = checkHTML(A.$('#st-subj')?.value || c.subject, A.$('#st-body').value); queueSteps(c); try { renderPreview(c); } catch { /* preview optional */ } return; }
+  if (t.id === 'ac-name') { AC.name = t.value; return; }
+  if (t.id === 'ac-limit') { const v = Math.round(+t.value); if (v >= 1) { AC.limit = Math.min(20000, v); AC.limitOn = true; const r = document.querySelector('[name="aclim"][value="some"]'); if (r) r.checked = true; acRefreshSum(); } return; }
   if (t.id === 'mq-q') { MQ.q = t.value; mqRender(['list', 'detail']); return; }
   if (t.id === 'nt-q') { NT.q = t.value; A.$('#nt-list').innerHTML = ntList(); return; }
   if (['nt-title', 'nt-subj', 'nt-body', 'nt-memo'].includes(t.id)) { ntLast = t.id === 'nt-title' ? ntLast : t.id; ntQueueSave(); return; }
@@ -1313,11 +1500,20 @@ function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
-  if (t.name === 'accamp') { AC.cid = +t.value; acSummary(); return; }
+  if (t.name === 'accamp') { AC.cid = +t.value; AC.summary = null; acModal(); acSummary(); return; }
   if (t.name === 'ncmode') { document.querySelectorAll('[name="ncmode"]').forEach(r => r.closest('.opt').classList.toggle('on', r.checked)); return; }
   if (t.name === 'smode' && c) { saveSetting(c, { mode: t.value }).then(() => { A.render(); loadOutreach(); }); return; }
   if (t.name === 'stwhen' || t.id === 'st-date' || t.id === 'st-time') { if (t.id === 'st-date' || t.id === 'st-time') A.$('#st-later').checked = true; const later = A.$('#st-later').checked; A.$('#st-o1').classList.toggle('on', !later); A.$('#st-o2').classList.toggle('on', later); A.$('#st-go').textContent = later ? 'Schedule campaign' : 'Start campaign'; return; }
-  if (t.id === 'ac-inc') { AC.includeContacted = t.checked; acSummary(); return; }
+  if (t.id === 'ac-inc') { AC.includeContacted = t.checked; if (AC.fixed) { const r = sourceLeads(AC.src); AC.ids = r.ids; AC.pre = r.pre; } acSummary(); return; }
+  if (t.id === 'nc-from') { const copy = !!+t.value; A.$('#nc-blank').hidden = copy; A.$('#nc-blank').style.display = copy ? 'none' : 'flex'; A.$('#nc-fromhelp').hidden = !copy; return; }
+  if (t.id === 'ac-src') { pickSource(t.value); const nm = A.$('#ac-name'); if (nm) nm.value = AC.name; acSummary(); return; }
+  if (t.name === 'aclim') { AC.limitOn = t.value === 'some'; acRefreshSum(); return; }
+  if (t.id === 'ac-limit') { const v = Math.max(1, Math.min(20000, Math.round(+t.value || 0))); t.value = v; AC.limit = v; AC.limitOn = true; const r = document.querySelector('[name="aclim"][value="some"]'); if (r) r.checked = true; acRefreshSum(); return; }
+  if (t.name === 'acwhen' || t.id === 'ac-date' || t.id === 'ac-time') {
+    if (t.id === 'ac-date') AC.date = t.value; if (t.id === 'ac-time') AC.time = t.value;
+    if (t.name === 'acwhen') AC.when = t.value; else { AC.when = 'later'; const r = document.querySelector('[name="acwhen"][value="later"]'); if (r) r.checked = true; }
+    document.querySelectorAll('[name="acwhen"]').forEach(r => r.closest('.opt').classList.toggle('on', r.checked)); return;
+  }
   if (t.id === 'mq-camp') { MQ.camp = +t.value || 0; mqRender(['list', 'detail']); return; }
 }
 function onKey(e) {
