@@ -1638,9 +1638,9 @@ function updateFallbackHints() {
 function onFocus(e) { if (e.target.dataset && e.target.dataset.msave !== undefined) lastField = e.target.id; }
 function onChange(e) {
   const t = e.target, c = curCampaign();
+  if (t.id === 'nt-biz') { const to = +t.value; ntFlush({ business_id: to }).then(() => { if (NT.notes.find(x => x.id === NT.sel)?.business_id !== to) return; A.closeOverlay(); A.render(); A.toast(`Moved to ${bizName(to)}`); }); return; }
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
-  if (t.id === 'nt-biz') { const to = +t.value; ntFlush({ business_id: to }).then(() => { if (NT.notes.find(x => x.id === NT.sel)?.business_id !== to) return; A.closeOverlay(); A.render(); A.toast(`Moved to ${bizName(to)}`); }); return; }
   if (t.name === 'accamp') { AC.cid = +t.value; AC.summary = null; acModal(); acSummary(); return; }
   const pick = t.closest && t.closest('[data-spick]');
   if (pick) {
