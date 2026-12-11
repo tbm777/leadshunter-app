@@ -1,5 +1,5 @@
 // Website checks: does it load, how fast, platform, contact form, CAPTCHA, email.
-import { captchaFromHtml, isInvisible } from './forms/captcha-probe.mjs';
+import { captchaFromHtml, isBlocking } from './forms/captcha-probe.mjs';
 // Plain HTTP first. Sites that need JavaScript to show a form are flagged for a browser check.
 import { isSocialHost } from '../public/shared/normalize.js';
 
@@ -54,6 +54,16 @@ export function detectPlatform(html) {
 const JS_PLATFORMS = new Set(['Wix', 'Squarespace', 'Webflow', 'Duda', 'GoDaddy', 'Weebly']);
 
 export function detectCaptcha(html) { return captchaFromHtml(html); }
+/** A score-check label from the whole page (never blocking): a widget elsewhere on the page belongs to another form. */
+function pageScoreCheck(html) { const c = captchaFromHtml(html); return c && !isBlocking(c) ? c : null; }
+/** The contact form's own CAPTCHA (a widget inside its markup, or one placed right after it outside any form), else an
+ *  invisible score check on the page, else none. A widget elsewhere on the page belongs to something else. */
+function formCaptcha(formHtml, pageHtml) {
+  const at = pageHtml.indexOf(formHtml);
+  const after = at < 0 ? '' : pageHtml.slice(at + formHtml.length, at + formHtml.length + 400).split(/<form\b/i)[0];
+  const next = captchaFromHtml(after);
+  return captchaFromHtml(formHtml) || (isBlocking(next) ? next : null) || pageScoreCheck(pageHtml);
+}
 
 const EMBEDS = [/jotform\.(com|us)\/(jsform|[0-9])/i, /js\.hsforms\.net|hsforms\.com|hbspt\.forms/i, /typeform\.com\/to\//i, /docs\.google\.com\/forms/i,
   /formstack\.com\/forms/i, /wufoo\.com/i, /cognitoforms\.com/i, /forms\.zohopublic|zoho\.com\/forms/i, /123formbuilder/i, /paperform\.co/i, /tally\.so\/embed/i, /form\.jotformpro/i, /podium\.com|widget\.podium/i, /housecallpro\.com|book\.housecallpro/i, /servicetitan|scheduler\.servicetitan/i, /getjobber\.com|clienthub\.getjobber/i];
@@ -67,9 +77,10 @@ export function detectForm(html) {
     const hasTextarea = /<textarea\b/i.test(f);
     const msgField = /name=["'][^"']*(message|comment|details|inquiry|enquiry|question|project|description)/i.test(f);
     const hasContact = /type=["']?email|name=["'][^"']*(email|phone|tel)/i.test(f);
-    if ((hasTextarea || msgField) && hasContact) return { found: true, embed: false, captcha: detectCaptcha(f) || detectCaptcha(html) };
+    if ((hasTextarea || msgField) && hasContact) return { found: true, embed: false, captcha: formCaptcha(f, html) };
   }
-  if (EMBEDS.some(re => re.test(html))) return { found: true, embed: true, captcha: detectCaptcha(html) };
+  // An embedded builder draws its own form (and any CAPTCHA) in a frame: the robot checks that in a real browser when it sends.
+  if (EMBEDS.some(re => re.test(html))) return { found: true, embed: true, captcha: pageScoreCheck(html) };
   return { found: false };
 }
 
@@ -151,7 +162,7 @@ export async function checkSite(url, opts = {}) {
       if (!f.found) { const g = detectForm(sub.html); if (g.found) { f = g; formUrl = sub.url; } }
     }
     if (opts.form) {
-      if (f.found) { out.form = f.captcha && !isInvisible(f.captcha) ? FORM.CAPTCHA : FORM.OPEN; out.captcha = f.captcha || null; out.form_url = formUrl; }
+      if (f.found) { out.form = isBlocking(f.captcha) ? FORM.CAPTCHA : FORM.OPEN; out.captcha = f.captcha || null; out.form_url = formUrl; }
       else if (JS_PLATFORMS.has(out.platform) || text.length < 600) { out.form = FORM.NEEDS_BROWSER; out.form_url = links[0] || r.url; }
       else out.form = FORM.NONE;
     }

@@ -23,6 +23,8 @@ const REASON = {
   'page-error': 'The page broke while filling the form', 'no-submit-button': 'The form has no send button', 'fields-still-invalid': 'The form kept rejecting a field',
   'gave-up-after-retries': 'The site kept rejecting the form', 'sent-no-confirmation': 'Sent, but the site showed no confirmation', 'no-response': 'The site did not respond to the send',
   'no-confirmation': 'The site showed no confirmation', 'validation-error': 'The form kept rejecting a field', 'file-type': 'The form only accepts Word files',
+  'blocked-by-spam-check': 'The site’s spam filter turned the robot away', 'site-error': 'The site’s own form is broken (it showed an error when sending)', 'email-only-form': 'The form only opens an email app',
+  'unsure-if-sent': 'The robot pressed send but the site never answered. Check whether it went through.', 'submit-not-clickable': 'The send button could not be pressed', 'browser-crashed': 'The robot’s browser stopped working',
   'skipped by you': 'Skipped by you', 'do not contact': 'Marked do not contact', 'already contacted': 'You marked this lead as contacted', 'directory-page': 'The website is a directory or social profile, not their own site', manual: 'Manual campaign: you send this one yourself', 'no-contact-form': 'No contact form found',
 };
 const SENT = ['sent', 'submitted', 'sent_manual'];
@@ -559,7 +561,7 @@ export function addToCampaign(ids) {
 }
 function acModal() {
   const live = OS.campaigns.filter(c => c.status !== 'archived'), s = AC.summary;
-  const sk = s ? Object.entries({ already: 'already in this campaign', contacted: 'already contacted', dnc: 'do not contact', noWebsite: 'no website', profile: 'directory or social page instead of a website', noForm: 'no contact form' }).filter(([k]) => s.skipped[k]).map(([k, l]) => `${A.fmt(s.skipped[k])} ${l}`) : [];
+  const sk = s ? Object.entries({ already: 'already in this campaign', contacted: 'already contacted', dnc: 'do not contact', noWebsite: 'no website' }).filter(([k]) => s.skipped[k]).map(([k, l]) => `${A.fmt(s.skipped[k])} ${l}`) : [];
   const total = s ? s.add + s.manual : 0;
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Add to campaign">
     <div class="card-h"><div><h2>Add ${A.fmt(AC.ids.length)} lead${AC.ids.length === 1 ? '' : 's'} to a campaign</h2><p>Nothing is sent until the campaign is started.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
@@ -568,7 +570,7 @@ function acModal() {
       <button class="linkbtn" data-o="acnew" style="align-self:flex-start">${A.ic('plus', 12)} New campaign</button>
       ${AC.cid ? `<div class="acsum">${!s ? `<span class="spin"></span> Checking these leads…` : `
         ${s.mode === 'manual' ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to your Manual queue to send yourself (manual campaign)</div>` : `<div class="acline ok"><b class="num">${A.fmt(s.add)}</b> will be queued for sending</div>
-        ${s.manual ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to the Manual queue (their form has a CAPTCHA)</div>` : ''}`}
+        ${s.manual ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to the Manual queue for your team: ${Object.entries({ captcha: 'CAPTCHA', noForm: 'no contact form found', profile: 'directory or social page instead of a website' }).filter(([k]) => s.why?.[k]).map(([k, l]) => `${A.fmt(s.why[k])} ${l}`).join(', ') || 'their form has a CAPTCHA'}</div>` : ''}`}
         ${sk.length ? `<div class="acline skip"><b class="num">${A.fmt(Object.values(s.skipped).reduce((a, b) => a + b, 0))}</b> skipped: ${sk.join(', ')}</div>` : ''}
         ${s.skipped.contacted || AC.includeContacted ? `<label class="ck"><input type="checkbox" id="ac-inc" ${AC.includeContacted ? 'checked' : ''}> Include leads I've already contacted</label>` : ''}`}</div>` : ''}
       <div class="help" id="ac-err" style="color:var(--bad)"></div></div>
@@ -621,7 +623,7 @@ const MQ_REASONS = [['all', 'All'], ['call', 'Calls & messages'], ['followup', '
 const mqGroup = r => ['email', 'sms', 'voicedrop'].includes(r) ? 'call' : ['call', 'followup', 'manual', 'captcha', 'interrupted', 'login-required'].includes(r) ? r : 'other';
 const ageLbl = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${Math.max(1, m)}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
 const REASON_C = { call: 'var(--info)', followup: 'var(--ok)', manual: 'var(--accent)', captcha: 'var(--manual)', interrupted: 'var(--warn)', 'login-required': 'var(--info)', other: 'var(--idle)' };
-const REASON_SHORT = { other: 'Couldn’t send', call: 'Call', email: 'Email', sms: 'SMS', voicedrop: 'Voice drop', followup: 'Follow-up', manual: 'Manual', captcha: 'CAPTCHA', interrupted: 'Interrupted', 'login-required': 'Login', 'file-type': 'Word file', 'directory-page': 'Directory page' };
+const REASON_SHORT = { other: 'Couldn’t send', call: 'Call', email: 'Email', sms: 'SMS', voicedrop: 'Voice drop', followup: 'Follow-up', manual: 'Manual', captcha: 'CAPTCHA', interrupted: 'Interrupted', 'login-required': 'Login', 'file-type': 'Word file', 'directory-page': 'Directory page', 'no-contact-form': 'No form', 'no-form': 'No form', 'no-solicitation': 'No pitching notice', 'blocked-by-spam-check': 'Spam filter', 'site-error': 'Site error', 'email-only-form': 'Email only' };
 function mqFiltered() {
   const q = (MQ.q || '').trim().toLowerCase();
   return MQ.items.filter(it => (MQ.reason === 'all' || mqGroup(it.reason) === MQ.reason) && (!MQ.camp || it.campaign_id === MQ.camp) && (!q || `${it.name} ${it.website || ''}`.toLowerCase().includes(q)));
@@ -679,6 +681,8 @@ function mqDetail() {
     : it.reason === 'followup' ? `Follow-up, step ${it.step}.${hasCap ? ' The site has a CAPTCHA.' : ''}`
     : hasCap ? 'This site has a CAPTCHA: solve it, then press send.'
     : it.reason === 'directory-page' ? 'Their listed website is a directory profile (Yelp, Houzz…). Look up their own site, or skip.'
+    : ['no-contact-form', 'no-form'].includes(it.reason) ? 'No contact form was found on their site. Reach them by phone or email, or skip.'
+    : it.reason === 'no-solicitation' ? 'Their site asks not to be pitched through its form. Decide whether to reach them another way, or skip.'
     : !['manual', 'captcha'].includes(it.reason) ? `The robot couldn’t send this one: ${(reasonText(it.reason) || 'unknown problem').replace(/^./, ch => ch.toLowerCase())}. Try it yourself, or skip it.` : '';
   const multi = c && (c.variants || []).length;
   const meta = [it.city ? `${it.city}${it.region ? ', ' + it.region : ''}` : '', it.campaign, multi ? `Variant ${it.variant || 'A'}` : '', snd ? `as ${snd.first_name} ${snd.last_name}` : ''].filter(Boolean);

@@ -41,7 +41,7 @@ await Promise.all(Array.from({ length: 4 }, async () => {
     const filesOk = !(fx.files || []).length || (r.files || []).some(f => /^the-bat-marketing-for-[a-z0-9-]+\.(pdf|png|jpg)/.test(f));
     if (tagsLeft) out.reason = 'merge tag left unfilled';
     if (!filesOk) out.reason = 'upload missing or not branded';
-    const pass = expect === 'skipped' ? out.status === 'skipped' && r.posts === 0 : expect === 'noform' ? out.status === 'failed' && out.reason === 'no-form' && r.posts === 0 : expect === 'manual' ? out.status === 'manual' && r.posts === 0 : out.status === 'confirmed' && r.valid === 1 && !r.trap && !r.wrongForm && !tagsLeft && filesOk;
+    const pass = expect === 'failed' ? out.status === 'failed' && (!fx.reason || out.reason === fx.reason) && r.posts <= (fx.maxPosts ?? 1) && !r.valid : expect === 'skipped' ? out.status === 'skipped' && r.posts === 0 : expect === 'noform' ? out.status === 'failed' && out.reason === 'no-form' && r.posts === 0 : expect === 'manual' ? out.status === 'manual' && r.posts === 0 : out.status === 'confirmed' && r.valid === 1 && !r.trap && !r.wrongForm && !tagsLeft && filesOk;
     rows.push({ fx, out, r, pass, ms: Date.now() - s });
   }
 }));
@@ -59,5 +59,7 @@ console.log(`\n${passed}/${rows.length} passed in ${((Date.now() - t0) / 1000).t
 const saidSent = rows.filter(r => ['confirmed', 'submitted'].includes(r.out.status));
 const falseSent = saidSent.filter(r => !r.r.valid).length;
 const wrongSend = rows.filter(r => ['manual', 'noform', 'skipped'].includes(r.fx.expect) && r.r.posts > 0).length;
-console.log('SUMMARY ' + JSON.stringify({ total: rows.length, passed, said_sent: saidSent.length, false_sent: falseSent, sent_when_it_should_not: wrongSend }));
+// Sent more than once: every fixture's backend counts posts, and a form must never go out twice.
+const doubleSends = rows.filter(r => r.r.valid > 1).length;
+console.log('SUMMARY ' + JSON.stringify({ total: rows.length, passed, said_sent: saidSent.length, false_sent: falseSent, sent_when_it_should_not: wrongSend, double_sends: doubleSends }));
 process.exit(passed === rows.length ? 0 : 1);

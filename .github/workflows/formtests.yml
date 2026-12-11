@@ -1,0 +1,42 @@
+name: Form tests
+
+# Runs the form engine against the sample forms in tests/forms. Everything is served on localhost: no real site is contacted.
+on:
+  pull_request:
+    paths: ['runner/**', 'tests/**', '.github/workflows/formtests.yml']
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Sample form ids to run with details (blank runs all)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  forms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Unit tests
+        run: npm test
+      - name: Restore Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.48.2-v1
+      - name: Install Playwright
+        run: |
+          npm install --no-save --silent playwright@1.48.2
+          npx playwright install --with-deps chromium
+      - name: Sample forms
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          if [ -n "$ONLY" ]; then node tests/forms/run.mjs $ONLY --debug; else node tests/forms/run.mjs; fi
+      - name: Website check agrees with the robot
+        run: node tests/forms/check-agree.mjs

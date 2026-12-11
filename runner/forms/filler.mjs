@@ -4,10 +4,15 @@ import { brandedFile } from './files.mjs';
 import { captchaInPage, usableFrames, evalIn } from './captcha-probe.mjs';
 import { personalize, cleanCompanyName } from './personalize.mjs';
 
-const SUCCESS = /(thank\s?(you|s)\b|message (has been |was )?(sent|received|delivered)|we('ll| will) (be in touch|get back|contact you|respond|reach out)|successfully (sent|submitted)|submission (received|successful)|request (has been |was )?(received|sent|submitted)|we (have|'ve) received|form (has been |was )?submitted|thanks for (reaching|contacting|getting)|your (message|inquiry|enquiry|request) (has been|was) )/i;
-const SUBMIT_TEXT = /^(send|submit|send message|send now|submit (form|request|message|inquiry)|request|get (a |my |your )?(free )?(quote|estimate)|request (a )?(quote|estimate|call|callback|appointment|service)|contact( us)?|book( now)?|schedule|get started|send request|let'?s talk|go)\b/i;
+const SUCCESS = /(thank\s?(you|s)\b|message (has been |was )?(sent|received|delivered)|we('ll| will) (be in touch|get back|contact you|respond|reach out)|successfully (sent|submitted|received)|(sent|submitted|received) successfully|submission (has been |was |is )?(received|successful|complete)|request (has been |was )?(received|sent|submitted)|we (have|'ve) (received|got)|form (has been |was )?(submitted|sent)|thanks for (reaching|contacting|getting|your|submitting|the message)|your (message|inquiry|enquiry|request|submission) (has been|was|is) |got your (message|request|inquiry)|message received|someone (from our team )?will (be in touch|contact you|get back|reach out)|(a|one of our) (team member|representative|specialist)s? will (be in touch|contact you|get back|reach out))/i;
+const SUBMIT_TEXT = /^(send|submit|send message|send now|submit (form|request|message|inquiry)|request|get (a |my |your )?(free )?(quote|estimate)|request (a )?(quote|estimate|call|callback|appointment|service)|contact( us| me)?|book( now)?|schedule|get started|send request|let'?s talk|get in touch|reach out|go)\b/i;
 const NEXT_TEXT = /^(next|continue|proceed|next step|go to step|forward)\b/i;
-const CAPTCHA_SEL = 'iframe[src*="recaptcha"],.g-recaptcha,iframe[src*="hcaptcha"],.h-captcha,iframe[src*="challenges.cloudflare.com"],.cf-turnstile,[data-sitekey],iframe[src*="friendlycaptcha"],.frc-captcha';
+// The site says no after a send: a spam filter or score check rejected it (never retried), or its own mail system failed.
+const SPAM_REJECT = /captcha|recaptcha|robot|\bspam\b|\bbot\b|suspicious|security (check|token|verification)|verification failed|could not verify|human verification|blocked/i;
+const SITE_FAIL = /((error|problem|unable|could ?n[o']t|failed|failure)\b.{0,40}\b(send|sending|submit|submitting|process|deliver)|try again later|server error|something went wrong|internal error|service unavailable|mail_failed)/i;
+// Messages a form shows once it was sent (WordPress builders, Webflow, Squarespace, Divi, HubSpot…).
+const SUCCESS_SEL = '.wpcf7-mail-sent-ok,.wpcf7 form.sent .wpcf7-response-output,.wpforms-confirmation-container,.wpforms-confirmation-container-full,.gform_confirmation_message,.gform_confirmation_wrapper,.nf-response-msg,.frm_message,.elementor-message-success,.w-form-done,.form-submission-text,.ff-message-success,.forminator-success,.et-pb-contact-message,.submitted-message,.thank-you-message,.thankyou-message,.success-message,.form-success,.alert-success,.message-success';
+const ERROR_SEL = '[role="alert"],.error,.errors,.field-error,.invalid-feedback,.help-block.error,.wpcf7-not-valid-tip,.gfield_validation_message,.wpforms-error,.form-error,.error-message,.err,[class*="error-msg"],.elementor-message-danger,.elementor-error .elementor-message,.nf-error-msg,.frm_error,.ff-el-is-error .error,.forminator-error-message,.w-form-fail,.parsley-errors-list li,[aria-live="assertive"]';
 
 /* ------------------------------------------------------------------ in-page scanner */
 // Runs inside the page/frame. Picks the best contact container and tags its fields with data-lh ids.
@@ -61,10 +66,12 @@ function scanInPage(prevMax) {
     if (f.some(e => e.type === 'email' || /mail/i.test(e.name + labelOf(e)))) s += 3;
     if (f.some(e => e.type === 'tel' || /phone/i.test(e.name + labelOf(e)))) s += 2;
     s += Math.min(4, text.length);
-    if (root.getAttribute && (root.getAttribute('role') === 'search' || /search/i.test(root.className + ' ' + (root.action || '')))) s -= 20;
+    // Only the action's path says what the form is for: the site's own address ("researchpros.com") never does.
+    const act = (() => { try { return root.tagName === 'FORM' && root.getAttribute('action') ? new URL(root.getAttribute('action'), location.href).pathname : ''; } catch { return ''; } })();
+    if (root.getAttribute && (root.getAttribute('role') === 'search' || /search/i.test(root.className + ' ' + act))) s -= 20;
     if (f.length === 1 && /search|^s$|^q$/i.test(f[0].name || f[0].type)) s -= 20;
     if (f.length <= 2 && !f.some(e => e.tagName === 'TEXTAREA') && f.some(e => e.type === 'email') && !f.some(e => /name/i.test(e.name + labelOf(e)))) s -= 8; // newsletter
-    if (/newsletter|subscribe|login|sign.?in|password/i.test((root.className || '') + ' ' + (root.id || '') + ' ' + (root.action || ''))) s -= 10;
+    if (/newsletter|subscribe|login|sign.?in|password/i.test((root.className || '') + ' ' + (root.id || '') + ' ' + act)) s -= 10;
     if (f.some(e => e.type === 'password')) s -= 30;
     // A contact form always has somewhere to write a message (possibly on a later step). Without one it's a signup, login or newsletter form.
     const all = fieldsIn(root);
@@ -123,11 +130,28 @@ function scanInPage(prevMax) {
       role: el.getAttribute('role') || '', contentEditable: !!el.isContentEditable,
     });
   }
-  const buttons = [...best.querySelectorAll('button,input[type="submit"],input[type="button"],[role="button"],a.button,a.btn')].filter(vis).map(b => {
+  // Buttons: inside the form, tied to it with form="id", or (for forms whose button sits just outside) in the next wrappers up.
+  const BTN = 'button,input[type="submit"],input[type="button"],input[type="image"],[role="button"],a.button,a.btn,a[class*="button" i],a[class*="btn" i],a[class*="submit" i],div[class*="submit" i],span[class*="submit" i]';
+  const SUBMITISH = /^(send|submit|request|get (a |my |your )?(free )?(quote|estimate)|contact|book|schedule|get started|let'?s talk|get in touch)\b/i;
+  const label = (b) => (txt(b) || b.value || b.getAttribute('alt') || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim();
+  let btnEls = [...best.querySelectorAll(BTN)].filter(b => vis(b) && !b.closest('[data-lh-btn-skip]') && (b.tagName !== 'DIV' && b.tagName !== 'SPAN' || !b.querySelector('button,input,a')));
+  if (best.tagName === 'FORM' && best.id) btnEls.push(...[...document.querySelectorAll(`button[form="${CSS.escape(best.id)}"],input[form="${CSS.escape(best.id)}"]`)].filter(vis));
+  if (!btnEls.some(b => SUBMITISH.test(label(b)) || (b.getAttribute('type') || '').toLowerCase() === 'submit')) {
+    let w = best.parentElement;
+    for (let hop = 0; w && w !== document.body && hop < 3; hop++, w = w.parentElement) {
+      const near = [...w.querySelectorAll(BTN)].filter(b => vis(b) && !best.contains(b) && SUBMITISH.test(label(b)) && !(b.closest('form') && b.closest('form') !== best));
+      if (near.length) { btnEls.push(near[0]); break; }
+    }
+  }
+  btnEls = [...new Set(btnEls)];
+  const buttons = btnEls.map(b => {
     if (!b.hasAttribute('data-lh-btn')) b.setAttribute('data-lh-btn', String(++n));
-    return { id: b.getAttribute('data-lh-btn'), text: (txt(b) || b.value || b.getAttribute('aria-label') || '').slice(0, 60), type: (b.getAttribute('type') || (b.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase(), tag: b.tagName.toLowerCase() };
+    return { id: b.getAttribute('data-lh-btn'), text: label(b).slice(0, 60), type: (b.getAttribute('type') || (b.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase(), tag: b.tagName.toLowerCase() };
   });
-  return { found: true, score: bestScore, captcha, captchaType, fields, buttons, maxId: n, isForm: best.tagName === 'FORM', textLen: page.length };
+  // No button anywhere, but a real <form>: the browser's own submit (with its validation and the site's submit handlers) still works.
+  if (!buttons.length && best.tagName === 'FORM') buttons.push({ id: '__form', text: '', type: 'submit', tag: 'form' });
+  const mailto = best.tagName === 'FORM' && /^\s*mailto:/i.test(best.getAttribute('action') || '');
+  return { found: true, score: bestScore, captcha, captchaType, fields, buttons, maxId: n, isForm: best.tagName === 'FORM', mailto, method: best.tagName === 'FORM' ? (best.getAttribute('method') || 'get').toLowerCase() : '', textLen: page.length };
 }
 
 /* ------------------------------------------------------------------ classification and values */
@@ -247,6 +271,48 @@ export function valueFor(f, cls, profile) {
   }
 }
 
+/* ------------------------------------------------------------------ messages around the form */
+/** Visible error messages that belong to the chosen form: inside it, or right next to it and not inside another form or a cookie banner. */
+export async function scopedErrors(frame) {
+  return evalIn(frame, (sel) => {
+    const root = document.querySelector('[data-lh-root]');
+    const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.display !== 'none' && s.visibility !== 'hidden' && +s.opacity > 0.05; };
+    const mine = (e) => {
+      if (!root) return true;
+      if (root.contains(e)) return true;
+      if (e.closest('[class*="cookie" i],[id*="cookie" i],[class*="consent" i],[id*="consent" i],[class*="gdpr" i]')) return false;
+      const f = e.closest('form'); if (f && f !== root && !f.contains(root)) return false;
+      const r = e.getBoundingClientRect(), q = root.getBoundingClientRect();
+      return r.left < q.right + 40 && r.right > q.left - 40 && r.top < q.bottom + 160 && r.bottom > q.top - 160;
+    };
+    const errs = [];
+    for (const e of document.querySelectorAll(sel)) {
+      const t = (e.innerText || '').replace(/\s+/g, ' ').trim(); if (!t || !vis(e) || t.length > 220 || !mine(e)) continue;
+      if (e.querySelector('input,textarea,select')) continue;   // a whole field group marked "error", its message is matched on its own
+      let fieldId = null;
+      const ref = e.getAttribute('id') && document.querySelector(`[aria-describedby~="${CSS.escape(e.id)}"]`);
+      const one = (box) => { if (!box) return null; const fs = box.querySelectorAll('[data-lh]'); const names = new Set([...fs].map(x => x.name || x.getAttribute('data-lh'))); return fs.length && names.size === 1 ? fs[0] : null; };
+      const prev = e.previousElementSibling;
+      const near = ref || (prev && prev.matches('[data-lh]') ? prev : null) || (prev && one(prev)) || one(e.parentElement) || one(e.parentElement?.parentElement);
+      if (near && (!root || root.contains(near))) fieldId = near.getAttribute('data-lh');
+      if (!errs.some(x => x.text === t && x.fieldId === fieldId)) errs.push({ text: t, fieldId });
+    }
+    for (const el of document.querySelectorAll('[data-lh-root] [data-lh][aria-invalid="true"]')) if (vis(el)) errs.push({ text: 'invalid', fieldId: el.getAttribute('data-lh') });
+    return errs;
+  }, ERROR_SEL, 4000);
+}
+
+/** Visible "message sent" boxes in any frame (texts only), used before and after the click. */
+export async function successTexts(page) {
+  const out = [];
+  for (const fr of usableFrames(page)) {
+    const t = await evalIn(fr, (sel) => [...document.querySelectorAll(sel)].filter(e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 1 && r.height > 1 && s.display !== 'none' && s.visibility !== 'hidden' && +s.opacity > 0.05; })
+      .map(e => (e.innerText || '').replace(/\s+/g, ' ').trim()).filter(x => x && x.length < 400), SUCCESS_SEL, 2500).catch(() => []);
+    out.push(...t);
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------ the engine */
 /**
  * Wait until the page is ready to fill: a contact form (or a form builder's frame) is on the page, plus a short grace
@@ -314,7 +380,6 @@ export async function findFormOnPage(page) {
     let best = null, at = null;
     for (const fr of usableFrames(page)) {
       try {
-        await evalIn(fr, (sel) => { window.__LH_CAPTCHA = sel; }, CAPTCHA_SEL);
         await evalIn(fr, `window.__lhProbe = ${captchaInPage.toString()}`);
         const sc = await evalIn(fr, scanInPage, 0, 6000);
         if (sc.found && (!best || sc.score > best.score)) { best = sc; at = fr; }
@@ -354,10 +419,23 @@ export async function submitForm(page, url, profile, opts = {}) {
   const log = [];
   const T0 = Date.now(); const note = (m) => { log.push(m); if (opts.debug) console.log('   ·', ((Date.now() - T0) / 1000).toFixed(1) + 's', m); };
   const timeout = opts.timeout || 25000;
-  page.setDefaultTimeout(opts.actionTimeout || 5000);
+  // A time budget for the whole form: the robot stops on its own (with a clear reason) instead of being cut off mid-send.
+  const deadline = opts.deadline || Date.now() + 90000;
+  const left = () => deadline - Date.now();
+  page.setDefaultTimeout(opts.actionTimeout || 3000);
   const mk = (k) => { if (opts.marks) opts.marks[k] = Date.now(); };
+  // Pop-ups from the site (alert "Thank you!", confirm "Send this message?"): read them and answer OK, so the send isn't cancelled.
+  const dialogs = [];
+  page.on('dialog', (d) => { dialogs.push({ text: String(d.message() || '').slice(0, 200), at: Date.now() }); (d.type() === 'prompt' ? d.dismiss() : d.accept()).catch(() => {}); });
   mk('start');
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+  // A site that drops the first connection often answers the second: one more try, before anything was filled.
+  try { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeout, Math.max(5000, left() - 30000)) }); }
+  catch (e) {
+    if (!/net::|ERR_|Timeout|timeout/.test(e.message) || left() < 45000) throw e;
+    note('page did not load, trying once more');
+    await page.waitForTimeout(1500);
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeout, left() - 30000) });
+  }
   const domAt = Date.now();
   mk('dom');
   // Scripts often add a CAPTCHA a moment after the form appears: give them at least 2.5 s before the final check.
@@ -370,12 +448,12 @@ export async function submitForm(page, url, profile, opts = {}) {
   const rescan = async () => {
     for (const fr of usableFrames(page)) {
       try {
-        await evalIn(fr, (sel) => { window.__LH_CAPTCHA = sel; }, CAPTCHA_SEL);
         await evalIn(fr, `window.__lhProbe = ${captchaInPage.toString()}`);
         const s = await evalIn(fr, scanInPage, maxId, 6000);
         if (s.found && (!scan || s.score > scan.score || fr === frame)) { scan = s; frame = fr; }
         if (!s.found && s.login) login = true;
-      } catch { /* cross-origin or detached frame */ }
+        if (opts.debug && !s.found) note(`no contact form in ${fr === page.mainFrame() ? 'the page' : 'a frame'}`);
+      } catch (e) { if (opts.debug) note(`could not scan a frame: ${String(e.message).split('\n')[0].slice(0, 160)}`); }
     }
   };
   await rescan();
@@ -385,6 +463,8 @@ export async function submitForm(page, url, profile, opts = {}) {
   if (opts.marks) opts.marks.tool = await page.evaluate(detectFormTool).catch(() => null);
   if (!scan) return login ? { status: 'manual', reason: 'login-required', log } : { status: 'failed', reason: 'no-form', log };
   if (scan.captcha) return { status: 'manual', reason: 'captcha', captcha: scan.captchaType || 'reCAPTCHA', log };
+  // A form that opens the visitor's mail app (action="mailto:") sends nothing by itself.
+  if (scan.mailto) return { status: 'manual', reason: 'email-only-form', log };
   // The business asks not to be pitched through this form: respect it (and avoid the spam reports it would bring).
   const noPitch = await evalIn(frame, noSolicitation).catch(() => null) || (frame !== page.mainFrame() ? await page.evaluate(noSolicitation).catch(() => null) : null);
   if (noPitch) { note(`skipped: the page says “${noPitch}”`); return { status: 'skipped', reason: 'no-solicitation', evidence: `The page says “${noPitch}”`, log }; }
@@ -394,8 +474,10 @@ export async function submitForm(page, url, profile, opts = {}) {
   const answers = new Map();     // what the robot answered beyond the profile and message, shown in the app
   const PROFILE_CLS = new Set(['first', 'last', 'name', 'email', 'confirm_email', 'phone', 'subject', 'message']);
   const answersText = () => [...answers].map(([k, v]) => `${k}: ${v}`).join(' · ').slice(0, 600);
-  const before = await page.evaluate(() => document.body.innerText).catch(() => '');
+  const before = await evalIn(page.mainFrame(), () => document.body.innerText, null, 4000).catch(() => '');
   const startUrl = page.url();
+  // Error and success messages already on the page before the robot did anything (a static note, an old theme banner) never count.
+  const baseline = { errors: new Set((await scopedErrors(frame).catch(() => [])).map(e => e.text)), success: new Set(await successTexts(page).catch(() => [])) };
 
   const loc = (id) => frame.locator(`[data-lh="${id}"]`);
   const fillField = async (f, override) => {
@@ -473,7 +555,7 @@ export async function submitForm(page, url, profile, opts = {}) {
   };
 
   // Validity: ask the browser which fields are invalid, then fix them.
-  const invalidFields = async () => frame.evaluate(() => {
+  const invalidFields = async () => evalIn(frame, () => {
     const out = [];
     for (const el of document.querySelectorAll('[data-lh-root] [data-lh]')) {
       if (el.disabled || !el.willValidate) continue;
@@ -483,24 +565,8 @@ export async function submitForm(page, url, profile, opts = {}) {
     }
     return out;
   });
-  const visibleErrors = async () => frame.evaluate(() => {
-    const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 1 && r.height > 1 && s.display !== 'none' && s.visibility !== 'hidden'; };
-    const errs = [];
-    const sel = '[role="alert"],.error,.errors,.field-error,.invalid-feedback,.help-block.error,.wpcf7-not-valid-tip,.gfield_validation_message,.wpforms-error,.form-error,.error-message,.err,[class*="error-msg"],[aria-live="assertive"]';
-    for (const e of document.querySelectorAll(sel)) {
-      const t = (e.innerText || '').trim(); if (!t || !vis(e) || t.length > 220) continue;
-      // nearest field
-      let fieldId = null;
-      const ref = e.getAttribute('id') && document.querySelector(`[aria-describedby~="${CSS.escape(e.id)}"]`);
-      const one = (box) => { if (!box) return null; const fs = box.querySelectorAll('[data-lh]'); const names = new Set([...fs].map(x => x.name || x.getAttribute('data-lh'))); return fs.length && names.size === 1 ? fs[0] : null; };
-      const prev = e.previousElementSibling;
-      const near = ref || (prev && prev.matches('[data-lh]') ? prev : null) || (prev && one(prev)) || one(e.parentElement) || one(e.parentElement?.parentElement);
-      if (near) fieldId = near.getAttribute('data-lh');
-      errs.push({ text: t, fieldId });
-    }
-    for (const el of document.querySelectorAll('[data-lh][aria-invalid="true"]')) errs.push({ text: 'invalid', fieldId: el.getAttribute('data-lh') });
-    return errs;
-  });
+  // Error messages of this form only (inside it or right next to it), minus the ones that were on the page from the start.
+  const visibleErrors = async () => (await scopedErrors(frame)).filter(e => e.text === 'invalid' || !baseline.errors.has(e.text));
   const fixField = async (id, hint) => {
     const f = scan.fields.find(x => x.id === id); if (!f) return false;
     const cls = classify(f), h = (hint || '').toLowerCase();
@@ -534,47 +600,48 @@ export async function submitForm(page, url, profile, opts = {}) {
 
   // Multi-step forms: fill what's visible, press Next, look again.
   for (let step = 0; step < 6; step++) {
+    if (left() < 20000) { note('out of time while filling'); break; }
     await fillAll();
     await fixInvalid();
     const submitBtn = pickSubmit(scan.buttons);
     const nextBtn = scan.buttons.find(b => NEXT_TEXT.test(b.text));
     if (nextBtn && (!submitBtn || submitBtn.id === nextBtn.id || !SUBMIT_TEXT.test(submitBtn.text))) {
       note(`next step (${nextBtn.text})`);
-      await frame.locator(`[data-lh-btn="${nextBtn.id}"]`).click();
+      const nb = frame.locator(`[data-lh-btn="${nextBtn.id}"]`);
+      if (!(await nb.click({ timeout: 4000 }).then(() => true).catch(() => false))) await nb.evaluate(b => b.click(), null, { timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(500);
       const errs = await visibleErrors();
       for (const e of errs.filter(x => x.fieldId)) await fixField(e.fieldId, e.text);
       if (errs.length) { await frame.locator(`[data-lh-btn="${nextBtn.id}"]`).click().catch(() => {}); await page.waitForTimeout(400); }
-      const prevMax = maxId; const s2 = await frame.evaluate(scanInPage, maxId); if (s2.found) { scan = s2; maxId = s2.maxId; }
+      const prevMax = maxId; const s2 = await evalIn(frame, scanInPage, maxId, 6000).catch(() => ({ found: false })); if (s2.found) { scan = s2; maxId = s2.maxId; }
       if (maxId === prevMax && step > 2) break;
       continue;
     }
     // Conditional fields may have appeared after our choices.
-    const s2 = await frame.evaluate(scanInPage, maxId);
+    const s2 = await evalIn(frame, scanInPage, maxId, 6000).catch(() => ({ found: false }));
     if (s2.found) { const newOnes = s2.fields.filter(x => x.visible && !filled.has(x.id) && !scan.fields.some(y => y.id === x.id && y.visible)); scan = s2; maxId = s2.maxId; if (newOnes.length) { note(`${newOnes.length} new field(s) appeared`); continue; } }
     break;
   }
 
-  // Some sites only load their CAPTCHA once you start typing: look again before pressing send.
+  // Some sites only load their CAPTCHA once you start typing: look again before pressing send (in the form's own frame only).
   const captchaNow = async () => {
-    for (const fr of [frame, page.mainFrame()]) {
-      const p = await evalIn(fr, captchaInPage).catch(() => null);
-      if (p && p.kind === 'visible') { captchaNow.type = p.type; return true; }
-    }
+    const p = await evalIn(frame, captchaInPage).catch(() => null);
+    if (p && p.kind === 'visible') { captchaNow.type = p.type; return true; }
     return false;
   };
   // After a successful send many forms simply empty themselves or disappear.
-  const formCleared = async () => frame.evaluate((ids) => {
-    if (!window.__lhDoc) return null;   // a new page loaded: only a thank-you text or URL counts there
-    const errSel = '[role="alert"],.error,.errors,.field-error,.invalid-feedback,.wpcf7-not-valid-tip,.gfield_validation_message,.wpforms-error,.form-error,.error-message';
-    if ([...document.querySelectorAll(errSel)].some(e => e.getBoundingClientRect().height > 1 && (e.innerText || '').trim())) return null;
-    const root = document.querySelector('[data-lh-root]');
-    if (!root || !root.isConnected) return 'gone';
-    const r = root.getBoundingClientRect(); if (r.height < 2 || getComputedStyle(root).display === 'none') return 'hidden';
-    const els = ids.map(id => document.querySelector(`[data-lh="${id}"]`)).filter(e => e && (e.tagName === 'TEXTAREA' || /^(text|email|tel|url|)$/.test(e.type || '')));
-    if (els.length >= 2 && els.filter(e => !e.value).length / els.length >= 0.8) return 'cleared';
-    return null;
-  }, [...filled.keys()].filter(k => !String(k).includes(':'))).catch(() => null);
+  const formCleared = async () => {
+    if ((await visibleErrors().catch(() => [])).length) return null;
+    return evalIn(frame, (ids) => {
+      if (!window.__lhDoc) return null;   // a new page loaded: only a thank-you text or URL counts there
+      const root = document.querySelector('[data-lh-root]');
+      if (!root || !root.isConnected) return 'gone';
+      const r = root.getBoundingClientRect(); if (r.height < 2 || getComputedStyle(root).display === 'none') return 'hidden';
+      const els = ids.map(id => document.querySelector(`[data-lh="${id}"]`)).filter(e => e && (e.tagName === 'TEXTAREA' || /^(text|email|tel|url|)$/.test(e.type || '')));
+      if (els.length >= 2 && els.filter(e => !e.value).length / els.length >= 0.8) return 'cleared';
+      return null;
+    }, [...filled.keys()].filter(k => !String(k).includes(':')), 3000).catch(() => null);
+  };
   mk('filled');
   // Test run: everything is filled and valid, but nothing is sent.
   if (opts.dryRun) {
@@ -586,48 +653,88 @@ export async function submitForm(page, url, profile, opts = {}) {
     if (await captchaNow()) return { status: 'manual', reason: 'captcha', captcha: captchaNow.type, answers: answersText(), log };
     return { status: 'ready', evidence: `Filled ${count} field${count === 1 ? '' : 's'}, ready to send with “${btn.text || 'Submit'}”`, answers: answersText(), log };
   }
-  // Submit, then read the outcome. Fix and resubmit when the site shows errors.
-  let responses = [];
-  page.on('response', (r) => { const m = r.request().method(); if (m === 'POST' || m === 'PUT') responses.push(r); });
-  // Requests counted as they START: a slow site may not answer before the click times out.
-  let posts = 0;
-  page.on('request', (r) => { const m = r.method(); if (m === 'POST' || m === 'PUT') posts++; });
+
+  // What the page sends after the click. Requests are counted as they START: a slow site may not answer before the click times out.
+  const responses = [], pending = new Set();
+  let posts = 0, activity = 0, clickAt = 0;
+  page.on('request', (r) => {
+    const m = r.method();
+    if (clickAt && ['xhr', 'fetch', 'document', 'ping', 'other', 'eventsource', 'websocket'].includes(r.resourceType())) activity++;
+    if (m === 'POST' || m === 'PUT') { posts++; pending.add(r); if (clickAt && opts.marks) opts.marks.posted = Date.now(); }
+  });
+  page.on('response', (r) => { const q = r.request(), m = q.method(); if (m === 'POST' || m === 'PUT') { responses.push(r); pending.delete(q); if (clickAt && opts.marks && r.status() < 400) opts.marks.accepted = Date.now(); } });
+  page.on('requestfailed', (r) => pending.delete(r));
+  const beforeFrame = frame !== page.mainFrame() ? await evalIn(frame, () => document.body ? document.body.innerText : '', null, 3000).catch(() => '') : '';
+  const errCount = async () => { try { return (await visibleErrors()).length + (await invalidFields()).length; } catch { return 0; } };
+  const done = (status, reason, evidence) => ({ status, ...(reason ? { reason } : {}), ...(evidence ? { evidence } : {}), answers: answersText(), log });
+
+  /** Press the form's send button. Returns true once the press happened. */
+  const press = async (btn, direct) => {
+    const postsBefore = posts, urlBefore = page.url();
+    if (btn.id === '__form' || direct) {
+      // The browser's own submit: runs the site's validation and submit handlers, exactly like pressing Enter in the form.
+      return evalIn(frame, (id) => {
+        const f = document.querySelector('[data-lh-root]'); if (!f || f.tagName !== 'FORM' || !f.requestSubmit) return false;
+        const b = id && document.querySelector(`[data-lh-btn="${id}"]`);
+        f.requestSubmit(b && b.form === f && /^(submit|image)$/.test(b.type) ? b : undefined); return true;
+      }, btn.id === '__form' ? null : btn.id, 3000).catch(() => false);
+    }
+    // Click without waiting for the next page: a slow site can make Playwright give up on a click that already went through.
+    const loc = frame.locator(`[data-lh-btn="${btn.id}"]`);
+    if (await loc.click({ timeout: 4000, noWaitAfter: true }).then(() => true).catch(() => false)) return true;
+    await page.waitForTimeout(400);
+    // Something was sent or the page moved on: the click worked. Never press a second time then, or the form could go twice.
+    if (posts > postsBefore || page.url() !== urlBefore) { note('click timed out, but the form was sent'); return true; }
+    // Something covers the button (a cookie bar, a chat bubble): press the button itself rather than the spot on the screen.
+    const ok = await loc.evaluate((b) => { b.scrollIntoView({ block: 'center' }); b.click(); return true; }, null, { timeout: 3000 }).catch(() => false);
+    if (ok) note('pressed the button directly (something covered it)');
+    return ok;
+  };
+
+  // Submit, then read the outcome. Fix and resubmit only when the site shows errors, so a working form is never sent twice.
+  let direct = false, lastErrors = [];
   for (let attempt = 0; attempt < 4; attempt++) {
     const btn = pickSubmit(scan.buttons);
-    if (!btn) return { status: 'failed', reason: 'no-submit-button', log };
-    if (attempt === 0) await dwell();
-    if (attempt === 0 && await captchaNow()) return { status: 'manual', reason: 'captcha', captcha: captchaNow.type, answers: answersText(), log };
-    responses = [];
-    note(`submit (${btn.text || btn.type})${attempt ? ` attempt ${attempt + 1}` : ''}`);
-    const nav = page.waitForNavigation({ timeout: 8000 }).catch(() => null);
-    const errCount = async () => { try { return (await visibleErrors()).length + (await invalidFields()).length; } catch (e) { return 0; } };
-    const errBefore = await errCount();
-    // Click without waiting for the next page: a slow site can make Playwright give up on a click that already went through.
-    const loc = frame.locator(`[data-lh-btn="${btn.id}"]`), postsBefore = posts, urlBefore = page.url();
-    let clicked = await loc.click({ timeout: 5000, noWaitAfter: true }).then(() => true).catch(() => false);
-    if (!clicked) {
-      await page.waitForTimeout(400);
-      // Something was sent or the page moved on: the click worked. Never click a second time then, or the form could go twice.
-      if (posts > postsBefore || page.url() !== urlBefore) { clicked = true; note('click timed out, but the form was sent'); }
-      else clicked = await loc.click({ force: true, timeout: 5000, noWaitAfter: true }).then(() => true).catch(() => false);
-    }
-    if (!clicked) return { status: 'failed', reason: 'submit-not-clickable', answers: answersText(), log };
-    const outcome = await waitOutcome(page, frame, before, startUrl, () => responses, nav, async () => (await errCount()) > errBefore, formCleared);
-    if (outcome.success) return { status: 'confirmed', evidence: outcome.evidence, answers: answersText(), filled: [...filled.entries()].filter(([k]) => !String(k).includes(':')).length, log };
-    // Errors? Re-sync with the page (it may have been re-rendered by the server), fix, retry.
-    // We only resubmit when the site shows an error, so a working form is never sent twice.
+    if (!btn) return done('failed', 'no-submit-button');
+    if (attempt === 0) { await dwell(); if (await captchaNow()) return { status: 'manual', reason: 'captcha', captcha: captchaNow.type, answers: answersText(), log }; }
+    if (left() < 15000) return done('failed', 'site-too-slow', 'The site was too slow: the robot stopped before pressing send');
+    const from = responses.length, dialogsFrom = dialogs.length, errBefore = await errCount();
+    const activityBefore = activity, postsBefore = posts, urlBefore = page.url();
+    note(`submit (${btn.text || btn.type})${direct ? ' via the form itself' : ''}${attempt ? ` attempt ${attempt + 1}` : ''}`);
+    const nav = page.waitForNavigation({ timeout: 10000 }).catch(() => null);
+    clickAt = Date.now(); mk('pressing');
+    const pressed = await press(btn, direct);
+    if (!pressed) return done('failed', 'submit-not-clickable');
+    mk('clicked');
+    const outcome = await waitOutcome({ page, frame, before, beforeFrame, startUrl, responses, from, dialogs, dialogsFrom, nav, pending, deadline, method: scan.method, successBefore: baseline.success,
+      newErrors: async () => (await errCount()) > errBefore, formCleared });
+    if (outcome.captcha) return { status: 'manual', reason: 'captcha', captcha: outcome.captcha, evidence: 'A CAPTCHA appeared after pressing send', answers: answersText(), log };
+    if (outcome.success) return { ...done('confirmed', null, outcome.evidence), filled: [...filled.entries()].filter(([k]) => !String(k).includes(':')).length };
+    if (outcome.stop) return done('failed', outcome.stop, outcome.evidence);
     let errorsSeen = 0;
     try {
+      const errs = await visibleErrors();
+      lastErrors = errs.map(e => e.text).filter(t => t !== 'invalid');
+      // Messages about the whole form (not one field), and pop-ups: a spam filter's no or a broken mail system is never retried.
+      const general = errs.filter(e => !e.fieldId).map(e => e.text).concat(dialogs.slice(dialogsFrom).map(d => d.text));
+      const spam = general.find(t => SPAM_REJECT.test(t));
+      if (spam) return done('failed', 'blocked-by-spam-check', `The site said “${spam.slice(0, 140)}”`);
+      const broken = general.find(t => SITE_FAIL.test(t) && !/required|invalid|please (enter|fill|provide|select|complete|correct|check)/i.test(t));
+      if (broken) return done('failed', 'site-error', `The site said “${broken.slice(0, 140)}”`);
       // The site already accepted a send: only a visible error message justifies sending again (empty fields after a reset do not).
-      if (outcome.submittedOk && !(await visibleErrors()).length) return { status: 'submitted', reason: 'sent-no-confirmation', evidence: outcome.evidence, answers: answersText(), log };
-      const s2 = await frame.evaluate(scanInPage, maxId);
+      if (outcome.submittedOk && !errs.length) return done('submitted', 'sent-no-confirmation', outcome.evidence);
+      // Nothing at all happened (no request, no new page, no error): the click didn't reach the form. Nothing was sent, so
+      // submitting through the form itself once is safe.
+      if (!outcome.submittedOk && !errs.length && !direct && scan.isForm && posts === postsBefore && activity === activityBefore && page.url() === urlBefore && !(await invalidFields().catch(() => [])).length) {
+        direct = true; note('the click did nothing, submitting the form itself'); continue;
+      }
+      const s2 = await evalIn(frame, scanInPage, maxId, 6000).catch(() => ({ found: false }));
       if (s2.found) {
         const rerendered = !s2.fields.some(x => scan.fields.some(y => y.id === x.id));
         scan = s2; maxId = s2.maxId;
         if (rerendered) { for (const k of [...filled.keys()]) if (!String(k).startsWith('tried:')) filled.delete(k); note('page re-rendered, refilling'); }
         await fillAll();
       }
-      const errs = await visibleErrors();
       const inv = await invalidFields();
       for (const b of inv) { if (outcome.submittedOk && b.flags.length === 1 && b.flags[0] === 'valueMissing') continue; errorsSeen++; await fixField(b.id, b.msg + ' ' + b.flags.join(' ')); }
       for (const e of errs) {
@@ -639,48 +746,102 @@ export async function submitForm(page, url, profile, opts = {}) {
         const m = live.find(f => KW[classify(f)]?.test(t)) || live.find(f => (f.label || f.placeholder || f.name || '').toLowerCase().replace(/[*:()]/g, ' ').split(/\s+/).some(w => w.length > 3 && t.includes(w)));
         if (m) await fixField(m.id, e.text);
       }
+      direct = false;
     } catch (err) { note('re-sync failed: ' + err.message.split('\n')[0]); }
-    if (!errorsSeen) return { status: outcome.submittedOk ? 'submitted' : 'failed', reason: outcome.reason || 'no-confirmation', evidence: outcome.evidence, answers: answersText(), log };
+    if (!errorsSeen) return done(outcome.submittedOk ? 'submitted' : 'failed', outcome.reason || 'no-confirmation', outcome.evidence);
   }
-  return { status: 'failed', reason: 'gave-up-after-retries', log };
+  return done('failed', 'gave-up-after-retries', lastErrors.length ? `The site kept saying “${lastErrors.join('; ').slice(0, 160)}”` : null);
 }
 
-function pickSubmit(buttons) {
-  const cands = buttons.filter(b => !NEXT_TEXT.test(b.text) && !/back|previous|cancel|reset|clear|close|upload|browse|choose file|add file/i.test(b.text));
-  return cands.find(b => b.type === 'submit' && SUBMIT_TEXT.test(b.text)) || cands.find(b => SUBMIT_TEXT.test(b.text)) || cands.find(b => b.type === 'submit') || cands[cands.length - 1] || null;
+export function pickSubmit(buttons) {
+  const cands = buttons.filter(b => !NEXT_TEXT.test(b.text) && !/back|previous|cancel|reset|clear|close|upload|browse|choose file|add file|remove|delete/i.test(b.text));
+  return cands.find(b => b.type === 'submit' && SUBMIT_TEXT.test(b.text)) || cands.find(b => SUBMIT_TEXT.test(b.text)) || cands.find(b => b.type === 'submit' || b.type === 'image') || cands[cands.length - 1] || null;
 }
 
-async function waitOutcome(page, frame, before, startUrl, getResponses, nav, newErrors, formCleared) {
+/** Reads one reply to the form's POST: success, a spam filter's no, a broken mail system, or nothing decisive. Cached per response. */
+const replies = new WeakMap();
+async function readReply(r, pageUrl) {
+  if (replies.has(r)) return replies.get(r);
+  const out = {};
+  try {
+    const st = r.status(), req = r.request(), type = req.resourceType();
+    let sameSite = false; try { const a = new URL(r.url()).hostname.split('.').slice(-2).join('.'), b = new URL(pageUrl).hostname.split('.').slice(-2).join('.'); sameSite = a === b; } catch { /* bad url */ }
+    const formHost = /hsforms|jotform|formspree|wix|squarespace|typeform|wufoo|formstack|cognitoforms|getform|basin|netlify|web3forms|formsubmit/i.test(r.url());
+    if (sameSite || formHost) {
+      if (st === 403 || st === 429) { out.stop = 'blocked-by-spam-check'; out.evidence = `The site refused the send (HTTP ${st})`; }
+      else if (st >= 500) { out.stop = 'site-error'; out.evidence = `The site's server failed (HTTP ${st})`; }
+    }
+    if (st >= 200 && st < 300 && (type === 'xhr' || type === 'fetch')) {
+      const ct = r.headers()['content-type'] || '';
+      const body = (await r.text().catch(() => '')).slice(0, 20000);
+      let j = null; if (ct.includes('json') || /^\s*[{[]/.test(body)) { try { j = JSON.parse(body); } catch { /* not json */ } }
+      if (j && typeof j === 'object' && !Array.isArray(j)) {
+        const msg = [j.message, j.msg, j.data && j.data.message, j.error, typeof j.errors === 'string' ? j.errors : null, j.data && typeof j.data === 'string' ? j.data : null].filter(x => typeof x === 'string').join(' ').replace(/<[^>]+>/g, ' ').trim();
+        const status = String(j.status || j.result || '').toLowerCase();
+        if (j.success === true || j.ok === true || j.sent === true || status === 'mail_sent' || /^(success|ok|sent|submitted)$/.test(status) || (j.data && j.data.success === true) || (!j.error && msg && SUCCESS.test(msg) && j.success !== false)) { out.ok = true; out.evidence = msg ? msg.slice(0, 160) : `Server replied ${status || 'success'}`; }
+        else if (status === 'spam' || (j.success === false || j.ok === false || status === 'error' || status === 'aborted') && SPAM_REJECT.test(msg)) { out.stop = 'blocked-by-spam-check'; out.evidence = msg ? `The site said “${msg.slice(0, 140)}”` : 'The site marked the message as spam'; }
+        else if (status === 'mail_failed' || ((j.success === false || j.ok === false || status === 'error') && SITE_FAIL.test(msg))) { out.stop = 'site-error'; out.evidence = msg ? `The site said “${msg.slice(0, 140)}”` : 'The site could not send the message'; }
+      } else if (body && body.length < 3000) {
+        const text = body.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (SUCCESS.test(text) && !/error|invalid|required|fail/i.test(text)) { out.ok = true; out.evidence = text.slice(0, 160); }
+        else if (text.length < 400 && /captcha|spam|robot/i.test(text)) { out.stop = 'blocked-by-spam-check'; out.evidence = `The site said “${text.slice(0, 140)}”`; }
+      }
+    }
+  } catch { /* the page moved on */ }
+  replies.set(r, out);
+  return out;
+}
+
+const NOT_SUCCESS = /error|invalid|required|please (fill|enter|complete|correct|check|select|provide)|fail|problem|try again|missing|could ?n[o']t|unable/i;
+async function waitOutcome(w) {
+  const { page, frame } = w;
   const started = Date.now();
-  await Promise.race([nav, page.waitForTimeout(700)]);
-  while (Date.now() - started < 9000) {
+  const mine = () => w.responses.slice(w.from);
+  await Promise.race([w.nav, page.waitForTimeout(700)]);
+  let busyAt = 0;
+  for (;;) {
+    const el = Date.now() - started;
+    if (w.pending.size) busyAt = Date.now();
+    // A slow backend: keep waiting while the send is still on its way (up to 20 s, within the time budget), and a little
+    // after its reply lands, so the page has time to show the confirmation.
+    if (el > 9000 && !(w.pending.size && el < 20000) && !(Date.now() - busyAt < 3000 && el < 23000)) break;
+    if (w.deadline - Date.now() < 2500) break;
     try {
+      for (const d of w.dialogs.slice(w.dialogsFrom)) if (SUCCESS.test(d.text) && !NOT_SUCCESS.test(d.text)) return { success: true, evidence: `The site said “${d.text.slice(0, 140)}”` };
       const url = page.url();
-      if (url !== startUrl && /thank|success|confirm|sent|received|complete/i.test(url)) return { success: true, evidence: `Redirected to ${new URL(url).pathname}` };
-      const now = await page.evaluate(() => document.body.innerText);
-      const frameText = frame !== page.mainFrame() ? await frame.evaluate(() => document.body.innerText).catch(() => '') : '';
-      for (const text of [now, frameText]) {
+      if (url !== w.startUrl && /thank|success|confirm|sent|received|complete/i.test(url)) return { success: true, evidence: `Redirected to ${new URL(url).pathname}` };
+      const frames = [[page.mainFrame(), w.before]]; if (frame !== page.mainFrame() && !frame.isDetached()) frames.push([frame, w.beforeFrame]);
+      for (const [fr, before] of frames) {
+        const text = await evalIn(fr, () => (document.body ? document.body.innerText : ''), null, 2500).catch(() => '');
         const m = text.match(SUCCESS);
         if (m && (!before.match(SUCCESS) || text.split(m[0]).length > before.split(m[0]).length)) {
           const line = text.split('\n').find(l => SUCCESS.test(l)) || m[0];
-          return { success: true, evidence: line.trim().slice(0, 160) };
+          if (!NOT_SUCCESS.test(line) || /thank/i.test(line)) return { success: true, evidence: line.trim().slice(0, 160) };
         }
       }
-      for (const r of getResponses()) {
-        if (r.status() >= 200 && r.status() < 300) {
-          const ct = r.headers()['content-type'] || '';
-          if (ct.includes('json')) { const j = await r.json().catch(() => null); if (j && (j.status === 'mail_sent' || j.success === true || j.ok === true || j.result === 'success')) return { success: true, evidence: `Server replied ${j.status || 'success'}` }; }
-        }
+      const boxes = (await successTexts(page)).filter(t => !w.successBefore.has(t) && !NOT_SUCCESS.test(t));
+      if (boxes.length) return { success: true, evidence: boxes[0].slice(0, 160) };
+      for (const r of mine()) {
+        const v = await readReply(r, w.startUrl);
+        if (v.ok) return { success: true, evidence: v.evidence };
+        if (v.stop) return { success: false, stop: v.stop, evidence: v.evidence };
+      }
+      // A challenge that pops up after pressing send (an image grid, a puzzle) or a widget that appeared next to the form.
+      for (const fr of frame === page.mainFrame() ? [frame] : [frame, page.mainFrame()]) {
+        const p = await evalIn(fr, captchaInPage).catch(() => null);
+        if (p && p.kind === 'visible' && (p.challenge || (fr === frame && await evalIn(frame, () => !!document.querySelector('[data-lh-root]')).catch(() => false)))) return { success: false, captcha: p.type };
       }
       // The site accepted the send (2xx) and the form emptied itself or went away: that's how many forms confirm.
-      if (formCleared && Date.now() - started > 1200 && getResponses().some(r => r.status() >= 200 && r.status() < 300)) {
-        const how = await formCleared(); if (how) return { success: true, evidence: how === 'cleared' ? 'The site accepted the message and cleared the form' : 'The site accepted the message and closed the form' };
+      if (w.formCleared && el > 1200 && mine().some(r => r.status() >= 200 && r.status() < 300)) {
+        const how = await w.formCleared(); if (how) return { success: true, evidence: how === 'cleared' ? 'The site accepted the message and cleared the form' : 'The site accepted the message and closed the form' };
       }
       // The page now shows a new validation or server error: stop waiting and go fix it.
-      if (Date.now() - started > 1200 && newErrors && await newErrors()) return { success: false, submittedOk: false, reason: 'validation-error' };
+      if (el > 1200 && w.newErrors && await w.newErrors()) return { success: false, submittedOk: false, reason: 'validation-error' };
+      if (w.dialogs.length > w.dialogsFrom && el > 1200) return { success: false, submittedOk: mine().some(r => r.status() < 400), reason: 'validation-error' };
     } catch { /* navigating */ }
     await page.waitForTimeout(400);
   }
-  const ok = getResponses().some(r => r.status() >= 200 && r.status() < 400);
+  // A plain GET form moves to a new address when it's sent; any other form counts as sent once its POST was accepted.
+  const ok = mine().some(r => r.status() >= 200 && r.status() < 400) || (w.method === 'get' && page.url() !== w.startUrl);
   return { success: false, submittedOk: ok, reason: ok ? 'sent-no-confirmation' : 'no-response', evidence: ok ? 'The site accepted the request but showed no confirmation' : '' };
 }

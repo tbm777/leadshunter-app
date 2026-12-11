@@ -9,7 +9,9 @@ test('finds a plain contact form and ignores search forms', () => {
   assert.equal(detectForm('<form class="newsletter"><input type="email" name="email"></form>').found, false);
 });
 test('detects CAPTCHA types', () => {
-  assert.equal(detectCaptcha('<script src="https://www.google.com/recaptcha/api.js"></script>'), 'reCAPTCHA');
+  // A loader script alone is not a widget: the robot checks the rendered page when it sends.
+  assert.equal(detectCaptcha('<script src="https://www.google.com/recaptcha/api.js"></script>'), null);
+  assert.equal(detectCaptcha('<div class="g-recaptcha" data-sitekey="x"></div>'), 'reCAPTCHA');
   assert.equal(detectCaptcha('<div class="h-captcha"></div>'), 'hCaptcha');
   assert.equal(detectCaptcha('<div class="cf-turnstile"></div>'), 'Turnstile');
   assert.equal(detectCaptcha('<p>hello</p>'), null);

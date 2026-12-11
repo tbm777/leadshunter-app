@@ -9,21 +9,21 @@ const CAMPAIGN = { id: 1, name: 'Manual test', sender_id: 7, subject: 'Hello', m
   mode: 'manual', daily_limit: 100, window_start: 8, window_end: 18, weekdays: '12345', status: 'draft', msg_version: 1, start_at: null };
 
 function fakeEnv(rows = {}) {
-  const sql = [];
+  const sql = [], calls = [];
   const stmt = (q, args = []) => ({
     bind: (...a) => stmt(q, a),
-    first: async () => { sql.push(q); if (/FROM campaigns WHERE id/.test(q)) return { ...CAMPAIGN }; if (/FROM senders WHERE id/.test(q)) return { id: 7 }; if (/RETURNING CAST/.test(q)) return { v: 100 + (args[0] || 0) }; return null; },
+    first: async () => { sql.push(q); calls.push({ q, args }); if (/FROM campaigns WHERE id/.test(q)) return { ...CAMPAIGN }; if (/FROM senders WHERE id/.test(q)) return { id: 7 }; if (/RETURNING CAST/.test(q)) return { v: 100 + (args[0] || 0) }; return null; },
     all: async () => {
-      sql.push(q);
+      sql.push(q); calls.push({ q, args });
       for (const [k, v] of Object.entries(rows)) if (q.includes(k)) return { results: v };
       if (/^SELECT \* FROM campaigns WHERE id/.test(q)) return { results: [{ ...CAMPAIGN }] };
       if (/^SELECT COUNT\(\*\) AS n/.test(q)) return { results: [{ n: 0 }] };
       return { results: [] };
     },
-    run: async () => { sql.push(q); return { meta: { changes: 0 } }; },
+    run: async () => { sql.push(q); calls.push({ q, args }); return { meta: { changes: 0 } }; },
     raw: async () => { sql.push(q); return []; },
   });
-  return { sql, env: { DB: { prepare: q => stmt(q), batch: async ss => Promise.all(ss.map(s => s.all())) } } };
+  return { sql, calls, env: { DB: { prepare: q => stmt(q), batch: async ss => Promise.all(ss.map(s => s.all())) } } };
 }
 const outreachWrites = sql => sql.filter(q => /^\s*UPDATE outreach/.test(q));
 
@@ -58,4 +58,19 @@ test('new campaign leads start with the campaign sender', async () => {
   assert.equal(inserts.length, 3);
   for (const q of inserts) assert.match(q, /sender_id/);
   for (const q of outreachWrites(sql)) assert.match(q, /IS NOT /);
+});
+
+test('sites the robot cannot send to go to Manual with their reason, once per lead; do not contact stays out', async () => {
+  const base = { status: 0, site_status: 0, form_status: 0, form_url: null, deleted: 0 };
+  const leads = [
+    { ...base, id: 1, website: 'https://a.example.com/', form_status: 2 },            // no contact form found
+    { ...base, id: 2, website: 'https://www.yelp.com/biz/b' },                         // directory page
+    { ...base, id: 3, website: 'https://c.example.com/', form_status: 1 },            // real CAPTCHA
+    { ...base, id: 4, website: 'https://d.example.com/', status: 3 },                 // do not contact
+  ];
+  const { calls, env } = fakeEnv({ 'FROM leads WHERE id IN': leads });
+  await addLeads(env, 1, { ids: [1, 2, 3, 4] });
+  const inserts = calls.filter(c => /INSERT OR IGNORE INTO outreach/.test(c.q));
+  assert.deepEqual(inserts.map(c => [c.args[1], c.args[2]]), [[1, 'no-contact-form'], [2, 'directory-page'], [3, 'captcha']]);
+  for (const c of calls.filter(c => /^\s*UPDATE outreach/.test(c.q))) assert.match(c.q, /IS NOT /);   // only rows that change
 });

@@ -5,7 +5,7 @@ import { FORM } from './check.mjs';
 import { shouldBlock } from './lib/block.mjs';
 import { contactPages } from './lib/contact.mjs';
 import { findFormOnPage } from './forms/filler.mjs';
-import { captchaInPage, usableFrames, evalIn } from './forms/captcha-probe.mjs';
+import { captchaInPage, evalIn } from './forms/captcha-probe.mjs';
 
 let browserPromise = null;
 
@@ -20,20 +20,29 @@ export async function getBrowser() {
         pw = await import('playwright');
       }
       const executablePath = process.env.CHROMIUM_PATH || undefined; // local testing with a preinstalled browser
-      try { return await pw.chromium.launch({ args: ['--no-sandbox'], executablePath }); }
+      let b;
+      try { b = await pw.chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'], executablePath }); }
       catch {
         // Cached install but missing browser or system libraries: install them once, then retry.
         console.log('Installing the browser for Playwright…');
         execSync('npx playwright install --with-deps chromium', { cwd: new URL('.', import.meta.url).pathname, stdio: 'inherit' });
-        return pw.chromium.launch({ args: ['--no-sandbox'] });
+        b = await pw.chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
       }
+      // A crashed browser is replaced on the next request instead of failing every form after it.
+      b.on('disconnected', () => { if (browserPromise === mine) browserPromise = null; });
+      return b;
     })();
+    const mine = browserPromise;
+    mine.catch(() => { if (browserPromise === mine) browserPromise = null; });
   }
   return browserPromise;
 }
 
-// Same rules as the form robot, so the label in Leads matches what happens when sending.
-const CAPTCHA_SEL = 'iframe[src*="recaptcha"],.g-recaptcha,iframe[src*="hcaptcha"],.h-captcha,iframe[src*="challenges.cloudflare.com"],.cf-turnstile,[data-sitekey],iframe[src*="friendlycaptcha"],.frc-captcha';
+/** Drop a browser that stopped working (the next getBrowser() starts a new one). */
+export async function resetBrowser() {
+  const p = browserPromise; browserPromise = null;
+  if (p) { try { (await p).close(); } catch { /* already gone */ } }
+}
 
 /**
  * Returns { form, captcha, form_url } using a real browser and the robot's own rules: a form counts only if it is visible
@@ -62,7 +71,9 @@ export async function browserFormCheck(url) {
         await page.waitForTimeout(1500);
         // Visible challenge → CAPTCHA (manual). Invisible score check → open form (a person is never asked anything).
         let probe = { kind: scan.captcha ? 'visible' : null, type: scan.captchaType || null };
-        for (const fr of [frame, page.mainFrame()]) { const p = await evalIn(fr, captchaInPage).catch(() => null); if (p && p.kind === 'visible') { probe = p; break; } if (p && p.kind && !probe.kind) probe = p; }
+        // Same rules as the form robot, and only in the form's own frame: a CAPTCHA on another form of the page doesn't count.
+        const p = await evalIn(frame, captchaInPage).catch(() => null);
+        if (p && p.kind === 'visible') probe = p; else if (p && p.kind && !probe.kind) probe = p;
         return { form: probe.kind === 'visible' ? FORM.CAPTCHA : FORM.OPEN, captcha: probe.type, form_url: page.url() };
       }
       if (tried.size === 1) for (const l of await contactPages(page, page.url())) queue.push(l);
