@@ -32,10 +32,21 @@ export function addBizDays(t, n) {
 const VLETTERS = ['B', 'C', 'D'];
 async function variantsOf(env, cid) { return (await env.DB.prepare('SELECT * FROM campaign_variants WHERE campaign_id = ? ORDER BY variant').bind(cid).all()).results; }
 const variantOut = v => ({ variant: v.variant, subject: v.subject, message: v.message, sender_id: v.sender_id || null, msg_version: v.msg_version || 1 });
-/** Every variant of a campaign with the sender it sends as: [{ variant, sender_id, subject, message, version }]. */
+/** The campaign's sender profiles, first one first: its sender_id, then extra_senders. */
+export function campSenders(c) {
+  return [...new Set([c.sender_id, ...String(c.extra_senders || '').split(',').map(Number)].filter(x => Number.isInteger(x) && x > 0))];
+}
+/** Every variant of a campaign with the senders it sends as: [{ variant, senders, subject, message, version }]. A variant
+ *  with its own sender profile uses that one; the others share the campaign's profiles. */
+function variantList(c, vs) {
+  const cs = campSenders(c), own = cs.length ? cs : [null];
+  return [{ variant: 'A', senders: own, subject: c.subject, message: c.message, version: c.msg_version || 1 },
+    ...vs.map(v => ({ variant: v.variant, senders: v.sender_id ? [v.sender_id] : own, subject: v.subject || c.subject, message: v.message, version: v.msg_version || 1 }))];
+}
+/** One group per variant and sender profile: [{ variant, sender_id, subject, message, version }]. A run gives each group an
+ *  even share, so leads are split between a campaign's profiles as they're sent. */
 function variantGroups(c, vs) {
-  return [{ variant: 'A', sender_id: c.sender_id, subject: c.subject, message: c.message, version: c.msg_version || 1 },
-    ...vs.map(v => ({ variant: v.variant, sender_id: v.sender_id || c.sender_id, subject: v.subject || c.subject, message: v.message, version: v.msg_version || 1 }))];
+  return variantList(c, vs).flatMap(({ senders, ...v }) => senders.map(sender_id => ({ ...v, sender_id })));
 }
 const UNSENT = "campaign_id = ? AND sent_at IS NULL AND step = 1 AND status IN ('queued','manual','failed','skipped')";
 /**
@@ -46,12 +57,19 @@ const UNSENT = "campaign_id = ? AND sent_at IS NULL AND step = 1 AND status IN (
  */
 export async function assignVariants(env, cid) {
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(cid).first(); if (!c) return;
-  const g = variantGroups(c, await variantsOf(env, cid)), n = g.length;
+  const g = variantList(c, await variantsOf(env, cid)), n = g.length;
   const pick = n === 1 ? 'NULL' : `CASE id % ${n} ${g.map((x, i) => `WHEN ${i} THEN '${x.variant}'`).join(' ')} END`;
-  const snd = `CASE COALESCE(variant, 'A') ${g.map(x => `WHEN '${x.variant}' THEN ${x.sender_id == null ? 'NULL' : +x.sender_id}`).join(' ')} ELSE ${c.sender_id == null ? 'NULL' : +c.sender_id} END`;
+  // A variant with several profiles spreads its rows between them ((id / n) counts that variant's rows one by one). Rows that
+  // already go out as one of their variant's profiles are left alone, so adding a profile writes nothing: a run shares
+  // waiting leads between the profiles as it sends them.
+  const sid = x => (x == null ? 'NULL' : +x);
+  const one = x => (x.senders.length === 1 ? sid(x.senders[0]) : `CASE (id / ${n}) % ${x.senders.length} ${x.senders.map((s2, i) => `WHEN ${i} THEN ${sid(s2)}`).join(' ')} END`);
+  const ok = x => (x.senders[0] == null ? 'sender_id IS NULL' : `sender_id IN (${x.senders.map(sid).join(',')})`);
+  const snd = `CASE COALESCE(variant, 'A') ${g.map(x => `WHEN '${x.variant}' THEN ${one(x)}`).join(' ')} ELSE ${one(g[0])} END`;
+  const fine = `CASE COALESCE(variant, 'A') ${g.map(x => `WHEN '${x.variant}' THEN ${ok(x)}`).join(' ')} ELSE ${ok(g[0])} END`;
   await env.DB.batch([
     env.DB.prepare(`UPDATE outreach SET variant = ${pick} WHERE ${UNSENT} AND variant IS NOT ${pick}`).bind(cid),
-    env.DB.prepare(`UPDATE outreach SET sender_id = ${snd} WHERE campaign_id = ? AND sent_at IS NULL AND status != 'sending' AND sender_id IS NOT ${snd}`).bind(cid),
+    env.DB.prepare(`UPDATE outreach SET sender_id = ${snd} WHERE campaign_id = ? AND sent_at IS NULL AND status != 'sending' AND NOT COALESCE(${fine}, 0)`).bind(cid),
   ]);
 }
 
@@ -133,7 +151,7 @@ function campaignOut(c, counts = {}, today = 0, job = null, steps = [], seq = {}
   const n = k => counts[k] || 0;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   return {
-    id: c.id, name: c.name, sender_id: c.sender_id, subject: c.subject, message: c.message, file_template: c.file_template,
+    id: c.id, name: c.name, sender_id: c.sender_id, senders: campSenders(c), subject: c.subject, message: c.message, file_template: c.file_template,
     daily_limit: c.daily_limit, window_start: c.window_start, window_end: c.window_end, weekdays: c.weekdays, status: c.status, mode: c.mode || 'auto', start_at: c.start_at || null, msg_version: c.msg_version || 1,
     created_at: c.created_at, updated_at: c.updated_at, today, job,
     counts: { total, queued: n('queued'), sending: n('sending'), sent: n('sent'), submitted: n('submitted'), sent_manual: n('sent_manual'), manual: n('manual'), failed: n('failed'), skipped: n('skipped'), scheduled: seq.sched || 0, replied: seq.replied || 0, to_review: seq.to_review || 0 },
@@ -186,9 +204,13 @@ export async function saveSender(env, b, id) {
   return json({ sender: senderOut(await env.DB.prepare('SELECT * FROM senders WHERE id = ?').bind(id).first()) });
 }
 export async function archiveSender(env, id) {
-  const used = await env.DB.prepare("SELECT COUNT(*) AS n FROM campaigns WHERE status = 'active' AND (sender_id = ? OR id IN (SELECT campaign_id FROM campaign_variants WHERE sender_id = ?))").bind(id, id).first();
+  const used = await env.DB.prepare("SELECT COUNT(*) AS n FROM campaigns WHERE status = 'active' AND (sender_id = ? OR ',' || extra_senders || ',' LIKE '%,' || ? || ',%' OR id IN (SELECT campaign_id FROM campaign_variants WHERE sender_id = ?))").bind(id, String(id), id).first();
   if (used.n) throw new HttpError(409, 'An active campaign sends as this profile (in its message or one of its variants). Pause the campaign or pick another profile first.');
-  await env.DB.prepare('UPDATE senders SET archived = 1 WHERE id = ?').bind(id).run();
+  await env.DB.batch([
+    env.DB.prepare('UPDATE senders SET archived = 1 WHERE id = ?').bind(id),
+    // Paused and draft campaigns stop sending as it too.
+    env.DB.prepare("UPDATE campaigns SET extra_senders = NULLIF(TRIM(REPLACE(',' || extra_senders || ',', ',' || ? || ',', ','), ','), '') WHERE ',' || extra_senders || ',' LIKE '%,' || ? || ',%'").bind(String(id), String(id)),
+  ]);
   return json({ ok: true });
 }
 
@@ -206,7 +228,17 @@ export async function saveCampaign(env, b, id) {
     window_start: b.window_start !== undefined ? Math.max(0, Math.min(23, Math.floor(+b.window_start))) : cur?.window_start ?? 8,
     window_end: b.window_end !== undefined ? Math.max(1, Math.min(24, Math.floor(+b.window_end))) : cur?.window_end ?? 18,
     weekdays: b.weekdays !== undefined ? [...new Set(String(b.weekdays).replace(/[^0-6]/g, ''))].sort().join('') : cur?.weekdays ?? '12345',
+    extra_senders: cur?.extra_senders ?? null,
   };
+  // senders: every profile the campaign sends as, the first one first (sender_id alone still sets just the first).
+  if (Array.isArray(b.senders)) {
+    const ss = [...new Set(b.senders.map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, 10);
+    v.sender_id = ss[0] || null; v.extra_senders = ss.slice(1).join(',') || null;
+    if (ss.length) {
+      const ok = (await env.DB.prepare(`SELECT id FROM senders WHERE archived = 0 AND id IN (${inList(ss.length)})`).bind(...ss).all()).results.map(r => r.id);
+      if (ss.some(x => !ok.includes(x))) throw new HttpError(400, 'One of the sender profiles no longer exists.');
+    }
+  } else if (v.extra_senders && v.sender_id) v.extra_senders = campSenders(v).filter(x => x !== v.sender_id).join(',') || null;
   if (!v.name) throw new HttpError(400, 'Give the campaign a name.');
   if (v.window_end <= v.window_start) throw new HttpError(400, 'The sending window must end after it starts.');
   if (!v.weekdays) throw new HttpError(400, 'Pick at least one sending day.');
@@ -217,7 +249,7 @@ export async function saveCampaign(env, b, id) {
   if (id) await env.DB.prepare(`UPDATE campaigns SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), now(), id).run();
   else id = (await env.DB.prepare(`INSERT INTO campaigns (${cols.join(', ')}, created_at, updated_at) VALUES (${inList(cols.length)}, ?, ?) RETURNING id`).bind(...Object.values(v), now(), now()).first()).id;
   // Only a new campaign or a new sender profile changes who its leads go out as (message and settings edits don't).
-  if (!cur || v.sender_id !== cur.sender_id) await assignVariants(env, id);
+  if (!cur || v.sender_id !== cur.sender_id || v.extra_senders !== (cur.extra_senders ?? null)) await assignVariants(env, id);
   // Switching mode moves waiting leads: manual → all to the manual queue; auto → back to the robot's queue.
   if (cur && v.mode !== (cur.mode || 'auto')) {
     const t = now();
@@ -317,7 +349,7 @@ async function setLeadStatus(env, ids, status, onlyFrom = null) {
 
 /** Add leads. With dry: true, only report what would happen (the confirm step in the app). */
 export async function addLeads(env, id, b) {
-  const c = await env.DB.prepare('SELECT id, status, mode, sender_id FROM campaigns WHERE id = ?').bind(id).first();
+  const c = await env.DB.prepare('SELECT id, status, mode, sender_id, extra_senders FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
   const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Number.isInteger))].slice(0, 20000);
   if (!ids.length) throw new HttpError(400, 'Select at least one lead.');
@@ -356,7 +388,8 @@ export async function addLeads(env, id, b) {
   }
   const summary = { add: c.mode === 'manual' ? 0 : out.add.length, manual: out.manual.length + (c.mode === 'manual' ? out.add.length : 0), captcha: out.why.captcha, why: out.why, mode: c.mode || 'auto', skipped: out.skipped, available, limited: available - out.add.length - out.manual.length };
   if (b.dry) return json(summary);
-  const t = now(), sid = c.sender_id ?? null;
+  // New rows take the campaign's profiles in turn, so leads you send by hand are shared between them too (no extra writes).
+  const t = now(), ss = campSenders(c), sidAt = i => (ss.length ? ss[i % ss.length] : null);
   if (!out.add.length && !out.manual.length) return json({ ...summary, batch: null });
   // The batch these leads arrive in, with its start: with the campaign (default), on a date, or held.
   const bt = batchStart(b.batch);
@@ -365,10 +398,10 @@ export async function addLeads(env, id, b) {
   const bid = batch.id;
   // New rows start with the campaign's own sender (variant A), so with no extra variants nothing needs rewriting after.
   const stmts = [
-    ...out.add.map(l => c.mode === 'manual'
-      ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, l.form_url, sid, bid, t, t)
-      : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, l.form_url, sid, bid, t, t)),
-    ...out.manual.map(([l, why]) => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, why, l.form_url, sid, bid, t, t)),
+    ...out.add.map((l, i) => c.mode === 'manual'
+      ? env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'manual', 'manual', ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, l.form_url, sidAt(i), bid, t, t)
+      : env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, l.form_url, sidAt(i), bid, t, t)),
+    ...out.manual.map(([l, why], i) => env.DB.prepare("INSERT OR IGNORE INTO outreach (campaign_id, lead_id, status, reason, form_url, sender_id, batch_id, created_at, updated_at) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?) RETURNING id").bind(id, l.id, why, l.form_url, sidAt(out.add.length + i), bid, t, t)),
   ];
   const oids = [];
   for (const part of chunk(stmts, 400)) for (const r of await env.DB.batch(part)) for (const x of r?.results || []) oids.push(x.id);
@@ -446,9 +479,10 @@ export async function duplicateCampaign(env, id, b) {
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
   const t = now(), name = str(b.name, 80) || `${c.name} (copy)`.slice(0, 80);
-  if (c.sender_id && !(await env.DB.prepare('SELECT id FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) c.sender_id = null;
-  const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, subject, message, file_template, mode, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, c.sender_id, c.subject, c.message, c.file_template, c.mode || 'auto', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
+  const cs = campSenders(c), live = cs.length ? (await env.DB.prepare(`SELECT id FROM senders WHERE archived = 0 AND id IN (${inList(cs.length)})`).bind(...cs).all()).results.map(r => r.id) : [];
+  const ss = cs.filter(x => live.includes(x));   // archived profiles aren't copied
+  const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, extra_senders, subject, message, file_template, mode, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, ss[0] ?? null, ss.slice(1).join(',') || null, c.subject, c.message, c.file_template, c.mode || 'auto', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
   await env.DB.batch([
     env.DB.prepare('INSERT INTO campaign_steps (campaign_id, step, channel, delay_days, subject, message) SELECT ?, step, channel, delay_days, subject, message FROM campaign_steps WHERE campaign_id = ?').bind(nc.id, id),
     env.DB.prepare('INSERT INTO campaign_variants (campaign_id, variant, subject, message, sender_id, msg_version) SELECT ?, variant, subject, message, sender_id, 1 FROM campaign_variants WHERE campaign_id = ?').bind(nc.id, id),
@@ -529,7 +563,7 @@ export async function extSent(env, b) {
 async function stampVersion(env, o) {
   if ((o.step || 1) > 1 || o.msg_version) return;
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(o.campaign_id).first(); if (!c) return;
-  const g = variantGroups(c, await variantsOf(env, c.id)).find(x => x.variant === (o.variant || 'A')) || variantGroups(c, [])[0];
+  const g = variantList(c, await variantsOf(env, c.id)).find(x => x.variant === (o.variant || 'A')) || variantList(c, [])[0];
   const t = now();
   await env.DB.batch([
     g.variant === 'A'
@@ -1150,7 +1184,7 @@ export async function blacklistResult(env, b) {
   const id = +b.sender_id; if (!id) throw new HttpError(400, 'sender_id is required.');
   await env.DB.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').bind('blacklist:' + id, JSON.stringify({ listed: !!b.listed, source: String(b.source || '').slice(0, 40), at: now() })).run();
   if (!b.listed) return json({ ok: true, paused: 0 });
-  const cs = (await env.DB.prepare("SELECT id FROM campaigns WHERE status = 'active' AND (sender_id = ? OR id IN (SELECT campaign_id FROM campaign_variants WHERE sender_id = ?))").bind(id, id).all()).results;
+  const cs = (await env.DB.prepare("SELECT id FROM campaigns WHERE status = 'active' AND (sender_id = ? OR ',' || extra_senders || ',' LIKE '%,' || ? || ',%' OR id IN (SELECT campaign_id FROM campaign_variants WHERE sender_id = ?))").bind(id, String(id), id).all()).results;
   for (const c of cs) await autoPause(env, c.id, `its sender profile's email appears on a public spam blacklist (${String(b.source || 'StopForumSpam').slice(0, 40)}). Sending more would likely land in spam. Use another sender profile or check the listing, then resume.`);
   return json({ ok: true, paused: cs.length });
 }
