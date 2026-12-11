@@ -5,6 +5,10 @@ on:
   pull_request:
     paths: ['runner/**', 'tests/**', '.github/workflows/formtests.yml']
   workflow_dispatch:
+    inputs:
+      only:
+        description: Sample form ids to run with details (blank runs all)
+        required: false
 
 permissions:
   contents: read
@@ -30,6 +34,9 @@ jobs:
           npm install --no-save --silent playwright@1.48.2
           npx playwright install --with-deps chromium
       - name: Sample forms
-        run: node tests/forms/run.mjs
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          if [ -n "$ONLY" ]; then node tests/forms/run.mjs $ONLY --debug; else node tests/forms/run.mjs; fi
       - name: Website check agrees with the robot
         run: node tests/forms/check-agree.mjs

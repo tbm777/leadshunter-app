@@ -450,7 +450,8 @@ export async function submitForm(page, url, profile, opts = {}) {
         const s = await evalIn(fr, scanInPage, maxId, 6000);
         if (s.found && (!scan || s.score > scan.score || fr === frame)) { scan = s; frame = fr; }
         if (!s.found && s.login) login = true;
-      } catch { /* cross-origin or detached frame */ }
+        if (opts.debug && !s.found) note(`no contact form in ${fr === page.mainFrame() ? 'the page' : 'a frame'}`);
+      } catch (e) { if (opts.debug) note(`could not scan a frame: ${String(e.message).split('\n')[0].slice(0, 160)}`); }
     }
   };
   await rescan();
@@ -795,10 +796,13 @@ async function waitOutcome(w) {
   const started = Date.now();
   const mine = () => w.responses.slice(w.from);
   await Promise.race([w.nav, page.waitForTimeout(700)]);
+  let busyAt = 0;
   for (;;) {
     const el = Date.now() - started;
-    // A slow backend: keep waiting while the send is still on its way (up to 20 s, within the time budget).
-    if (el > 9000 && !(w.pending.size && el < 20000)) break;
+    if (w.pending.size) busyAt = Date.now();
+    // A slow backend: keep waiting while the send is still on its way (up to 20 s, within the time budget), and a little
+    // after its reply lands, so the page has time to show the confirmation.
+    if (el > 9000 && !(w.pending.size && el < 20000) && !(Date.now() - busyAt < 3000 && el < 23000)) break;
     if (w.deadline - Date.now() < 2500) break;
     try {
       for (const d of w.dialogs.slice(w.dialogsFrom)) if (SUCCESS.test(d.text) && !NOT_SUCCESS.test(d.text)) return { success: true, evidence: `The site said “${d.text.slice(0, 140)}”` };
