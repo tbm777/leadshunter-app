@@ -625,5 +625,110 @@ FIXTURES.push(
   },
 );
 
+// Contact form success rate: false CAPTCHA labels, hard-to-press buttons, pop-ups, spam filters and slow backends.
+const basic = (id, extra = '', btn = '<button type="submit">Send</button>') => `<form id="f" method="post" action="/submit/${id}"><!--ERR-->
+      <label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea>${extra}${btn}</form>`;
+FIXTURES.push(
+  {
+    id: 'captcha-words-only', industry: 'Plumbing', note: 'CAPTCHA words in scripts and settings, a loader script and a data-sitekey wrapper, but no widget: must be sent', mode: 'html',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Pipe Masters', `<script>var elementorFrontendConfig={"recaptcha":{"enabled":false},"hcaptcha":"","cf-turnstile":false};window.grecaptcha=window.grecaptcha||{};</script>
+      <script src="/beacon/recaptcha/api.js"></script><p>We protect your data. Spam? We use h-captcha style filtering and recaptcha on our login page.</p>
+      <div class="contact-wrap" data-sitekey="6Lc_v3_fake_key_for_tests_only">${basic('captcha-words-only')}</div>`),
+  },
+  {
+    id: 'button-bound-recaptcha', industry: 'Roofing', note: 'Invisible reCAPTCHA bound to the send button (class g-recaptcha on the button): nothing to solve, must be sent', mode: 'html',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Peak Roofing', basic('button-bound-recaptcha', '', '<button type="submit" class="g-recaptcha" data-sitekey="x" data-callback="onSubmit" style="width:320px;height:60px">Send Message</button>')),
+  },
+  {
+    id: 'newsletter-captcha', industry: 'Dentist', note: 'A visible reCAPTCHA belongs to the footer newsletter form, not the contact form: the contact form must be sent', mode: 'html',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Maple Dental', `${basic('newsletter-captcha')}<div style="height:900px"></div><footer><form action="/newsletter" method="post"><label>Newsletter email<input type="email" name="nl"></label>
+      <div class="g-recaptcha" data-sitekey="x" style="width:304px;height:78px;border:1px solid #ccc"></div><button>Subscribe</button></form></footer>`),
+  },
+  {
+    id: 'math-captcha', industry: 'Electrician', note: 'A sum to solve ("What is 3 + 4?"): a person must answer it, so it goes to the manual queue', mode: 'html', expect: 'manual',
+    req: ['name', 'email', 'message', 'quiz'],
+    html: () => layout('Volt Electric', basic('math-captcha', '<label for="q">What is 3 + 4? *</label><input id="q" name="quiz" required>')),
+  },
+  {
+    id: 'button-outside', industry: 'Cleaning', note: 'The send button sits outside the <form> and is tied to it with form="id"', mode: 'html',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Fresh Start Cleaning', `${basic('button-outside', '', '')}<div class="actions"><button type="submit" form="f">Send Message</button></div>`),
+  },
+  {
+    id: 'covered-button', industry: 'Landscaping', note: 'A cookie bar covers the send button, so a normal click lands on the bar', mode: 'json',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Green Acres Landscaping', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit" id="go">Send</button></form>
+      <div class="cookie-bar" style="position:fixed;left:0;right:0;bottom:0;top:0;background:rgba(0,0,0,.02);z-index:999"><span>We use cookies.</span></div>${ajax('covered-button')}`),
+  },
+  {
+    id: 'confirm-dialog', industry: 'Moving', note: 'The site asks "Send this message?" in a browser pop-up: the robot must answer OK, or the send is cancelled', mode: 'redirect',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Swift Movers', `<form method="post" action="/submit/confirm-dialog" onsubmit="return confirm('Send this message now?')"><!--ERR-->
+      <label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>`),
+  },
+  {
+    id: 'alert-thanks', industry: 'Painter', note: 'The only confirmation is a browser pop-up: alert("Thank you! Your message has been sent.")', mode: 'text',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Fine Line Painting', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>
+      <script>var f=document.getElementById('f');f.addEventListener('submit',function(e){e.preventDefault();fetch('/submit/alert-thanks',{method:'POST',body:new FormData(f)}).then(function(r){return r.text()}).then(function(){alert('Thank you! Your message has been sent.');});});</script>`),
+  },
+  {
+    id: 'stray-errors', industry: 'Auto repair', note: 'Error boxes elsewhere on the page (a reviews widget, a cookie notice) and a form that just clears itself after sending', mode: 'html',
+    req: ['name', 'email', 'phone', 'message'],
+    html: () => layout('Torque Auto Repair', `<div class="reviews"><div class="error" role="alert">Could not load reviews.</div></div><div class="cookie-notice" role="alert">This site uses cookies.</div>
+      <form id="f"><label for="a">Name</label><input id="a" name="name" required><label for="b">Email</label><input id="b" type="email" name="email" required>
+      <label for="c">Phone</label><input id="c" type="tel" name="phone" required><label for="m">Message</label><textarea id="m" name="message" required></textarea><button>Send</button></form>
+      <script>var f=document.getElementById('f');f.addEventListener('submit',function(e){e.preventDefault();fetch('/submit/stray-errors',{method:'POST',body:new FormData(f)}).then(function(r){if(r.ok)f.reset();});});</script>`),
+  },
+  {
+    id: 'spam-reject', industry: 'Roofing', note: 'The site\'s spam filter rejects the send ("reCAPTCHA verification failed"): report it once, never retry', mode: 'json', expect: 'failed', reason: 'blocked-by-spam-check', maxPosts: 1,
+    req: ['name', 'email', 'message'], reject: 'reCAPTCHA verification failed. Please try again.',
+    html: () => layout('Shield Roofing', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>${ajax('spam-reject')}`),
+  },
+  {
+    id: 'site-mail-broken', industry: 'HVAC', note: 'Contact Form 7 whose mail system fails (mail_failed): report the site\'s error once, never retry', mode: 'cf7', expect: 'failed', reason: 'site-error', maxPosts: 1, mailFailed: true,
+    req: ['your-name', 'your-email', 'your-message'],
+    html: () => layout('Breeze HVAC', `<div class="wpcf7"><form id="f" class="wpcf7-form" novalidate>
+      <p><label>Your name<br><input name="your-name" aria-required="true"></label></p><p><label>Your email<br><input type="email" name="your-email" aria-required="true"></label></p>
+      <p><label>Your message<br><textarea name="your-message"></textarea></label></p><p><input type="submit" value="Send"></p><div class="wpcf7-response-output" aria-hidden="true"></div></form></div>
+      <script>var f=document.getElementById('f');f.addEventListener('submit',function(e){e.preventDefault();fetch('/submit/site-mail-broken',{method:'POST',body:new FormData(f)}).then(function(r){return r.json()}).then(function(j){var o=document.querySelector('.wpcf7-response-output');o.removeAttribute('aria-hidden');o.textContent=j.message;});});</script>`),
+  },
+  {
+    id: 'elementor-box', industry: 'Med spa', note: 'Elementor-style: the reply is not JSON and the only sign is a success box ("The form was sent successfully.")', mode: 'text',
+    req: ['form_fields[name]', 'form_fields[email]', 'form_fields[message]'],
+    html: () => layout('Radiance Med Spa', `<form class="elementor-form" id="f"><div class="elementor-field-group"><label for="form-field-name">Name</label><input type="text" name="form_fields[name]" id="form-field-name" required></div>
+      <div class="elementor-field-group"><label for="form-field-email">Email</label><input type="email" name="form_fields[email]" id="form-field-email" required></div>
+      <div class="elementor-field-group"><label for="form-field-message">Message</label><textarea name="form_fields[message]" id="form-field-message" required></textarea></div>
+      <button type="submit" class="elementor-button"><span><span class="elementor-button-text">Send</span></span></button></form>
+      <script>var f=document.getElementById('f');f.addEventListener('submit',function(e){e.preventDefault();fetch('/submit/elementor-box',{method:'POST',body:new FormData(f)}).then(function(r){return r.text()}).then(function(t){if(t==='1'){var d=document.createElement('div');d.className='elementor-message elementor-message-success';d.setAttribute('role','alert');d.textContent='The form was sent successfully.';f.appendChild(d);}});});</script>`),
+  },
+  {
+    id: 'mailto-form', industry: 'Florist', note: 'The form only opens the visitor\'s email app (action="mailto:"): nothing can be sent, so it goes to the manual queue', mode: 'html', expect: 'manual',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Petal & Stem', `<form method="post" action="mailto:hello@example.com" enctype="text/plain">
+      <label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>`),
+  },
+  {
+    id: 'no-button', industry: 'Tutoring', note: 'A form with no send button at all (it sends on Enter)', mode: 'redirect',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Bright Minds Tutoring', basic('no-button', '', '')),
+  },
+  {
+    id: 'slow-ajax', industry: 'Solar', note: 'An AJAX backend that takes 12 s to answer: the robot must keep waiting for the reply, and send once', mode: 'json', delay: 12000,
+    req: ['name', 'email', 'message'],
+    html: () => layout('SunPath Solar', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>${ajax('slow-ajax')}`),
+  },
+);
+
 export const byId = Object.fromEntries(FIXTURES.map(f => [f.id, f]));
 export { isEmail, today };

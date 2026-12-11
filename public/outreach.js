@@ -23,6 +23,8 @@ const REASON = {
   'page-error': 'The page broke while filling the form', 'no-submit-button': 'The form has no send button', 'fields-still-invalid': 'The form kept rejecting a field',
   'gave-up-after-retries': 'The site kept rejecting the form', 'sent-no-confirmation': 'Sent, but the site showed no confirmation', 'no-response': 'The site did not respond to the send',
   'no-confirmation': 'The site showed no confirmation', 'validation-error': 'The form kept rejecting a field', 'file-type': 'The form only accepts Word files',
+  'blocked-by-spam-check': 'The site’s spam filter turned the robot away', 'site-error': 'The site’s own form is broken (it showed an error when sending)', 'email-only-form': 'The form only opens an email app',
+  'unsure-if-sent': 'The robot pressed send but the site never answered. Check whether it went through.', 'submit-not-clickable': 'The send button could not be pressed', 'browser-crashed': 'The robot’s browser stopped working',
   'skipped by you': 'Skipped by you', 'do not contact': 'Marked do not contact', 'already contacted': 'You marked this lead as contacted', 'directory-page': 'The website is a directory or social profile, not their own site', manual: 'Manual campaign: you send this one yourself', 'no-contact-form': 'No contact form found',
 };
 const SENT = ['sent', 'submitted', 'sent_manual'];

@@ -48,6 +48,7 @@ function validate(fx, b, files) {
     else if (fx.imageOnly ? !(isPng(f.data) || isJpg(f.data)) : !(isPdf(f.data) || isPng(f.data) || isJpg(f.data))) errs.push({ field: k, message: 'File type not allowed.' });
   }
   if (!errs.length && fx.check) { const m = fx.check(b); if (m) errs.push({ field: '', message: m }); }
+  if (!errs.length && fx.reject) errs.push({ field: '', message: fx.reject, reject: true });   // a spam filter's no
   return errs;
 }
 
@@ -77,6 +78,8 @@ export function startServer(port = 8899) {
         if (!errs.length) r.valid++; else r.errors.push(errs.map(e => e.message).join('; '));
         const msg = errs.map(e => e.message).join(' ');
         if (fx.mode === 'json') return send(200, JSON.stringify(errs.length ? { ok: false, error: msg } : { ok: true }), 'application/json');
+        if (fx.mode === 'text') return send(200, errs.length ? '0' : '1', 'text/plain');
+        if (fx.mode === 'cf7' && fx.mailFailed && !errs.length) { r.valid--; r.errors.push('mail failed'); return send(200, JSON.stringify({ status: 'mail_failed', message: 'There was an error trying to send your message. Please try again later.' }), 'application/json'); }
         if (fx.mode === 'cf7') return send(200, JSON.stringify(errs.length
           ? { status: 'validation_failed', message: 'One or more fields have an error. Please check and try again.', invalid_fields: errs.map(e => ({ field: e.field, message: e.field.includes('accept') ? 'You must accept the terms and conditions before sending your message.' : 'Please fill out this field.' })) }
           : { status: 'mail_sent', message: 'Thank you for your message. It has been sent.' }), 'application/json');

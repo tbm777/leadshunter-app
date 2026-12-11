@@ -7,7 +7,7 @@ import { browserFormCheck, closeBrowser } from '../../runner/browser.mjs';
 const { close } = await startServer(8899);
 const LABEL = ['open', 'captcha', 'none', 'not checked', 'needs browser'];
 // What the robot can do on each fixture: send (open), stop for a CAPTCHA (captcha) or find nothing usable (none).
-const truth = (fx) => fx.id === 'contact-subpage' ? 'open' : fx.expect === 'manual' ? (fx.id === 'portal-login' ? 'none' : 'captcha') : fx.expect === 'noform' ? 'none' : 'open';
+const truth = (fx) => fx.id === 'contact-subpage' || fx.id === 'mailto-form' ? 'open' : fx.expect === 'manual' ? (fx.id === 'portal-login' ? 'none' : 'captcha') : fx.expect === 'noform' ? 'none' : 'open';
 let agree = 0; const bad = [];
 for (const fx of FIXTURES) {
   const url = `http://localhost:8899/f/${fx.id}`;
