@@ -41,13 +41,13 @@ test('changing the sender only rewrites rows whose sender or variant changes', a
   const w = outreachWrites(sql);
   assert.equal(w.length, 2);
   assert.match(w[0], /AND variant IS NOT /);
-  assert.match(w[1], /AND sender_id IS NOT /);
+  assert.match(w[1], /AND NOT COALESCE\(.*sender_id IN \(/);   // only rows not already going out as one of the profiles
 });
 
 test('saving variants only rewrites rows that change', async () => {
   const { sql, env } = fakeEnv();
   await saveVariants(env, 1, { variants: [{ subject: 'B', message: 'A second version of the message to test.', sender_id: null }] });
-  for (const q of outreachWrites(sql)) assert.match(q, /IS NOT /);
+  for (const q of outreachWrites(sql)) assert.match(q, /IS NOT |AND NOT COALESCE\(/);
 });
 
 test('new campaign leads start with the campaign sender', async () => {
@@ -57,7 +57,7 @@ test('new campaign leads start with the campaign sender', async () => {
   const inserts = sql.filter(q => /INSERT OR IGNORE INTO outreach/.test(q));
   assert.equal(inserts.length, 3);
   for (const q of inserts) assert.match(q, /sender_id/);
-  for (const q of outreachWrites(sql)) assert.match(q, /IS NOT /);
+  for (const q of outreachWrites(sql)) assert.match(q, /IS NOT |AND NOT COALESCE\(/);
 });
 
 test('sites the robot cannot send to go to Manual with their reason, once per lead; do not contact stays out', async () => {
@@ -72,7 +72,7 @@ test('sites the robot cannot send to go to Manual with their reason, once per le
   await addLeads(env, 1, { ids: [1, 2, 3, 4] });
   const inserts = calls.filter(c => /INSERT OR IGNORE INTO outreach/.test(c.q));
   assert.deepEqual(inserts.map(c => [c.args[1], c.args[2]]), [[1, 'no-contact-form'], [2, 'directory-page'], [3, 'captcha']]);
-  for (const c of calls.filter(c => /^\s*UPDATE outreach/.test(c.q))) assert.match(c.q, /IS NOT /);   // only rows that change
+  for (const c of calls.filter(c => /^\s*UPDATE outreach/.test(c.q))) assert.match(c.q, /IS NOT |AND NOT COALESCE\(/);   // only rows that change
 });
 
 test('rows claimed and removed are counted with RETURNING, not meta.changes (it also counts the outreach_counts trigger writes)', async () => {
