@@ -84,6 +84,10 @@ async function route(req, env, url, ctx) {
   if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/remove$/)) && m === 'POST') return O.removeItems(env, +mm[1], await body(req));
   if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/unsend$/)) && m === 'POST') return O.unsendItems(env, +mm[1], await body(req));
   if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/run$/)) && m === 'POST') return O.runCampaign(env, +mm[1], await body(req));
+  if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/duplicate$/)) && m === 'POST') return O.duplicateCampaign(env, +mm[1], await body(req));
+  if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/batches$/)) && m === 'GET') return O.listBatches(env, +mm[1]);
+  if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/batches\/(\d+)$/)) && m === 'PUT') return O.saveBatch(env, +mm[1], +mm[2], await body(req));
+  if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/batches\/(\d+)\/remove$/)) && m === 'POST') return O.removeBatch(env, +mm[1], +mm[2]);
   if (p === '/api/industries' && m === 'POST') return saveIndustry(env, await body(req));
   if (p === '/api/industries/order' && m === 'PUT') return orderIndustries(env, await body(req));
   if ((mm = p.match(/^\/api\/industries\/(\d+)$/))) {
