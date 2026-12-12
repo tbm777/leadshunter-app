@@ -38,3 +38,12 @@ if (last) {
 
 // Businesses the latest search dropped as outside the industry: which Google categories they had (names and counts only).
 if (last) table('Latest search: categories of businesses dropped as outside the industry (category | count)', await q(`SELECT COALESCE(category, '(none)') AS c, COUNT(*) AS n FROM excluded WHERE search_id = ${last.id} GROUP BY 1 ORDER BY n DESC LIMIT 25`));
+
+// Failed sends: why, by the site's platform, and what the sites said (only messages seen on 2+ sites, with digits and
+// addresses masked, so nothing points at one business).
+table('Robot sends, last 14 days: platform | result | reason | count', (await q(`SELECT COALESCE(l.platform,'?') p, o.status st, COALESCE(o.reason,'-') r, COUNT(*) n FROM outreach o JOIN leads l ON l.id = o.lead_id
+  WHERE o.updated_at >= ${Date.now() - 14 * 864e5} AND (o.status IN ('sent','submitted','failed') OR (o.status = 'manual' AND o.reason NOT IN ('manual','captcha','followup','call','email','sms','voicedrop','directory-page','no-contact-form'))) AND o.step = 1 GROUP BY 1,2,3 ORDER BY n DESC LIMIT 60`)));
+const ev = await q(`SELECT reason, evidence FROM outreach WHERE status IN ('failed','manual') AND sent_at IS NULL AND evidence IS NOT NULL AND updated_at >= ${Date.now() - 14 * 864e5}`);
+const evc = {};
+for (const r of ev) { const t = String(r.evidence).replace(/\S+@\S+/g, '[email]').replace(/https?:\/\/\S+/g, '[url]').replace(/\d/g, '#').slice(0, 140); const k = `${r.reason} | ${t}`; evc[k] = (evc[k] || 0) + 1; }
+table('What failing sites said (reason | message | count, 2+ only)', Object.entries(evc).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, n]) => ({ k, n })));
