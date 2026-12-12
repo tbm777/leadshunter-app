@@ -966,15 +966,16 @@ const formMode = () => (FS.depth === 2 ? FS.form || 'any' : 'skip');
 function syncDepth() { if (FS.website === 'no') { FS.depth = 0; return; } if (FS.depth !== 2) FS.depth = FS.emails || FS.sig.size ? 1 : 0; }
 function collectHTML() {
   if (FS.website === 'no') return `<div class="fx-opt"><span class="fx-lbl">Contact form and signals</span><span class="fx-pillnote" style="min-height:36px;display:flex;align-items:center">Nothing to check for businesses without a website.</span></div>`;
-  const pill = (k, label, on, tip) => `<button type="button" class="fx-pill ${on ? 'on' : ''}" data-chk="${k}" aria-pressed="${on}" title="${tip}"><span class="fx-tick">${on ? ic('check', 12) : ''}</span>${label}</button>`;
+  const pill = (k, label, on, tip) => `<button type="button" role="checkbox" class="fx-pill fx-cb ${on ? 'on' : ''}" data-chk="${k}" aria-checked="${on}" title="${tip}"><span class="fx-tick">${on ? ic('check', 11) : ''}</span>${label}</button>`;
   const fm = formMode();
-  return `<div class="fx-opt"><span class="fx-lbl">Contact form</span><div class="seg-c fx-seg5" role="radiogroup" aria-label="Contact form">${FORMOPT.map(([k, l, tip]) => `<button type="button" role="radio" aria-checked="${fm === k}" class="${fm === k ? 'on' : ''}" data-fmode="${k}" title="${tip}">${l}</button>`).join('')}</div></div>
-    <div class="fx-opt fx-grow"><span class="fx-lbl">Also collect</span><div class="fx-pills">`
+  return `<div class="fx-opt fx-group"><span class="fx-lbl">Contact form</span><div class="seg-c fx-seg5" role="radiogroup" aria-label="Contact form">${FORMOPT.map(([k, l, tip]) => `<button type="button" role="radio" aria-checked="${fm === k}" class="${fm === k ? 'on' : ''}" data-fmode="${k}" title="${tip}">${l}</button>`).join('')}</div>
+      <span class="fx-help">${FORMOPT.find(o => o[0] === fm)[2]}</span></div>
+    <div class="fx-opt fx-group"><span class="fx-lbl">Also collect</span><div class="fx-pills" role="group" aria-label="Also collect">`
     + pill('email', 'Emails', FS.emails, 'Looks for an email address on each website.')
     + pill('sig:years', 'Years in business', FS.sig.has('years'), 'Reads “since 1998” or “25 years of experience” on the website. No extra time.')
     + pill('sig:chat', 'Chat widget', FS.sig.has('chat'), 'Spots chat tools like Podium, Birdeye or GoHighLevel on the website. No extra time.')
     + pill('sig:ads', 'Ad tags', FS.sig.has('ads'), 'Spots Google Ads, Meta and other ad tags on the website. One small extra download per site.')
-    + `<span class="fx-pillnote">Rating, reviews and hours always come with every business.</span></div></div>`;
+    + `</div><span class="fx-help">Rating, reviews and opening hours always come with every business.</span></div>`;
 }
 const dur = s => !s ? '—' : s < 60 ? `${s} s` : s < 3600 ? `${Math.ceil(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 function startProblem() {
