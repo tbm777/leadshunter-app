@@ -204,6 +204,17 @@ export async function saveBusiness(env, b, id) {
   else id = (await env.DB.prepare('INSERT INTO businesses (name, position, created_at) VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM businesses), ?) RETURNING id').bind(name, now()).first()).id;
   return json({ business: await env.DB.prepare('SELECT id, name, position FROM businesses WHERE id = ?').bind(id).first() });
 }
+/** Change the same details on every profile of a business at once (phone, daily limit, company, website). One write per profile. */
+export async function editBusinessProfiles(env, id, b) {
+  const sets = [], vals = [];
+  if (b.phone !== undefined) { const ph = str(b.phone, 40); if (ph.replace(/\D/g, '').length < 7) throw new HttpError(400, 'Add a full phone number.'); sets.push('phone = ?'); vals.push(ph); }
+  if (b.daily_max !== undefined) { sets.push('daily_max = ?'); vals.push(+b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT); }
+  if (b.company !== undefined) { sets.push('company = ?'); vals.push(str(b.company, 120)); }
+  if (b.website !== undefined) { sets.push('website = ?'); vals.push(str(b.website, 200)); }
+  if (!sets.length) throw new HttpError(400, 'Nothing to change.');
+  const r = await env.DB.prepare(`UPDATE senders SET ${sets.join(', ')} WHERE business_id = ? AND archived = 0`).bind(...vals, id).run();
+  return json({ ok: true, updated: r.meta.changes });
+}
 /** Delete a business that has no sender profiles left. Its Playbook notes stay, without a business. */
 export async function deleteBusiness(env, id) {
   if (await env.DB.prepare('SELECT 1 FROM senders WHERE business_id = ? AND archived = 0').bind(id).first()) throw new HttpError(409, 'Move or delete its sender profiles first.');

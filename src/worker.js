@@ -76,6 +76,7 @@ async function route(req, env, url, ctx) {
   if ((mm = p.match(/^\/api\/outreach\/(\d+)$/)) && m === 'POST') return O.itemAction(env, +mm[1], await body(req));
   if (p === '/api/senders' && m === 'POST') return O.saveSender(env, await body(req));
   if (p === '/api/businesses' && m === 'POST') return O.saveBusiness(env, await body(req));
+  if ((mm = p.match(/^\/api\/businesses\/(\d+)\/profiles$/)) && m === 'POST') return O.editBusinessProfiles(env, +mm[1], await body(req));
   if ((mm = p.match(/^\/api\/businesses\/(\d+)$/))) { if (m === 'PUT') return O.saveBusiness(env, await body(req), +mm[1]); if (m === 'DELETE') return O.deleteBusiness(env, +mm[1]); }
   if ((mm = p.match(/^\/api\/senders\/(\d+)$/))) { if (m === 'PUT') return O.saveSender(env, await body(req), +mm[1]); if (m === 'DELETE') return O.archiveSender(env, +mm[1]); }
   if (p === '/api/campaigns' && m === 'POST') return O.saveCampaign(env, await body(req));

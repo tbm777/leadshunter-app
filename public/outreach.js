@@ -1270,27 +1270,63 @@ async function ntPointerUp() {
 }
 
 /* ------------------------------------------------------------------ sender profiles */
+// Sender profiles page state: search, and which business sections are folded (kept for this browser session).
+const SP = { q: '', folded: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-fold') || '[]')); } catch { return new Set(); } })() };
+const spFold = k => { SP.folded.has(k) ? SP.folded.delete(k) : SP.folded.add(k); try { sessionStorage.setItem('lh-sp-fold', JSON.stringify([...SP.folded])); } catch { /* fine */ } };
+// 555-0100 to 555-0199 are reserved fictional numbers: a profile with one still needs its real phone.
+const fakePhone = ph => /555[\s.-]?01\d\d\b/.test(String(ph || '').replace(/\D/g, '').replace(/^1?(\d{3})(\d{3})(\d{4})$/, '$1 $2-$3'));
 function sendersView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'senders' && A.render()); return loading(); }
+  const total = OS.senders.length;
+  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>The name, email and phone the robot types into each contact form. Each business has its own.</p></div>
+    <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div>
+  ${total > 6 ? `<div class="sp-bar"><div class="lsearch">${A.ic('find', 15)}<input id="sp-q" placeholder="Search ${total} profiles by name or email" value="${A.esc(SP.q)}" autocomplete="off"></div>${OS.senders.some(s => fakePhone(s.phone)) ? `<span class="sp-warnsum">${A.ic('alert', 13)}${OS.senders.filter(s => fakePhone(s.phone)).length} with a placeholder phone</span>` : ''}</div>` : ''}
+  <div id="sp-list">${spList()}</div>`;
+}
+function spList() {
   const used = id => OS.campaigns.filter(c => c.status !== 'archived' && (campSenderIds(c).includes(id) || (c.variants || []).some(v => v.sender_id === id)));
+  const q = SP.q.trim().toLowerCase(), match = s => !q || `${s.label} ${s.first_name} ${s.last_name} ${s.email}`.toLowerCase().includes(q);
   const row = s => {
-    const cs = used(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' ');
+    const cs = used(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' '), L = (OS.limits?.senders || []).find(x => x.id === s.id);
     return `<button class="sprow" data-o="editsender" data-sid="${s.id}" title="Edit this profile">
       <span class="spc-av">${A.esc(initials(s))}</span>
-      <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc([name !== s.label ? name : '', s.company && s.company !== s.label ? s.company : ''].filter(Boolean).join(' · ') || s.email)}</small></span>
-      <span class="sprow-c"><span>${A.ic('mail', 13)}${A.esc(s.email)}</span><span>${A.ic('phone', 13)}${A.esc(s.phone)}</span></span>
-      <span class="sprow-l">${(() => { const L = (OS.limits?.senders || []).find(x => x.id === s.id); return `${A.fmt(L ? L.today : 0)} of ${A.fmt(profCap(s))} today`; })()}</span>
+      <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc(s.email)}</small></span>
+      <span class="sprow-c">${fakePhone(s.phone) ? `<span class="sp-fake" title="555-01xx numbers are placeholders. Set the real phone (Edit all sets it on every profile of this business)">${A.ic('alert', 12)}Placeholder phone</span>` : `<span>${A.ic('phone', 13)}${A.esc(s.phone)}</span>`}</span>
+      <span class="sprow-l">${A.fmt(L ? L.today : 0)} of ${A.fmt(profCap(s))} today</span>
       <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
       <span class="sprow-e">${A.ic('edit', 13)}Edit</span></button>`;
   };
   const groups = byBusiness(OS.senders, 'Other profiles');
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>The name, email and phone the robot types into each contact form. Each business has its own.</p></div>
-    <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div>
-  ${groups.map(g => `<section class="bizsec">
-    <div class="bizsec-h"><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><div><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}` : 'No profiles yet'}</span></div>
-      <div class="bizsec-a">${g.id != null ? `<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button>${g.items.length ? '' : `<button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button>`}<button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
-    ${g.items.length ? `<div class="card sprows">${g.items.map(row).join('')}</div>` : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`).join('')}
-  ${groups.length ? '' : `<div class="card"><div class="empty"><b>Start with your business</b>Add the business you do outreach for, then the people who send for it.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div></div>`}`;
+  if (!groups.length) return `<div class="card"><div class="empty"><b>Start with your business</b>Add the business you do outreach for, then the people who send for it.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div></div>`;
+  const out = groups.map(g => {
+    const k = String(g.id ?? 'none'), shown = g.items.filter(match), folded = !q && SP.folded.has(k);
+    if (q && !shown.length) return '';
+    return `<section class="bizsec ${folded ? 'folded' : ''}">
+    <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}${q ? ` · ${shown.length} match${shown.length === 1 ? '' : 'es'}` : ''}` : 'No profiles yet'}</span></span></button>
+      <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button>${g.items.length ? '' : `<button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button>`}<button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
+    ${folded ? '' : shown.length ? `<div class="card sprows">${shown.map(row).join('')}</div>` : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`;
+  }).join('');
+  return out || `<div class="card"><div class="empty"><b>No profile matches “${A.esc(SP.q)}”</b>Try a name or an email.</div></div>`;
+}
+/** Set the same phone, daily limit, company or website on every profile of a business. Only filled-in fields change. */
+function editAllModal(bid) {
+  const bz = OS.businesses.find(x => x.id === bid), ss = OS.senders.filter(s => s.business_id === bid), first = ss[0] || {};
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Edit all profiles" style="max-width:520px">
+    <div class="card-h"><div><h2>Edit all ${A.esc(bz?.name || '')} profiles</h2><p>Sets the same value on all ${ss.length} profiles. Leave a field empty to keep each profile’s own.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
+      <div class="field"><label for="ea-phone">Phone</label><input class="input" id="ea-phone" type="tel" placeholder="${A.esc(fakePhone(first.phone) ? '(512) 555-1234' : first.phone || '')}" autocomplete="off"><span class="help">${ss.filter(s => fakePhone(s.phone)).length ? `${ss.filter(s => fakePhone(s.phone)).length} of ${ss.length} still have a placeholder.` : 'Typed in the format each form expects.'}</span></div>
+      <div class="field"><label for="ea-max">Forms per day, each profile</label><div class="sset-suffix"><input class="input" id="ea-max" type="number" min="1" max="1000" placeholder="${profCap(first)}"><span>a day</span></div></div>
+      <div class="fsrow2"><div class="field"><label for="ea-company">Company</label><input class="input" id="ea-company" placeholder="${A.esc(first.company || '')}"></div><div class="field"><label for="ea-website">Website</label><input class="input" id="ea-website" placeholder="${A.esc(first.website || '')}"></div></div>
+      <div class="help" id="ea-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="editallok" data-bid="${bid}">Update ${ss.length} profiles</button></div></div></div>`;
+  setTimeout(() => A.$('#ea-phone')?.focus(), 0);
+}
+async function editAllSave(bid) {
+  const b = {}, v = id => A.$(id).value.trim();
+  if (v('#ea-phone')) b.phone = v('#ea-phone'); if (v('#ea-max')) b.daily_max = +v('#ea-max'); if (v('#ea-company')) b.company = v('#ea-company'); if (v('#ea-website')) b.website = v('#ea-website');
+  if (!Object.keys(b).length) { A.$('#ea-err').textContent = 'Fill in at least one field.'; return; }
+  try { const r = await A.api('POST', `/api/businesses/${bid}/profiles`, b); A.closeOverlay(); await loadOutreach(); A.render(); A.toast(`${A.fmt(r.updated)} profiles updated`); }
+  catch (e) { A.$('#ea-err').textContent = e.message; }
 }
 /** Name a new business, or rename one. */
 function bizModal(bz = null) {
@@ -1437,6 +1473,8 @@ async function onClick(e) {
   if (mqa) { MQ.more = false; mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
   const nrow = t.closest('[data-note]');
   if (nrow) { if (ntDrag.justDropped) return; await ntFlush(); openNote(+nrow.dataset.note); return; }
+  const spf = t.closest('[data-spfold]');
+  if (spf) { spFold(spf.dataset.spfold); A.$('#sp-list').innerHTML = spList(); return; }
   const ntb = t.closest('[data-ntbiz]');
   if (ntb) { NT.biz = ntb.dataset.ntbiz; NT.tag = 'all'; A.$('#nt-list').innerHTML = ntList(); return; }
   const ntg = t.closest('[data-nttag]');
@@ -1464,6 +1502,8 @@ async function onClick(e) {
     }
     case 'addvariant': await variantOp(c, 'add'); break;
     case 'limitsinfo': limitsInfoModal(); break;
+    case 'editallbiz': editAllModal(+b.dataset.bid); break;
+    case 'editallok': await editAllSave(+b.dataset.bid); break;
     case 'newbiz': NC.resume = A.$('#nc-name') ? { st: ncState(), then: newCampaignModal.then } : null; bizModal(); break;
     case 'renamebiz': bizModal(OS.businesses.find(x => x.id === +b.dataset.bid)); break;
     case 'savebiz': await saveBiz(+b.dataset.bid || null); break;
@@ -1708,6 +1748,7 @@ function insertTag(tag) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 function onInput(e) {
+  if (e.target.id === 'sp-q') { SP.q = e.target.value; A.$('#sp-list').innerHTML = spList(); return; }
   if (e.target.dataset && e.target.dataset.spq) {   // filter a long profile list (ticked ones stay ticked while hidden)
     const q = e.target.value.trim().toLowerCase();
     document.querySelectorAll(`[data-spick="${e.target.dataset.spq}"] label.spchip`).forEach(l => { l.style.display = !q || l.textContent.toLowerCase().includes(q) ? '' : 'none'; });
