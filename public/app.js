@@ -896,7 +896,7 @@ V.find = () => {
     <div id="fs-what">${FS.showTerms ? termsBox() : ''}</div>
     ${FS.paste ? `<div class="pastebox fx-paste"><textarea class="input" id="fs-paste" placeholder="One location per line&#10;Austin, TX&#10;78704&#10;Toronto&#10;Dubai" style="min-height:110px"></textarea><div class="row" style="justify-content:space-between"><span class="help" id="paste-msg">${esc(FS.pasteMsg)}</span><div class="row" style="gap:6px"><button class="btn sm ghost" data-fsx="pastetoggle">Cancel</button><button class="btn sm primary" data-fsx="pasteapply">Add locations</button></div></div></div>` : ''}
   </div>
-  <div class="card"><div class="card-h"><div><h3>Search history</h3></div><div class="row" style="gap:6px">${ST.searches.some(x => !ACTIVE(x)) ? `<button class="btn ghost sm" data-act="clearjobs">${ic('trash', 13)}Delete all</button>` : ''}<button class="btn ghost sm" data-act="refreshjobs">Refresh</button></div></div>
+  <div class="card"><div class="card-h"><div><h3>Search history</h3></div><div class="row" style="gap:6px">${ST.searches.some(x => !ACTIVE(x)) ? `<button class="btn ghost sm" data-act="jselall">Select all</button>` : ''}<button class="btn ghost sm" data-act="refreshjobs">Refresh</button></div></div>
     <div id="jobs">${jobsHTML()}</div></div>`;
 };
 MOUNT.find = () => {
@@ -1022,8 +1022,7 @@ function jobsHTML() {
   if (!ST.searches.length) return `<div class="empty"><b>No searches yet</b>Your searches and their progress show up here.</div>`;
   const list = FS.allHist ? ST.searches : ST.searches.slice(0, 10);
   for (const id of [...JSEL]) if (!ST.searches.some(x => x.id === id && !ACTIVE(x))) JSEL.delete(id);
-  const doneShown = list.filter(x => !ACTIVE(x));
-  const bar = JSEL.size ? `<div class="jselbar"><b class="num">${fmt(JSEL.size)} selected</b><button class="linkbtn" data-act="jselall">Select all ${fmt(doneShown.length)} shown</button><button class="linkbtn muted" data-act="jselnone">Clear</button><button class="btn sm" data-act="clearjobs" data-sel="1" style="margin-left:auto;color:var(--bad)">${ic('trash', 13)}Delete selected</button></div>` : '';
+  const bar = JSEL.size ? `<div class="jselbar"><b class="num">${fmt(JSEL.size)} selected</b>${JSEL.size < ST.searches.filter(x => !ACTIVE(x)).length ? `<button class="linkbtn" data-act="jselall">Select all ${fmt(ST.searches.filter(x => !ACTIVE(x)).length)}</button>` : ''}<button class="linkbtn muted" data-act="jselnone">Clear</button><button class="btn sm" data-act="clearjobs" data-sel="1" style="margin-left:auto;color:var(--bad)">${ic('trash', 13)}Delete selected</button></div>` : '';
   return bar + list.map(j => {
     const active = ACTIVE(j), check = j.kind === 'check', stuck = active && Date.now() - (j.heartbeat_at || j.started_at || j.created_at) > 5 * 60 * 1000;
     const mapsDone = !j.total || j.done >= j.total || j.limit_reached;
@@ -1480,14 +1479,14 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'refreshjobs': refreshSearches(); break;
-    case 'jselall': ST.searches.slice(0, FS.allHist ? Infinity : 10).filter(x => !ACTIVE(x)).forEach(x => JSEL.add(x.id)); renderJobs(); break;
+    case 'jselall': ST.searches.filter(x => !ACTIVE(x)).forEach(x => JSEL.add(x.id)); renderJobs(); break;
     case 'jselnone': JSEL.clear(); renderJobs(); break;
     case 'clearjobs': {
-      const sel = !!t.closest('[data-sel]'); CLEARSEL = sel;
+      const sel = true; CLEARSEL = true;   // always the searches you selected
       const n = sel ? JSEL.size : ST.searches.filter(x => !ACTIVE(x)).length, run = sel ? 0 : ST.searches.length - n;
-      $('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete all search history" style="max-width:460px">
+      $('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete searches" style="max-width:460px">
         <div class="card-h"><div><h2>${sel ? `Delete ${fmt(n)} selected search${n === 1 ? '' : 'es'}?` : 'Delete all search history?'}</h2></div><button class="btn ghost sm" data-act="close" aria-label="Close">${ic('x')}</button></div>
-        <div class="card-b" style="display:flex;flex-direction:column;gap:12px"><p style="margin:0">${fmt(n)} search${n === 1 ? '' : 'es'} will be removed from Search history. This can't be undone. The leads they found stay in Leads.${run ? ` ${fmt(run)} search${run === 1 ? ' that is' : 'es that are'} still running will stay.` : ''}</p>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:12px"><p style="margin:0">${fmt(n)} search${n === 1 ? '' : 'es'} will be removed from Search history. This can't be undone. Your leads are not deleted: everything they found stays in Leads.${run ? ` ${fmt(run)} search${run === 1 ? ' that is' : 'es that are'} still running will stay.` : ''}</p>
           <div class="field"><label for="cj-confirm">Type <b>DELETE</b> to confirm</label><input class="input" id="cj-confirm" autocomplete="off" spellcheck="false" placeholder="DELETE"></div><div class="help" id="cj-err" style="color:var(--bad)"></div></div>
         <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" id="cj-go" data-act="clearjobsok" disabled style="background:var(--bad);border-color:var(--bad);color:#fff">${ic('trash', 14)}${sel ? 'Delete' : 'Delete all'}</button></div></div></div>`;
       setTimeout(() => $('#cj-confirm')?.focus(), 0);
@@ -1499,7 +1498,7 @@ document.addEventListener('click', async (e) => {
         const r = await api('POST', '/api/searches/clear', CLEARSEL ? { confirm: 'DELETE', ids: [...JSEL] } : { confirm: 'DELETE' }), gone = new Set(r.ids);
         for (const x of ST.searches) if (gone.has(x.id)) ST.hiddenNames[x.id] = x.name;
         ST.searches = ST.searches.filter(x => !gone.has(x.id)); JSEL.clear(); closeOverlay(); renderJobs();
-        if (!ST.searches.some(x => !ACTIVE(x))) document.querySelector('[data-act="clearjobs"]')?.remove();
+        if (!ST.searches.some(x => !ACTIVE(x))) document.querySelector('.card-h [data-act="jselall"]')?.remove();
         toast(CLEARSEL ? `${fmt(r.deleted)} search${r.deleted === 1 ? '' : 'es'} deleted` : `Search history deleted (${fmt(r.deleted)})`);
       } catch (err) { $('#cj-err').textContent = err.message; btn.disabled = false; }
       break;
