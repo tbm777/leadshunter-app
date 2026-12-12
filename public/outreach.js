@@ -74,7 +74,8 @@ function limitPick(key, ids, val) {
     <label class="dlopt ${auto ? '' : 'on'}"><input type="radio" name="dl-${key}" value="custom" ${auto ? '' : 'checked'}><span><b>Custom</b><span class="dlin"><input class="input" type="number" min="1" max="10000" id="dl-${key}-n" value="${auto ? a : +val}" ${auto ? 'disabled' : ''}><small>a day</small></span></span></label></div>`;
 }
 const limitVal = key => (A.$(`[name="dl-${key}"][value="custom"]`)?.checked ? Math.max(1, +A.$(`#dl-${key}-n`).value || 1) : 0);
-function limitRefresh(key, ids) { const a = A.$(`[data-dlauto="${key}"]`), w = A.$(`[data-dlwhy="${key}"]`); if (a) a.textContent = A.fmt(autoCap(ids)); if (w) w.textContent = capLbl(ids); }
+function limitRefresh(key, ids) { const a = A.$(`[data-dlauto="${key}"]`), w = A.$(`[data-dlwhy="${key}"]`); if (a) a.textContent = A.fmt(autoCap(ids)); if (w) w.textContent = capLbl(ids);
+  const n = A.$(`#dl-${key}-n`); if (n && n.disabled) n.value = autoCap(ids); }   // while Automatic is picked, Custom starts from the same number
 const senderNames = c => [...new Set([...sendersOf(c), ...(c.variants || []).map(v => v.sender_id && OS.senders.find(s => s.id === v.sender_id))].map(s => s?.label).filter(Boolean))];
 /** Who a variant goes out as, short: a first name, or “2 profiles” when it shares the campaign's profiles. */
 const vWho = (c, v) => (v.sender_id || sendersOf(c).length < 2 ? firstName(vSender(c, v)) : `${sendersOf(c).length} profiles`);
