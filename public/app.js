@@ -348,7 +348,7 @@ function runFilter() {
     if (all || g === 10) C[10][L.status]++;
     if ((all || g === 15) && L.chat != null) C[15][L.chat ? 1 : 0]++;
     if ((all || g === 16) && L.ads != null) C[16][L.ads ? 1 : 0]++;
-    if ((all || g === 17) && L.founded) { const y = yearNow - L.founded; if (y >= 5) C[17][1]++; if (y >= 10) C[17][2]++; if (y >= 20) C[17][3]++; }
+    if (all || g === 17) { C[17][0]++; const y = L.founded ? yearNow - L.founded : 0; if (y >= 1) C[17][1]++; if (y >= 10) C[17][2]++; if (y >= 20) C[17][3]++; }   // [0]: leads in view, [1]: stated
     if (all || g === 12) { C[12].set(L.search_id, (C[12].get(L.search_id) || 0) + 1); const ls = ST.leadLists.get(L.id); if (ls) for (const id of ls) C[12].set('l' + id, (C[12].get('l' + id) || 0) + 1); }
   }
   const s = L$.sort;
@@ -442,8 +442,8 @@ function dd(key, label, allText) {
       <div class="dd-list">${list.map(o => `<div class="dd-opt ${o.n ? '' : 'zero'}" data-ddopt="${key}:${o.v}" role="checkbox" aria-checked="${sel.has(o.v)}" tabindex="0"><span class="cb ${sel.has(o.v) ? 'on' : ''}"></span><span class="dd-l">${esc(o.l)}${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span><span class="cnt">${fmt(o.n)}</span><button class="only" data-ddonly="${key}:${o.v}">Only</button></div>`).join('') || '<div class="empty" style="padding:14px">Nothing here yet</div>'}</div>
       <div class="dd-foot">${key === 'src' ? `<button class="btn ghost sm" data-act="managelists" style="margin-right:auto">${ic('edit', 13)}Manage lists</button>` : ''}<button class="btn ghost sm" data-ddclear="${key}">Clear</button><button class="btn sm" data-dd="${key}">Done</button></div></div>` : ''}</div>`;
 }
-function segF(key, label, opts, counts) {
-  return `<div class="field"><span class="flabel">${label}</span><div class="seg-c fseg" role="radiogroup" aria-label="${label}">${opts.map(([v, l, ci]) => `<button type="button" role="radio" aria-checked="${String(L$.F[key]) === String(v)}" class="${String(L$.F[key]) === String(v) ? 'on' : ''}" data-fseg="${key}:${v}">${l}${counts && ci != null ? `<span class="fseg-n">${fmt(counts[ci])}</span>` : ''}</button>`).join('')}</div></div>`;
+function segF(key, label, opts, counts, tip) {
+  return `<div class="field"><span class="flabel">${label}${tip ? `<span class="finfo" tabindex="0" role="img" aria-label="${esc(tip)}" title="${esc(tip)}">i</span>` : ''}</span><div class="seg-c fseg" role="radiogroup" aria-label="${label}">${opts.map(([v, l, ci]) => `<button type="button" role="radio" aria-checked="${String(L$.F[key]) === String(v)}" class="${String(L$.F[key]) === String(v) ? 'on' : ''}" data-fseg="${key}:${v}">${l}${counts && ci != null ? `<span class="fseg-n">${fmt(counts[ci])}</span>` : ''}</button>`).join('')}</div></div>`;
 }
 function selF(key, label, opts, counts) {
   return `<div class="field"><label class="flabel" for="fs-${key}">${label}</label><select class="input" id="fs-${key}" data-fsel="${key}">${opts.map(([v, l, ci]) => `<option value="${v}" ${String(L$.F[key]) === String(v) ? 'selected' : ''}>${l}${counts && ci != null ? ` (${fmt(counts[ci])})` : ''}</option>`).join('')}</select></div>`;
@@ -477,7 +477,8 @@ function renderPanel() {
       ${segF('ph', 'Phone number', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[8])}
       <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
     <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
-    <div class="fp-sec"><h5>Signals</h5>${segF('chat', 'Chat widget', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[15])}${segF('ads', 'Ad tags', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[16])}${segF('yrs', 'Years in business', [[0, 'Any'], [5, '5+', 1], [10, '10+', 2], [20, '20+', 3]], C[17])}</div>
+    <div class="fp-sec"><h5>Signals</h5>${segF('chat', 'Chat widget', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[15])}${segF('ads', 'Ad tags', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[16], 'Google Ads, Meta or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}
+      ${segF('yrs', 'Years in business', [[0, 'Any'], [1, 'Stated', 1], [10, '10+', 2], [20, '20+', 3]], C[17])}<span class="fhint">${fmt(C[17][1])} of ${fmt(C[17][0])} lead${C[17][0] === 1 ? '' : 's'} say this on their website</span></div>
     <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${segF('em', 'Email address', [['any', 'Any'], ['yes', 'Found', 1], ['no', 'None', 0]], C[9])}</div>
     <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
   });
@@ -497,7 +498,7 @@ function summaryParts() {
   if (F.ph !== 'any') p.push(F.ph === 'yes' ? 'has phone' : 'no phone');
   if (F.chat !== 'any') p.push(F.chat === 'yes' ? 'has a chat widget' : 'no chat widget');
   if (F.ads !== 'any') p.push(F.ads === 'yes' ? 'has ad tags' : 'no ad tags found');
-  if (F.yrs) p.push(`${F.yrs}+ years in business`);
+  if (F.yrs) p.push(F.yrs === 1 ? 'years in business stated' : `${F.yrs}+ years in business`);
   if (F.st.size) p.push('status ' + names(F.st, i => LS[i].toLowerCase()));
   if (F.src.size) p.push(F.src.size === 1 ? `in “${listName([...F.src][0])}”` : `in ${F.src.size} lists`);
   if (F.add) p.push(F.add === 1 ? 'added in the last 24 hours' : `added in the last ${F.add} days`);

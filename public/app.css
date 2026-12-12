@@ -808,10 +808,13 @@ select.fx-mini{min-width:120px;cursor:pointer}
 .views::-webkit-scrollbar,.savedrow::-webkit-scrollbar{height:0}
 
 /* ---------- filter panel controls ---------- */
-.fseg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:34px;padding:2px}
-.fseg button{justify-content:center;gap:5px;padding:0 6px;font-size:12.5px;white-space:nowrap}
-.fseg-n{font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
-.fseg button.on .fseg-n{color:var(--muted)}
+.fseg{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr);height:34px;padding:2px}
+.fseg button{justify-content:center;gap:3px;padding:0 5px;font-size:12.5px;white-space:nowrap}
+.fseg-n{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.fseg button.on .fseg-n{color:var(--ink)}
+.fhint{display:block;font-size:11.5px;color:var(--faint);margin:-8px 0 0}
+.finfo{display:inline-grid;place-items:center;width:14px;height:14px;margin-left:6px;border-radius:50%;border:1px solid var(--faint);color:var(--faint);font:600 9.5px/1 var(--f-ui);cursor:help;vertical-align:1px}
+.finfo:hover,.finfo:focus-visible{border-color:var(--ink);color:var(--ink)}
 .dd-btn{height:36px;transition:border-color .15s}
 .dd-btn[aria-expanded="true"]{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 14%,transparent)}
 .dd-btn[aria-expanded="true"] svg{transform:rotate(180deg);color:var(--accent-text)}
