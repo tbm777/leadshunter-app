@@ -48,3 +48,14 @@ test('signal tags with fallbacks', () => {
   assert.deepEqual(unknownTags('[Reviews|many] [Foo|bar] {Hours}'), ['[Foo|bar]']);
   assert.deepEqual(signalTags('[Reviews|many] {rating} [Company Name]').map(t => [t.label, t.fallback]), [['Reviews', 'many'], ['Rating', '']]);
 });
+test('ads configured inside a tag manager container', async () => {
+  const { containerUrls, fromContainers, mergeContainers } = await import('../runner/lib/signals.mjs');
+  const html = '<script>(function(w,d,s,l,i){})(window,document,"script","dataLayer","GTM-AB12CD3");</script><script async src="https://www.googletagmanager.com/gtag/js?id=G-XYZ12345"></script>';
+  assert.deepEqual(containerUrls(html), ['https://www.googletagmanager.com/gtm.js?id=GTM-AB12CD3', 'https://www.googletagmanager.com/gtag/js?id=G-XYZ12345']);
+  const gtm = 'var data = {"resource":{"tags":[{"function":"__awct","vtp_conversionId":"123456789"},{"function":"__html","vtp_html":"<script>!function(f,b,e,v){}(window,document,\\"script\\",\\"https://connect.facebook.net/en_US/fbevents.js\\");fbq(\\"init\\",\\"1\\")<\\/script>"}]}}';
+  const f = fromContainers([gtm]);
+  assert.deepEqual(f.ads, ['Google Ads', 'Meta']);
+  const g = mergeContainers({ founded: null, chat: '', ads: '', tagmgr: 1 }, f, true);
+  assert.deepEqual({ ...g }, { founded: null, chat: '', ads: 'Google Ads, Meta', tagmgr: 0 });
+  assert.equal(fromContainers(['var data = {"tags":[{"function":"__googtag","vtp_tagId":"G-XYZ12345"}]}']).ads.length, 0);   // analytics only
+});

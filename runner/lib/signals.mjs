@@ -72,6 +72,38 @@ const ADS = [
   ['Reddit', /redditstatic\.com\/ads|rdt\(\s*['"]init/i],
 ];
 const TAG_MANAGER = /googletagmanager\.com\/gtm\.js|GTM-[A-Z0-9]{5,}/;
+// Inside a Google Tag Manager container or Google tag script, ads show up as tag types or conversion IDs.
+const IN_CONTAINER = [
+  ['Google Ads', /"__awct"|"__sp"|vtp_conversionId|AW-\d{6,}/],
+  ['Meta', /fbq\(\s*\\?['"]init|fbevents\.js|"__cvt_[^"]*facebook|facebook[ _-]?pixel/i],
+  ['TikTok', /analytics\.tiktok\.com|ttq\.load/i],
+  ['Microsoft Ads', /bat\.bing\.com|"__baut"/i],
+  ['LinkedIn', /snap\.licdn\.com|_linkedin_partner_id|"__bzi"/i],
+  ['Pinterest', /pintrk|s\.pinimg\.com\/ct/i],
+  ['Snapchat', /sc-static\.net\/scevent|snaptr/i],
+  ['Nextdoor', /ads\.nextdoor\.com/i],
+  ['Reddit', /redditstatic\.com\/ads|rdt\(/i],
+];
+/** Tag manager / Google tag scripts a page loads, as URLs we can download (at most 2). */
+export function containerUrls(html) {
+  const out = new Set(), h = String(html || '');
+  for (const m of h.matchAll(/GTM-[A-Z0-9]{5,9}\b/g)) out.add(`https://www.googletagmanager.com/gtm.js?id=${m[0]}`);
+  for (const m of h.matchAll(/googletagmanager\.com\/gtag\/js\?id=((?:G|GT|AW)-[A-Z0-9]{4,12})/g)) out.add(`https://www.googletagmanager.com/gtag/js?id=${m[1]}`);
+  return [...out].slice(0, 2);
+}
+/** Ad platforms and chat tools configured inside downloaded container scripts. */
+export function fromContainers(texts) {
+  const all = texts.join('\n');
+  return { ads: IN_CONTAINER.filter(([, re]) => re.test(all)).map(([n]) => n), chat: CHAT.find(([, re]) => re.test(all))?.[0] || '' };
+}
+/** Add what tag manager containers reveal: their ads and chat tools would otherwise stay hidden from the quick check. */
+export function mergeContainers(g, found, readAll) {
+  if (!g) return g;
+  const ads = [...new Set([...(g.ads ? g.ads.split(', ') : []), ...found.ads])];
+  const why = g.why;
+  const out = { ...g, ads: ads.join(', '), chat: g.chat || found.chat, tagmgr: g.tagmgr && !readAll ? 1 : 0 };
+  return Object.defineProperty(out, 'why', { value: why });
+}
 
 /** Signals from the downloaded pages (home page first). Returns { founded, chat, ads, tagmgr }:
  *  chat and ads are '' when looked for and not found; tagmgr = 1 when a tag manager could load ad tags we can't see. */

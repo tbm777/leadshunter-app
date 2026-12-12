@@ -1,5 +1,5 @@
 // Website checks: does it load, how fast, platform, contact form, CAPTCHA, email.
-import { detectSignals } from './lib/signals.mjs';
+import { detectSignals, containerUrls, fromContainers, mergeContainers } from './lib/signals.mjs';
 import { captchaFromHtml, isBlocking } from './forms/captcha-probe.mjs';
 // Plain HTTP first. Sites that need JavaScript to show a form are flagged for a browser check.
 import { isSocialHost } from '../public/shared/normalize.js';
@@ -9,7 +9,7 @@ const MAX_BYTES = 1_500_000;
 export const SITE = { LOADS: 0, SLOW: 1, DOWN: 2, NOT_CHECKED: 3, NONE: 4, BLOCKED: 5, PARKED: 6, SOCIAL: 7 };
 export const FORM = { OPEN: 0, CAPTCHA: 1, NONE: 2, NOT_CHECKED: 3, NEEDS_BROWSER: 4 };
 
-async function fetchPage(url, timeoutMs) {
+async function fetchPage(url, timeoutMs, maxBytes = MAX_BYTES) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const t0 = Date.now();
@@ -17,7 +17,7 @@ async function fetchPage(url, timeoutMs) {
     const res = await fetch(url, { redirect: 'follow', signal: ctrl.signal, headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml,*/*;q=0.8', 'accept-language': 'en-US,en;q=0.9' } });
     let html = '';
     const type = res.headers.get('content-type') || '';
-    if (res.body && (type.includes('html') || type === '' || type.includes('text'))) {
+    if (res.body && (type.includes('html') || type === '' || type.includes('text') || (maxBytes !== MAX_BYTES && type.includes('javascript')))) {
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let size = 0;
@@ -26,7 +26,7 @@ async function fetchPage(url, timeoutMs) {
         if (done) break;
         size += value.length;
         html += dec.decode(value, { stream: true });
-        if (size > MAX_BYTES) { ctrl.abort(); break; }
+        if (size > maxBytes) { ctrl.abort(); break; }
       }
     }
     return { ok: true, status: res.status, url: res.url || url, html, ms: Date.now() - t0, headers: res.headers };
@@ -170,5 +170,12 @@ export async function checkSite(url, opts = {}) {
     if (opts.email) { for (const p of pages) { out.email = findEmail(p.html, domain); if (out.email) break; } }
   }
   out.signals = detectSignals(pages);   // years in business, chat widget, ad tags: from the pages already downloaded
+  // Ads loaded through Google Tag Manager aren't in the page code: read the site's container script itself (one small file from Google).
+  const cu = out.signals ? containerUrls(pages.map(p => p.html).join('\n')) : [];
+  if (cu.length) {
+    const got = await Promise.all(cu.map(u => fetchPage(u, 6000, 2_000_000).catch(() => null)));
+    const texts = got.filter(x => x && x.ok && x.status < 400).map(x => x.html);
+    if (texts.length) out.signals = mergeContainers(out.signals, fromContainers(texts), texts.length === cu.length);
+  }
   return out;
 }
