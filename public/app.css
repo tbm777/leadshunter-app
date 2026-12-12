@@ -1950,3 +1950,61 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .sprow-l{font-size:12px;color:var(--muted);white-space:nowrap}
 .sprow{grid-template-columns:auto minmax(0,1.1fr) minmax(0,1.3fr) auto auto auto}
 @media (max-width:760px){.td-row{grid-template-columns:1fr auto}.td-m,.td-t{display:none}.sprow-l{display:none}}
+
+/* ---------- Campaign overview: progress | today ---------- */
+.cover{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(260px,1fr);overflow:hidden}
+.cov-main{padding:20px 22px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.cov-side{padding:20px 22px;display:flex;flex-direction:column;gap:12px;border-left:1px solid var(--line);background:var(--surface-2)}
+.cov-k{font-size:11.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.cov-big{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.cov-big b{font-size:28px;font-weight:650;letter-spacing:-.02em;line-height:1}
+.cov-big span{font-size:14px;color:var(--muted)}
+.cov-big em{margin-left:auto;font-style:normal;font-size:13px;color:var(--muted)}
+.cov-bar{height:10px;border-radius:99px}
+.cov-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:4px;margin-top:2px}
+.cov-s{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border-radius:10px}
+.cov-s:hover{background:var(--surface-2)}
+.cov-l{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)}
+.cov-l i{width:8px;height:8px;border-radius:3px;flex:none}
+.cov-s b{font-size:18px;font-weight:650}
+.cov-x{font-size:12px;text-align:left;padding:0;color:var(--muted)}
+a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
+.cov-meter{height:6px;border-radius:99px;background:var(--line);overflow:hidden}
+.cov-meter i{display:block;height:100%;background:var(--ink);border-radius:inherit}
+.cov-note{margin:0;font-size:13px;color:var(--muted);line-height:1.45}
+.cov-rows{display:flex;flex-direction:column;border-top:1px solid var(--line);margin-top:2px}
+.cov-r{display:grid;grid-template-columns:78px auto 1fr auto;gap:8px;align-items:baseline;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}
+.cov-r:last-child{border-bottom:0}
+.cov-r>span{color:var(--muted)}
+.cov-r b{font-weight:600}
+.cov-r small{font-size:12px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cov-r:last-child b{grid-column:2/-1;font-weight:400;color:var(--muted)}
+.cov-r:last-child b b{color:var(--ink);font-weight:600}
+.cov-r .linkbtn{font-size:12.5px;font-weight:600}
+.cov-how{align-self:flex-start;font-size:12.5px}
+@media (max-width:900px){.cover{grid-template-columns:1fr}.cov-side{border-left:0;border-top:1px solid var(--line)}}
+.li-rows{display:flex;flex-direction:column;gap:8px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.li-rows h6{margin:0 0 2px;font-size:12px;font-weight:650;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.li-r{display:grid;grid-template-columns:minmax(110px,170px) 1fr auto 90px;gap:10px;align-items:center;font-size:13px}
+.li-m{height:6px;border-radius:99px;background:var(--line);overflow:hidden}
+.li-m i{display:block;height:100%;background:var(--ink)}
+.li-r small{font-size:12px;color:var(--faint)}
+
+/* ---------- Daily limit control: automatic or custom ---------- */
+.dlpick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.dlopt{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);cursor:pointer}
+.dlopt input[type=radio]{margin-top:3px}
+.dlopt>span{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dlopt b{font-size:13.5px;font-weight:600}
+.dlopt small{font-size:12px;color:var(--muted)}
+.dlopt.on{border-color:color-mix(in srgb,var(--ink) 30%,var(--line));background:var(--surface-2)}
+.dlin{display:flex;align-items:center;gap:6px}
+.dlin .input{width:90px;height:32px;padding:4px 8px}
+.dlin .input:disabled{opacity:.5}
+.ncm-when{grid-template-columns:1fr}
+.ncm-lim{grid-column:1/-1}
+@media (max-width:560px){.dlpick{grid-template-columns:1fr}}
+.limits-info .li-rows{display:flex;flex-direction:column;gap:8px}
+.limits-info .li-r{display:grid;grid-template-columns:minmax(110px,170px) 1fr auto 90px;gap:10px;align-items:center;flex-direction:row}
+.limits-info .li-r b{font-size:13px;font-weight:600}
+.dlopt input[type=radio]{accent-color:var(--ink)}

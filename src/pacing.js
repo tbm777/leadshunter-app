@@ -5,28 +5,12 @@ export const BATCH = 40;        // most forms in one runner job
 export const MIN_BATCH = 5;     // wait to gather at least this many, so small limits don't start a job every 10 minutes
 export const TOOL_CAP = 1000;   // default forms per day across the whole tool
 
-/**
- * Warm-up for a sender profile: forms per day by days since its first send.
- * Roughly 100/day the first week, rising to the full limit after four weeks.
- */
-export function rampCap(daysSinceFirst) {
-  if (daysSinceFirst == null) return 100;          // never sent: day 1
-  if (daysSinceFirst < 7) return 100;
-  if (daysSinceFirst < 14) return 250;
-  if (daysSinceFirst < 21) return 500;
-  if (daysSinceFirst < 28) return 750;
-  return Infinity;
-}
-
-/**
- * A sender profile's limit today: its warm-up (unless warm-up is off or the profile is already warmed up), capped by the
- * daily maximum you set on it. Infinity = no limit of its own.
- */
-export function senderCap({ ramp = true, days = null, daily_max = null, warmed = false } = {}) {
-  let cap = ramp && !warmed ? rampCap(days) : Infinity;
-  if (+daily_max > 0) cap = Math.min(cap, Math.floor(+daily_max));
-  return cap;
-}
+/** Forms a day a sender profile sends unless you change it. */
+export const PROFILE_LIMIT = 40;
+/** A sender profile's daily limit: the number set on it, or the default. */
+export const profileCap = max => (+max > 0 ? Math.floor(+max) : PROFILE_LIMIT);
+/** A campaign's daily limit: the number you set, or automatically the total of its profiles' limits. */
+export const campaignCap = (dailyLimit, profileMaxes) => (+dailyLimit > 0 ? Math.floor(+dailyLimit) : profileMaxes.reduce((n, m) => n + profileCap(m), 0) || PROFILE_LIMIT);
 
 /**
  * Forms a campaign may start now so that its daily limit is spread evenly across the sending window.

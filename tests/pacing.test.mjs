@@ -1,7 +1,7 @@
 // Simulated days: the scheduler ticks every 10 minutes and each batch is sent at once.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { paceAllowance, rampCap, allowedNow, BATCH } from '../src/pacing.js';
+import { paceAllowance, allowedNow, BATCH, profileCap, campaignCap, PROFILE_LIMIT } from '../src/pacing.js';
 
 function simulateDay({ limit, startH, endH, pauseFrom = null, pauseTo = null }) {
   let sent = 0;
@@ -49,13 +49,14 @@ test('a short window still finishes', () => {
   assert.equal(sent, 300);
 });
 
-test('warm-up for a new sender profile', () => {
-  assert.equal(rampCap(null), 100);
-  assert.equal(rampCap(3), 100);
-  assert.equal(rampCap(10), 250);
-  assert.equal(rampCap(20), 500);
-  assert.equal(rampCap(27), 750);
-  assert.equal(rampCap(28), Infinity);
+test('profile and campaign daily limits', () => {
+  assert.equal(PROFILE_LIMIT, 40);
+  assert.equal(profileCap(null), 40);                 // a profile without its own number gets the default
+  assert.equal(profileCap(25), 25);
+  assert.equal(campaignCap(0, [40, 40]), 80);         // automatic: the total of its profiles
+  assert.equal(campaignCap(0, [null, 60, 25]), 125);
+  assert.equal(campaignCap(50, [40, 40]), 50);        // a number you type replaces the automatic one
+  assert.equal(campaignCap(0, []), 40);               // no profile yet
 });
 
 test('the tightest limit wins', () => {
@@ -63,14 +64,3 @@ test('the tightest limit wins', () => {
   assert.equal(allowedNow({ pace: 21, campaignLeft: 500, senderLeft: 100, toolLeft: 0 }), 0);
 });
 
-import { senderCap } from '../src/pacing.js';
-test('sender cap: warm-up, your own max, already warmed up', () => {
-  assert.equal(senderCap({ days: null }), 100);                                  // new profile: warm-up day 1
-  assert.equal(senderCap({ days: 10 }), 250);
-  assert.equal(senderCap({ days: 40 }), Infinity);                               // warmed up by time
-  assert.equal(senderCap({ days: 2, daily_max: 50 }), 50);                       // your max is lower than the warm-up
-  assert.equal(senderCap({ days: 2, daily_max: 400 }), 100);                     // warm-up still wins while it's lower
-  assert.equal(senderCap({ days: 2, warmed: true }), Infinity);                  // established email: no warm-up
-  assert.equal(senderCap({ days: 2, warmed: true, daily_max: 300 }), 300);
-  assert.equal(senderCap({ ramp: false, days: 2 }), Infinity);                   // warm-up switched off for the tool
-});

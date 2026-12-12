@@ -59,6 +59,22 @@ function curVar(c) { const P = cp(c.id), vs = variantsOfC(c); if (!vs.some(v => 
 /** The business a campaign sends for (its main profile's), and whether that profile was removed. */
 const campBiz = c => { const s = senderOf(c); return s && s.business_id && bizName(s.business_id) ? s.business_id : null; };
 const senderGone = c => !!c.sender_id && !senderOf(c);
+/* Daily limits: each profile has its own (40 by default); a campaign's is the total of its profiles unless you set one. */
+const PROFILE_LIMIT = 40;
+const profCap = s => (s && +s.daily_max > 0 ? +s.daily_max : PROFILE_LIMIT);
+const autoCap = ids => ids.map(id => OS.senders.find(s => s.id === id)).filter(Boolean).reduce((n, s) => n + profCap(s), 0) || PROFILE_LIMIT;
+const campCap = c => (+c.daily_limit > 0 ? +c.daily_limit : autoCap(campSenderIds(c)));
+const capLbl = ids => { const ss = ids.map(id => OS.senders.find(s => s.id === id)).filter(Boolean); const same = ss.length && ss.every(s => profCap(s) === profCap(ss[0]));
+  return ss.length > 1 ? (same ? `${ss.length} profiles × ${A.fmt(profCap(ss[0]))}` : `total of ${ss.length} profiles`) : ss.length ? `1 profile × ${A.fmt(profCap(ss[0]))}` : 'no profile yet'; };
+/** Automatic (its profiles' total) or your own number: one small control, used in the new campaign form and Settings. */
+function limitPick(key, ids, val) {
+  const auto = !(+val > 0), a = autoCap(ids);
+  return `<div class="dlpick" data-dl="${key}">
+    <label class="dlopt ${auto ? 'on' : ''}"><input type="radio" name="dl-${key}" value="auto" ${auto ? 'checked' : ''}><span><b>Automatic · <span class="num" data-dlauto="${key}">${A.fmt(a)}</span> a day</b><small data-dlwhy="${key}">${A.esc(capLbl(ids))}</small></span></label>
+    <label class="dlopt ${auto ? '' : 'on'}"><input type="radio" name="dl-${key}" value="custom" ${auto ? '' : 'checked'}><span><b>Custom</b><span class="dlin"><input class="input" type="number" min="1" max="5000" id="dl-${key}-n" value="${auto ? a : +val}" ${auto ? 'disabled' : ''}><small>a day</small></span></span></label></div>`;
+}
+const limitVal = key => (A.$(`[name="dl-${key}"][value="custom"]`)?.checked ? Math.max(1, +A.$(`#dl-${key}-n`).value || 1) : 0);
+function limitRefresh(key, ids) { const a = A.$(`[data-dlauto="${key}"]`), w = A.$(`[data-dlwhy="${key}"]`); if (a) a.textContent = A.fmt(autoCap(ids)); if (w) w.textContent = capLbl(ids); }
 const senderNames = c => [...new Set([...sendersOf(c), ...(c.variants || []).map(v => v.sender_id && OS.senders.find(s => s.id === v.sender_id))].map(s => s?.label).filter(Boolean))];
 /** Who a variant goes out as, short: a first name, or “2 profiles” when it shares the campaign's profiles. */
 const vWho = (c, v) => (v.sender_id || sendersOf(c).length < 2 ? firstName(vSender(c, v)) : `${sendersOf(c).length} profiles`);
@@ -88,7 +104,7 @@ export async function loadOutreach() {
 function upsertCampaign(c) { const i = OS.campaigns.findIndex(x => x.id === c.id); if (i >= 0) OS.campaigns[i] = c; else OS.campaigns.unshift(c); }
 
 /* ------------------------------------------------------------------ campaigns list */
-/** Tool-wide sending limits: the daily cap across all campaigns and the warm-up for new sender profiles. */
+/** Tool-wide sending limit: the daily cap across all campaigns. */
 function alertsHTML() {
   const al = (OS.alerts || []).filter(a => !dismissedAlert(a.key));
   if (!al.length) return '';
@@ -104,19 +120,18 @@ document.addEventListener('click', (e) => {
 function limitsBar() {
   const L = OS.limits; if (!L) return '';
   const pct = Math.min(100, Math.round(L.tool.today / Math.max(1, L.tool.cap) * 100));
-  const warming = L.senders.filter(x => x.cap).map(x => { const sd = OS.senders.find(y => y.id === x.id); return sd ? `<span class="lim-chip" title="New sender profiles start at 100 a day and reach the full limit after 4 weeks"><b>${A.esc(sd.label)}</b><span>Warm-up day ${x.warmup_day} · ${A.fmt(x.today)}/${A.fmt(x.cap)} today</span></span>` : ''; }).filter(Boolean);
+  const busy = L.senders.filter(x => x.today).map(x => { const sd = OS.senders.find(y => y.id === x.id); return sd ? `<span class="lim-chip"><b>${A.esc(sd.label)}</b><span>${A.fmt(x.today)} of ${A.fmt(x.cap)} today</span></span>` : ''; }).filter(Boolean);
   return `<div class="limbar">
-    <div class="lim-main"><span class="lim-ic">${A.ic('shield', 15)}</span><div><b>Daily sending limit</b><span><span class="num">${A.fmt(L.tool.today)}</span> of <span class="num">${A.fmt(L.tool.cap)}</span> forms today, all campaigns</span></div><div class="lim-meter"><i style="width:${pct}%"></i></div></div>
-    <div class="lim-side">${L.tool.ramp ? (warming.length ? warming.join('') : '<span class="lim-note">Warm-up on for new sender profiles</span>') : '<span class="lim-note">Warm-up off</span>'}<button class="btn sm ghost" data-o="limitsedit">Change</button></div>
+    <div class="lim-main"><span class="lim-ic">${A.ic('shield', 15)}</span><div><b>All campaigns today</b><span><span class="num">${A.fmt(L.tool.today)}</span> of <span class="num">${A.fmt(L.tool.cap)}</span> forms</span></div><div class="lim-meter"><i style="width:${pct}%"></i></div></div>
+    <div class="lim-side">${busy.slice(0, 4).join('')}<button class="btn sm ghost" data-o="limitsedit">Change</button></div>
   </div>`;
 }
 function limitsModal() {
   const L = OS.limits;
-  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Sending limits">
-    <div class="card-h"><div><h2>Sending limits</h2><p>These apply on top of each campaign's own daily limit.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Daily limit for all campaigns" style="max-width:480px">
+    <div class="card-h"><div><h2>Daily limit for all campaigns</h2><p>A safety net on top of each campaign’s and each profile’s own limit.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
-      <div class="field"><label for="lim-cap">Most forms a day, all campaigns together</label><input class="input big" id="lim-cap" type="number" min="1" max="5000" value="${L.tool.cap}"><span class="help">Resets at midnight Pacific. ${A.fmt(L.tool.today)} sent so far today.</span></div>
-      <label class="opt ${L.tool.ramp ? 'on' : ''}"><input type="checkbox" id="lim-ramp" ${L.tool.ramp ? 'checked' : ''}><div><b>Warm up new sender profiles</b><span>100 a day the first week, then 250, 500 and 750, and the full limit from week 5. A steady start protects the sender's reputation with spam filters.</span></div></label>
+      <div class="field"><label for="lim-cap">Most forms a day, all campaigns together</label><div class="sset-suffix"><input class="input big" id="lim-cap" type="number" min="1" max="5000" value="${L.tool.cap}"><span>a day</span></div><span class="help">Resets at midnight Pacific. ${A.fmt(L.tool.today)} sent so far today.</span></div>
       <div class="help" id="lim-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="limitssave">Save</button></div></div></div>`;
 }
@@ -139,10 +154,10 @@ function campRow(c) {
   const seg = (v, col) => v ? `<i style="width:${(v / Math.max(1, tot) * 100).toFixed(2)}%;background:${col}"></i>` : '';
   const live = jobActive(c.job);
   return `<a class="camp" href="#campaign/${c.id}">
-    <div><h4>${A.esc(c.name)}</h4><div class="meta">${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}${campBiz(c) ? `<span class="cbiz sm"><i class="bizav">${A.esc(bizInitials(bizName(campBiz(c))))}</i>${A.esc(bizName(campBiz(c)))}</span>` : ''}<span>${s ? A.esc(s.label) : '<span style="color:var(--warn)">No sender</span>'}</span>${c.mode === 'manual' ? '<span>You send from the Manual queue</span>' : `<span>${c.daily_limit}/day</span><span>${schedLbl(c)}</span>`}</div></div>
+    <div><h4>${A.esc(c.name)}</h4><div class="meta">${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}${campBiz(c) ? `<span class="cbiz sm"><i class="bizav">${A.esc(bizInitials(bizName(campBiz(c))))}</i>${A.esc(bizName(campBiz(c)))}</span>` : ''}<span>${s ? A.esc(s.label) : '<span style="color:var(--warn)">No sender</span>'}</span>${c.mode === 'manual' ? '<span>You send from the Manual queue</span>' : `<span>${A.fmt(campCap(c))}/day</span><span>${schedLbl(c)}</span>`}</div></div>
     <div class="prog"><div class="t"><span><b class="num" style="color:var(--ink)">${A.fmt(done)}</b> of ${A.fmt(tot)} contacted</span>${n.manual ? `<span style="color:var(--manual)">${A.fmt(n.manual)} need you</span>` : ''}</div>
       <div class="seg">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(n.failed + n.skipped, 'var(--bad)')}${seg(n.sending, 'var(--warn)')}</div></div>
-    <div class="ctoday">${live ? `<span class="okline" style="color:var(--warn)"><span class="spin"></span>${c.job.mode === 'test' ? 'Testing' : 'Sending'} ${c.job.done}/${c.job.total}</span>` : `<b class="num">${A.fmt(c.today)}</b><span> / ${c.daily_limit} today</span>`}</div></a>`;
+    <div class="ctoday">${live ? `<span class="okline" style="color:var(--warn)"><span class="spin"></span>${c.job.mode === 'test' ? 'Testing' : 'Sending'} ${c.job.done}/${c.job.total}</span>` : `<b class="num">${A.fmt(c.today)}</b><span> / ${A.fmt(campCap(c))} today</span>`}</div></a>`;
 }
 function emptyCampaigns() {
   const step = (n, t, d, on) => `<div class="ostep ${on ? 'on' : ''}"><i>${n}</i><div><b>${t}</b><span>${d}</span></div></div>`;
@@ -200,11 +215,11 @@ function newCampaignModal(then, st = {}) {
       <section class="ncm-sec">${step(2, 'Who it’s from', 'Pick the business, then one or more of its profiles')}<div id="nc-who">${senderPicker(sel, 'nc', NC.biz)}</div></section>
       <section class="ncm-sec">${step(3, 'When it sends', 'Pacific time. Sends are spread across these hours.')}
         <div class="ncm-when">
-          <div class="field"><label for="nc-limit">Forms per day <span class="opt-tag">whole campaign</span></label><div class="sset-suffix"><input class="input" id="nc-limit" type="number" min="1" max="2000" value="${st.daily_limit ?? 100}"><span>a day</span></div></div>
+          <div class="field ncm-lim"><label>Daily limit</label>${limitPick('nc', sel, st.daily_limit ?? 0)}</div>
           <div class="field"><label>Hours</label><div class="sset-inline"><select class="input" id="nc-from" aria-label="From">${hourOpts(st.window_start ?? 8, 0, 23)}</select><span class="help">to</span><select class="input" id="nc-until" aria-label="Until">${hourOpts(st.window_end ?? 17, 1, 24)}</select></div></div>
         </div>
         <div class="field"><label>Days</label><div class="days" role="group" id="nc-days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button type="button" class="${days.includes(String(d)) ? 'on' : ''}" data-ncday="${d}" aria-pressed="${days.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
-        <span class="help">The daily total is shared by the profiles you picked. Each profile also keeps to its own warm-up limit: up to 100 a day in its first week, then more, to stay out of spam.</span>
+        <span class="help">Automatic adds up the daily limit of each profile you picked (40 each unless you change it on the profile), so adding profiles raises it.</span>
       </section>
       <div class="help" id="nc-err" style="color:var(--bad)"></div></div>
     <div class="ncm-foot"><span class="ncm-sum" id="nc-sum">${ncSummary()}</span><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="newcampok">Create campaign ${A.ic('arrow', 13)}</button></div></div></div>`;
@@ -214,13 +229,13 @@ function newCampaignModal(then, st = {}) {
 const ncSum = () => { const el = A.$('#nc-sum'); if (el) el.innerHTML = ncSummary(); };
 /** One line under the form: who, how many a day, when. */
 function ncSummary() {
-  const st = A.$('#nc-limit') ? ncState() : { senders: NC.order, daily_limit: 100, window_start: 8, window_end: 17, weekdays: '12345' };
+  const st = A.$('#nc-from') ? ncState() : { senders: NC.order, daily_limit: 0, window_start: 8, window_end: 17, weekdays: '12345' };
   const who = st.senders.map(id => OS.senders.find(s => s.id === id)).filter(Boolean);
-  return `${who.length ? `Sends as <b>${who.length > 3 ? `${who.length} profiles` : A.esc(who.map(s => s.first_name + ' ' + s.last_name).join(', '))}</b>` : 'No profile picked yet'}${NC.biz ? ` · ${A.esc(bizName(NC.biz))}` : ''} · ${A.fmt(st.daily_limit || 0)} a day · ${A.esc(schedLbl({ weekdays: st.weekdays, window_start: st.window_start, window_end: st.window_end }))}`;
+  return `${who.length ? `Sends as <b>${who.length > 3 ? `${who.length} profiles` : A.esc(who.map(s => s.first_name + ' ' + s.last_name).join(', '))}</b>` : 'No profile picked yet'}${NC.biz ? ` · ${A.esc(bizName(NC.biz))}` : ''} · ${A.fmt(st.daily_limit || autoCap(st.senders))} a day · ${A.esc(schedLbl({ weekdays: st.weekdays, window_start: st.window_start, window_end: st.window_end }))}`;
 }
 /** What's typed in the New campaign form, so it can be shown again after making a sender profile. */
 function ncState() {
-  return { name: A.$('#nc-name').value, biz: NC.biz, senders: pickedSenders('nc', NC.order), daily_limit: +A.$('#nc-limit').value, window_start: +A.$('#nc-from').value, window_end: +A.$('#nc-until').value,
+  return { name: A.$('#nc-name').value, biz: NC.biz, senders: pickedSenders('nc', NC.order), daily_limit: limitVal('nc'), window_start: +A.$('#nc-from').value, window_end: +A.$('#nc-until').value,
     weekdays: [...document.querySelectorAll('[data-ncday].on')].map(x => x.dataset.ncday).sort().join('') };
 }
 const NC = { order: [] };
@@ -229,7 +244,6 @@ async function createCampaign() {
   const st = ncState(), name = st.name.trim(), btn = document.querySelector('[data-o="newcampok"]'), err = t => { A.$('#nc-err').textContent = t; };
   if (!name) { err('Give it a name.'); A.$('#nc-name').focus(); return; }
   if (OS.senders.length && !st.senders.length) { err('Pick at least one sender profile.'); return; }
-  if (!(st.daily_limit >= 1)) { err('Forms per day must be at least 1.'); return; }
   if (st.window_end <= st.window_start) { err('The sending hours end before they start.'); return; }
   if (!st.weekdays) { err('Pick at least one sending day.'); return; }
   btn.disabled = true;
@@ -255,14 +269,13 @@ function campaignView(arg) {
     <div id="c-banner">${bannerHTML(c)}</div>
     ${senderGone(c) ? `<div class="jbanner bad">${A.ic('alert', 16)}<div><b>This campaign’s sender profile was removed</b><span>It won’t send until you pick a profile. Choose a business and profile in Settings.</span></div><button class="btn sm" data-ctab="settings">Open Settings</button></div>` : ''}
     ${c.status === 'draft' ? `<div id="c-ready">${readyHTML(c)}</div>` : ''}
-    <div class="card cprog" id="c-prog" ${c.counts.total ? '' : 'hidden'}>${progHTML(c)}</div>
-    <div id="c-today">${todayHTML(c)}</div>
-    <div class="card ministats ostats" id="c-stats">${statsHTML(c)}</div>
+    <div id="c-over">${overviewHTML(c)}</div>
     <div class="ctabs" role="tablist">${[['message', c.steps && c.steps.length ? `Message <span class="n num">${c.steps.length + 1} steps</span>` : 'Message'], ['leads', 'Leads', c.counts.total], ['settings', 'Settings']].map(([k, l, n]) => `<button role="tab" aria-selected="${P.tab === k}" class="${P.tab === k ? 'on' : ''}" data-ctab="${k}">${l}${n != null ? ` <span class="n num">${A.fmt(n)}</span>` : ''}</button>`).join('')}</div>
     <div id="c-tab">${tabHTML(c)}</div>`;
 }
 function cmeta(c) {
-  return `${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info);font-weight:550">${startLbl(c)}</span>` : ''}<span>${senderNames(c).length ? 'Sends as ' + A.esc(senderNames(c).join(', ')) : 'No sender yet'}${(c.variants || []).length ? ` · ${1 + c.variants.length} variants` : ''}</span>${c.mode === 'manual' ? '<span>You send each form from the Manual queue</span>' : `<span>${c.daily_limit} a day</span><span>${schedLbl(c)}</span>`}`;
+  const who = senderNames(c);
+  return `${cpill(c)}${c.mode === 'manual' ? modePill(c) : ''}${scheduled(c) ? `<span style="color:var(--info);font-weight:550">${startLbl(c)}</span>` : ''}<span>${who.length ? `Sends as ${A.esc(who.length > 2 ? `${who[0]} +${who.length - 1} more` : who.join(', '))}` : 'No sender yet'}${(c.variants || []).length ? ` · ${1 + c.variants.length} variants` : ''}</span>${c.mode === 'manual' ? '' : `<span>${A.esc(schedLbl(c))}</span>`}`;
 }
 function actionsHTML(c) {
   // Done: offer the next useful step, not a Pause or Resume that would do nothing.
@@ -270,7 +283,7 @@ function actionsHTML(c) {
   if (c.mode === 'manual') {
     return `${c.status === 'active' ? `<a class="btn" href="#manual" data-o="toqueue">${A.ic('manual', 14)}Open Manual queue${c.counts.manual ? ` <span class="n num">${A.fmt(c.counts.manual)}</span>` : ''}</a><button class="btn" data-o="pause">Pause</button>` : `<button class="btn primary" data-o="launchmanual">${A.ic('play', 13)}${c.status === 'paused' ? 'Resume' : 'Launch campaign'}</button>`}`;
   }
-  const live = jobActive(c.job), left = Math.max(0, c.daily_limit - c.today), canTest = !live && c.counts.queued > 0;
+  const live = jobActive(c.job), left = Math.max(0, campCap(c) - c.today), canTest = !live && c.counts.queued > 0;
   // Only show what can be used right now: no greyed-out buttons.
   if (c.status === 'active') {
     if (scheduled(c)) return `<button class="btn" data-o="pause">Cancel schedule</button>`;
@@ -284,53 +297,65 @@ const CMENU = { open: false };
 /** Today's sending for an automatic campaign: loaded once when the page opens (and after a run or a settings change). */
 async function loadToday(id) {
   try { cp(id).today = await A.api('GET', `/api/campaigns/${id}/today`); } catch { return; }
-  const c = OS.campaigns.find(x => x.id === id), el = A.$('#c-today');
-  if (c && el && +A.currentArg() === id) el.innerHTML = todayHTML(c);
+  const c = OS.campaigns.find(x => x.id === id), el = A.$('#c-over');
+  if (c && el && +A.currentArg() === id) el.innerHTML = overviewHTML(c);
 }
-function todayHTML(c) {
-  const T = cp(c.id).today;
-  if ((c.mode || 'auto') === 'manual' || c.status === 'archived' || !T) return '';
-  const f = A.fmt, row = (name, sent, cap, tag, warn) => { const pct = cap ? Math.min(100, sent / cap * 100) : 0;
-    return `<div class="td-row ${warn ? 'lim' : ''}"><span class="td-n">${name}</span><span class="td-m">${cap ? `<i style="width:${pct.toFixed(1)}%"></i>` : ''}</span><span class="td-v num">${f(sent)}${cap ? ` of ${f(cap)}` : ' sent'}</span><span class="td-t">${tag || ''}</span></div>`; };
-  const tag = s => s.why === 'max' ? `Your limit: ${f(s.max)} a day` : s.why === 'warmup' ? `Warm-up, day ${s.warmup_day}` : s.warmed ? 'Already warmed up' : 'No limit';
-  const lim = T.limit_by, bySender = lim === 'senders' && T.can_today === 0;
-  const lead = c.status !== 'active' ? 'Starts sending when you start the campaign.'
-    : !c.weekdays.includes(String(new Date().getDay())) && !T.in_window && T.can_today ? 'Not a sending day. It continues on the next one.'
-    : T.can_today === 0 ? (lim === 'campaign' ? 'This campaign has reached today’s limit.' : lim === 'tool' ? 'The daily limit for all campaigns is reached.' : 'Its sender profiles have reached today’s limits.')
-    : `Can send <b>${f(T.can_today)}</b> more today${lim === 'senders' ? ', limited by its sender profiles' : lim === 'tool' ? ', limited by the daily limit for all campaigns' : ''}.`;
-  const finish = T.queued && c.status !== 'active' ? `<b>${f(T.queued)}</b> lead${T.queued === 1 ? '' : 's'} waiting · about <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> once started` : T.queued ? (T.finish ? `<b>${f(T.queued)}</b> lead${T.queued === 1 ? '' : 's'} waiting · done around <b>${new Date(T.finish + 12 * 36e5).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/Los_Angeles' })}</b> (${T.send_days} sending day${T.send_days === 1 ? '' : 's'})` : `<b>${f(T.queued)}</b> leads waiting`) : 'No leads waiting to send.';
-  return `<div class="card tdcard"><div class="td-h"><div><h3>Today</h3><p>${lead}</p></div><button class="linkbtn muted" data-o="limitsinfo">How limits work</button></div>
-    <div class="td-rows">${row('This campaign', T.campaign_sent, T.daily_limit, `Campaign limit`, lim === 'campaign' && T.can_today === 0)}
-      ${T.senders.map(s => row(A.esc(s.name), s.sent, s.cap, tag(s), bySender && s.left === 0)).join('')}
-      ${row('All campaigns', T.tool.sent, T.tool.cap, 'Daily limit for the tool', lim === 'tool' && T.can_today === 0)}</div>
-    <div class="td-f">${finish}</div></div>`;
+/** The campaign at a glance: progress on the left, today's sending on the right. */
+function overviewHTML(c) {
+  const n = c.counts, tot = n.total || 0;
+  if (!tot && c.status === 'draft') return '';   // the setup card covers a new campaign
+  const done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending, f = A.fmt;
+  const seg = (v, col) => v ? `<i style="width:${(v / Math.max(1, tot) * 100).toFixed(2)}%;background:${col}"></i>` : '';
+  const stat = (col, label, v, extra = '') => `<div class="cov-s"><span class="cov-l"><i style="background:${col}"></i>${label}</span><b class="num">${f(v)}</b>${extra}</div>`;
+  const QG = 'color-mix(in srgb,var(--ink) 22%,transparent)';
+  const main = tot ? `<div class="cov-main">
+      <div class="cov-k">Progress</div>
+      <div class="cov-big"><b class="num">${f(done)}</b><span>of ${f(tot)} leads contacted</span><em class="num">${Math.round(done / tot * 100)}%</em></div>
+      <div class="seg cov-bar">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(queued, QG)}${seg(bad, 'var(--bad)')}</div>
+      <div class="cov-stats">
+        ${stat('var(--ok)', 'Contacted', done, n.submitted ? `<button class="linkbtn muted cov-x" data-o="reviewnoconf">${f(n.submitted)} unconfirmed · Review</button>` : '')}
+        ${stat('var(--manual)', 'Need you', n.manual, n.manual && c.status === 'active' ? `<a class="linkbtn muted cov-x" href="#manual" data-o="toqueue">Open queue</a>` : '')}
+        ${stat(QG, 'Queued', queued)}
+        ${stat('var(--bad)', 'Skipped or failed', bad)}
+        ${(c.steps || []).length ? stat('var(--manual)', 'Replied', n.replied || 0, n.scheduled ? `<span class="cov-x">${f(n.scheduled)} follow-up${n.scheduled === 1 ? '' : 's'} scheduled</span>` : '') : ''}
+      </div></div>`
+    : `<div class="cov-main"><div class="cov-k">Progress</div><div class="cov-big"><span>No leads yet.</span></div><button class="btn sm" data-o="addleads">${A.ic('plus', 13)}Add leads</button></div>`;
+  return `<div class="card cover">${main}${coverSide(c)}</div>`;
+}
+/** Right side: what goes out today, the daily limit and how it's set, and when the waiting leads should be done. */
+function coverSide(c) {
+  const T = cp(c.id).today, f = A.fmt;
+  if ((c.mode || 'auto') === 'manual') return `<div class="cov-side"><div class="cov-k">Today</div><div class="cov-big"><b class="num">${f(c.today)}</b><span>sent by you</span></div>
+    <p class="cov-note">You send each form from the Manual queue. ${c.counts.manual ? `${f(c.counts.manual)} waiting.` : 'Nothing waiting.'}</p></div>`;
+  const cap = T ? T.daily_limit : campCap(c), sent = T ? T.campaign_sent : c.today, pct = Math.min(100, sent / Math.max(1, cap) * 100);
+  const auto = !(+c.daily_limit > 0);
+  const note = c.status === 'draft' ? 'Sends once you start the campaign.' : c.status === 'paused' ? 'Paused. Nothing goes out until you resume.'
+    : !T ? '' : T.can_today === 0 ? (T.limit_by === 'campaign' ? 'Today’s limit is reached. More tomorrow.' : T.limit_by === 'tool' ? 'The daily limit for all campaigns is reached.' : 'Its profiles have sent their daily limit.')
+    : !T.in_window ? `${f(T.can_today)} more can go out in the next sending hours.` : `${f(T.can_today)} more can go out today${T.limit_by === 'senders' ? ' (profiles’ limit)' : T.limit_by === 'tool' ? ' (all campaigns limit)' : ''}.`;
+  const when = T && T.queued ? (c.status === 'active' && T.finish ? `Done around <b>${new Date(T.finish + 12 * 36e5).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/Los_Angeles' })}</b>` : `About <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> for ${f(T.queued)} waiting`) : '';
+  return `<div class="cov-side"><div class="cov-k">Today</div>
+    <div class="cov-big"><b class="num">${f(sent)}</b><span>of ${f(cap)} sent</span></div>
+    <div class="cov-meter"><i style="width:${pct.toFixed(1)}%"></i></div>
+    ${note ? `<p class="cov-note">${note}</p>` : ''}
+    <div class="cov-rows">
+      <div class="cov-r"><span>Daily limit</span><b class="num">${f(cap)}</b><small>${auto ? `Automatic · ${A.esc(capLbl(campSenderIds(c)))}` : 'Custom'}</small><button class="linkbtn" data-ctab="settings">Change</button></div>
+      ${when ? `<div class="cov-r"><span>Finish</span><b>${when}</b></div>` : ''}
+    </div>
+    <button class="linkbtn muted cov-how" data-o="limitsinfo">How limits work</button></div>`;
 }
 function limitsInfoModal() {
-  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="How limits work" style="max-width:560px">
-    <div class="card-h"><div><h2>How sending limits work</h2><p>Three limits apply at once. The lowest one wins.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+  const c = curCampaign(), T = c && cp(c.id).today, f = A.fmt;
+  const row = (name, sent, cap, note) => `<div class="li-r"><span>${name}</span><span class="li-m"><i style="width:${Math.min(100, sent / Math.max(1, cap) * 100).toFixed(1)}%"></i></span><b class="num">${f(sent)} of ${f(cap)}</b><small>${note}</small></div>`;
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="How limits work" style="max-width:600px">
+    <div class="card-h"><div><h2>How limits work</h2><p>Three limits apply at once. The lowest one decides how many go out today.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b limits-info">
-      <div><b>1. Campaign limit</b><span>The most this campaign sends in a day, all its profiles together. Set it in the campaign’s Settings.</span></div>
-      <div><b>2. Each sender profile</b><span>New emails start low so they don’t look like spam: 100 a day in week 1, 250 in week 2, 500 in week 3, 750 in week 4, then no limit. It counts from the profile’s first send, across every campaign it’s in. On a profile you can also set your own daily maximum, or mark it “Already warmed up” to skip the warm-up.</span></div>
-      <div><b>3. All campaigns together</b><span>A daily total for the whole tool. Change it, or turn warm-up off for everything, under Campaigns → Daily sending limit.</span></div>
-      <div><b>Timing</b><span>Sends are spread evenly across the sending hours. Every 10 minutes the app sends the next small batch (at most 40), so it never bursts.</span></div>
+      ${T ? `<div class="li-rows"><h6>Today for this campaign</h6>${row('This campaign', T.campaign_sent, T.daily_limit, T.auto ? 'Automatic' : 'Custom')}${T.senders.map(x => row(A.esc(x.name), x.sent, x.cap, 'Profile limit')).join('')}${row('All campaigns', T.tool.sent, T.tool.cap, 'Safety net')}</div>` : ''}
+      <div><b>1. Each sender profile</b><span>Sends up to its own daily limit, 40 by default, counted across every campaign it’s in. Change it on Sender profiles.</span></div>
+      <div><b>2. The campaign</b><span>Automatic by default: the total of its profiles’ limits, so adding a profile raises it. Set your own number in the campaign’s Settings.</span></div>
+      <div><b>3. All campaigns together</b><span>A safety net for the whole tool. Change it on the Campaigns page.</span></div>
+      <div><b>Timing</b><span>Sends are spread evenly across the sending hours, a small batch every 10 minutes, so nothing goes out in a burst.</span></div>
     </div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn primary" data-act="close">Got it</button></div></div></div>`;
-}
-/** One bar for the whole campaign: contacted, waiting for you, couldn't send, still queued. */
-function progHTML(c) {
-  const n = c.counts, tot = n.total || 0, done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending;
-  const seg = (v, col) => v ? `<i style="width:${(v / Math.max(1, tot) * 100).toFixed(2)}%;background:${col}"></i>` : '';
-  const key = (v, col, l) => v ? `<span><i style="background:${col}"></i>${A.fmt(v)} ${l}</span>` : '';
-  if (!tot) return `<div class="cprog-t"><b>No leads yet</b><button class="linkbtn" data-o="addleads">${A.ic('plus', 13)}Add leads</button></div>`;
-  return `<div class="cprog-t"><b><span class="num">${A.fmt(done)}</span> of <span class="num">${A.fmt(tot)}</span> contacted</b><span class="num">${Math.round(done / tot * 100)}%</span></div>
-    <div class="seg cprog-bar">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(queued, 'color-mix(in srgb,var(--ink) 22%,transparent)')}${seg(bad, 'var(--bad)')}</div>
-    <div class="cprog-k">${key(done, 'var(--ok)', 'contacted')}${key(n.manual, 'var(--manual)', 'need you')}${key(queued, 'color-mix(in srgb,var(--ink) 22%,transparent)', 'queued')}${key(bad, 'var(--bad)', 'skipped or failed')}</div>`;
-}
-function statsHTML(c) {
-  const n = c.counts;
-  return `<div><span>Queued</span><b class="num">${A.fmt(n.queued + n.sending)}</b></div><div><span>Sent</span><b class="num" style="color:var(--ok)">${A.fmt(contacted(c))}</b>${n.submitted ? `<button class="linkbtn muted" data-o="reviewnoconf" style="font-size:11.5px;text-align:left">${A.fmt(n.submitted)} without confirmation · Review</button>` : ''}</div>
-    <div><span>Needs you</span><b class="num" style="color:${n.manual ? 'var(--manual)' : 'inherit'}">${A.fmt(n.manual)}</b></div>${(c.steps || []).length ? `<div><span>Replied</span><b class="num" style="color:var(--manual)">${A.fmt(n.replied || 0)}</b>${n.scheduled ? `<small class="help">${A.fmt(n.scheduled)} follow-up${n.scheduled === 1 ? '' : 's'} scheduled</small>` : ''}</div>` : ''}<div><span>Failed or skipped</span><b class="num">${A.fmt(n.failed + n.skipped)}</b></div>
-    <div><span>Today</span><b class="num">${A.fmt(c.today)}${c.mode === 'manual' ? '' : ` <small>/ ${c.daily_limit}</small>`}</b></div>`;
 }
 function readyHTML(c) {
   const steps = [
@@ -627,7 +652,7 @@ function settingsTab(c) {
     ${sec('How it sends', 'The robot, or you from the Manual queue.', modeOpts(c.mode || 'auto', 'smode'))}
     ${c.mode === 'manual' ? '' : sec('Schedule', 'Pacific time. Sends are spread across these hours.', `
       <div class="sset-sched">
-        <div class="field"><label for="s-limit">Forms per day <span class="opt-tag">whole campaign</span></label><div class="sset-suffix"><input class="input" id="s-limit" type="number" min="1" max="2000" data-ssave="daily_limit" value="${c.daily_limit}"><span>forms a day</span></div><span class="help">Shared by its sender profiles; each also keeps to its own warm-up limit.</span></div>
+        <div class="field"><label>Daily limit</label>${limitPick('settings', campSenderIds(c), c.daily_limit)}<span class="help">Automatic adds up its profiles' daily limits. Change a profile's limit on Sender profiles.</span></div>
         <div class="field"><label>Sending hours</label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
       </div>
       <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>`)}
@@ -644,8 +669,7 @@ async function saveSetting(c, patch) {
 }
 function refreshCampaignChrome(c) {
   const set = (sel, html) => { const el = A.$(sel); if (el) el.innerHTML = html; };
-  set('#c-actions', actionsHTML(c)); set('#c-banner', bannerHTML(c)); set('#c-stats', statsHTML(c)); set('#c-prog', progHTML(c));
-  const pg = A.$('#c-prog'); if (pg) pg.hidden = !c.counts.total; set('#c-ready', readyHTML(c));
+  set('#c-actions', actionsHTML(c)); set('#c-banner', bannerHTML(c)); set('#c-over', overviewHTML(c)); set('#c-ready', readyHTML(c));
   const meta = document.querySelector('.chead .meta'); if (meta) meta.innerHTML = cmeta(c);
   const h = document.querySelector('.chead h1'); if (h) h.textContent = c.name;
   document.querySelectorAll('.ctabs [data-ctab="leads"] .n').forEach(n => { n.textContent = A.fmt(c.counts.total); });
@@ -1255,7 +1279,7 @@ function sendersView() {
       <span class="spc-av">${A.esc(initials(s))}</span>
       <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc(name)}${s.company && s.company !== s.label ? ' · ' + A.esc(s.company) : ''}</small></span>
       <span class="sprow-c"><span>${A.ic('mail', 13)}${A.esc(s.email)}</span><span>${A.ic('phone', 13)}${A.esc(s.phone)}</span></span>
-      <span class="sprow-l">${(() => { const L = (OS.limits?.senders || []).find(x => x.id === s.id); return s.warmed && !s.daily_max ? 'Warmed up · no limit' : L && L.cap ? `${A.fmt(L.today)} of ${A.fmt(L.cap)} today${L.warmup_day && (!L.max || L.max > L.cap) ? ` · warm-up day ${L.warmup_day}` : ' · your limit'}` : 'No daily limit'; })()}</span>
+      <span class="sprow-l">${(() => { const L = (OS.limits?.senders || []).find(x => x.id === s.id); return `${A.fmt(L ? L.today : 0)} of ${A.fmt(profCap(s))} today`; })()}</span>
       <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
       <span class="sprow-e">${A.ic('edit', 13)}Edit</span></button>`;
   };
@@ -1298,9 +1322,8 @@ function senderDrawer(s = {}, onSaved) {
   A.$('#overlay').innerHTML = `<div class="scrim" data-act="close"><div class="drawer" data-stop role="dialog" aria-label="Sender profile">
     <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">Other (no business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div></section>
-    <section><h5>Sending limits</h5>
-      <div class="field"><label for="sp-daily_max">Most forms per day <span class="opt-tag">optional</span></label><div class="sset-suffix"><input class="input" id="sp-daily_max" type="number" min="1" max="5000" placeholder="No limit" value="${s.daily_max || ''}"><span>a day</span></div><span class="help">Across every campaign that sends as this profile.</span></div>
-      <label class="sp-warm"><input type="checkbox" id="sp-warmed" ${s.warmed ? 'checked' : ''}><span><b>Already warmed up</b><small>An established email that already sends a lot: skip the 4-week warm-up (100 → 250 → 500 → 750 a day).</small></span></label></section>
+    <section><h5>Daily limit</h5>
+      <div class="field"><label for="sp-daily_max">Forms per day from this profile</label><div class="sset-suffix"><input class="input" id="sp-daily_max" type="number" min="1" max="1000" value="${profCap(s)}"><span>a day</span></div><span class="help">Counted across every campaign that sends as this profile. A campaign's automatic limit adds up its profiles' limits.</span></div></section>
     <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
     <section><h5>Your business</h5>${f('company', 'Company')}${f('website', 'Website')}</section>
     <section><h5>Address</h5><span class="help" style="margin-top:-4px">Only typed in when a form asks for an address. Leave it empty and each form gets the city, state and ZIP of the business you're contacting, so you look local. The street is a placeholder.</span>${f('address', 'Street')}<div class="fsrow2">${f('city', 'City')}${f('state', 'State')}</div>${f('zip', 'ZIP code')}</section>
@@ -1315,7 +1338,7 @@ function senderDrawer(s = {}, onSaved) {
 async function saveSender(id) {
   const b = {}; for (const k of ['first_name', 'last_name', 'email', 'phone', 'company', 'website', 'address', 'city', 'state', 'zip', 'label']) b[k] = A.$('#sp-' + k).value;
   b.business_id = +A.$('#sp-business_id').value || null;
-  b.daily_max = +A.$('#sp-daily_max').value || null; b.warmed = A.$('#sp-warmed').checked;
+  b.daily_max = +A.$('#sp-daily_max').value || PROFILE_LIMIT;
   const btn = document.querySelector('[data-o="savesender"]'); btn.disabled = true;
   try {
     const r = await A.api(id ? 'PUT' : 'POST', id ? `/api/senders/${id}` : '/api/senders', b);
@@ -1378,7 +1401,7 @@ async function onClick(e) {
     const [key, on] = spa.dataset.spall.split(':'), c = curCampaign();
     const boxes = [...document.querySelectorAll(`[data-spick="${key}"] input`)];
     boxes.forEach((x, i) => { x.checked = on === '1' || (key === 'settings' && i === 0); x.closest('.spchip')?.classList.toggle('on', x.checked); });
-    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); ncSum(); }
+    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); limitRefresh('nc', NC.order); ncSum(); }
     else if (c) { const next = pickedSenders('settings', campSenderIds(c)); spickRefresh('settings', next.length); saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign())); }
     return;
   }
@@ -1388,7 +1411,7 @@ async function onClick(e) {
     if (key === 'nc') {
       NC.biz = biz; const first = OS.senders.find(s => String(s.business_id && bizName(s.business_id) ? s.business_id : null) === String(biz));
       NC.order = first ? [first.id] : [];
-      A.$('#nc-who').innerHTML = senderPicker(NC.order, 'nc', biz); ncSum(); return;
+      A.$('#nc-who').innerHTML = senderPicker(NC.order, 'nc', biz); limitRefresh('nc', NC.order); ncSum(); return;
     }
     const c = curCampaign(); if (c) { cp(c.id).biz = biz; const w = A.$('#set-who'); if (w) w.innerHTML = senderPicker(campSenderIds(c), 'settings', biz); }
     return;
@@ -1511,7 +1534,7 @@ async function onClick(e) {
     case 'sendnow': CMENU.open = false; sendNowModal(c); break;
     case 'limitsedit': limitsModal(); break;
     case 'limitssave': {
-      try { const r = await A.api('PUT', '/api/outreach/settings', { daily_cap: +A.$('#lim-cap').value, ramp: A.$('#lim-ramp').checked }); OS.limits = { tool: r.tool, senders: r.senders }; A.closeOverlay(); A.render(); A.toast('Sending limits saved'); }
+      try { const r = await A.api('PUT', '/api/outreach/settings', { daily_cap: +A.$('#lim-cap').value }); OS.limits = { tool: r.tool, senders: r.senders }; A.closeOverlay(); A.render(); A.toast('Sending limits saved'); }
       catch (err) { A.$('#lim-err').textContent = err.message; }
       break;
     }
@@ -1615,16 +1638,12 @@ function ptToMs(date, time) {
   }
   return t;
 }
-/** About how many forms a day the campaign can send: its own limit, the warm-up of new profiles and the daily cap for all campaigns. */
+/** About how many forms a day the campaign can send: its own limit, its profiles' limits and the daily cap for all campaigns. */
 function perDayFor(c) {
   const L = OS.limits, ids = campSenderIds(c);
-  let n = c.daily_limit;
-  if (L && L.tool) {
-    if (L.tool.cap) n = Math.min(n, L.tool.cap);
-    const warm = ids.map(id => (L.senders || []).find(x => x.id === id));
-    if (ids.length && warm.every(x => x && x.cap)) n = Math.min(n, warm.reduce((a, x) => a + x.cap, 0));
-  }
-  return Math.max(1, n);
+  let n = campCap(c);
+  if (L && L.tool && L.tool.cap) n = Math.min(n, L.tool.cap);
+  return Math.max(1, Math.min(n, autoCap(ids)));
 }
 /** The day the queued leads should all be sent, counting only sending days (a rough guide). */
 function finishLbl(c, queued, perDay) {
@@ -1650,7 +1669,7 @@ function startModal(c) {
       <div class="stm-grid">
         ${tile('campaigns', 'Leads waiting', A.fmt(queued), (c.variants || []).length ? `${1 + c.variants.length} message variants` : '')}
         ${tile('senders', 'Sends as', who, ss.length > 1 ? 'Leads shared evenly' : '')}
-        ${tile('shield', 'Per day', `Up to ${A.fmt(perDay)}`, perDay < c.daily_limit ? `New profiles warm up first (limit ${A.fmt(c.daily_limit)})` : '')}
+        ${tile('shield', 'Per day', `Up to ${A.fmt(perDay)}`, +c.daily_limit > 0 ? 'Your daily limit' : A.esc(capLbl(campSenderIds(c))))}
         ${tile('clock', 'Sending hours', A.esc(schedLbl(c)), queued ? `All sent by about ${finishLbl(c, queued, perDay)}${days > 1 ? ` (${days} sending days)` : ''}` : '')}
       </div>
       <div class="stm-when" role="radiogroup" aria-label="When to start">
@@ -1659,11 +1678,11 @@ function startModal(c) {
       </div>
       <div class="st-pick" id="st-pick" hidden><input class="input" type="date" id="st-date" min="${today}" value="${tomorrow}" aria-label="Start date"><select class="input" id="st-time" aria-label="Start time">${times.map(t => `<option value="${t}" ${t === `${String(c.window_start).padStart(2, '0')}:00` ? 'selected' : ''}>${tl(t)}</option>`).join('')}</select><span class="st-tz">Los Angeles time</span></div>
       <div class="help" id="st-err" style="color:var(--bad)"></div>
-      <p class="stm-note">${A.ic('check', 12)}You can pause any time. Each profile stays within its daily warm-up, and forms with a CAPTCHA come to your Manual queue.</p></div>
+      <p class="stm-note">${A.ic('check', 12)}You can pause any time. Each profile stays within its own daily limit, and forms with a CAPTCHA come to your Manual queue.</p></div>
     <div class="stm-f"><button class="btn" data-act="close">Cancel</button><button class="btn primary big" data-o="startok">${A.ic('play', 13)}<span id="st-go">Start campaign</span></button></div></div></div>`;
 }
 function sendNowModal(c) {
-  const left = Math.max(0, c.daily_limit - c.today), n = Math.min(5, left, c.counts.queued);
+  const left = Math.max(0, campCap(c) - c.today), n = Math.min(5, left, c.counts.queued);
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Send now">
     <div class="card-h"><div><h2>Send now</h2><p>Sends to the next queued leads right away, even outside the schedule. Today's limit still applies.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="sn-n">How many</label><input class="input big" id="sn-n" type="number" min="1" max="${Math.min(left, 200)}" value="${n}"></div>
@@ -1694,7 +1713,7 @@ function onInput(e) {
     document.querySelectorAll(`[data-spick="${e.target.dataset.spq}"] label.spchip`).forEach(l => { l.style.display = !q || l.textContent.toLowerCase().includes(q) ? '' : 'none'; });
     return;
   }
-  if (['nc-limit', 'nc-from', 'nc-until'].includes(e.target.id)) ncSum();
+  if (['dl-nc-n', 'nc-from', 'nc-until'].includes(e.target.id)) ncSum();
   const t = e.target, c = curCampaign();
   if (c && t.id === 'st-ch') { const st = c.steps.find(x => x.step === cp(c.id).step); queueSteps(c, true); st.channel = t.value; A.$('#c-tab').innerHTML = tabHTML(c); try { renderPreview(c); } catch { /* task preview */ } return; }
   if (c && t.id === 'st-body' && A.$('#st-count')) A.$('#st-count').textContent = `${t.value.length} / 160 characters${t.value.length > 160 ? ` (${Math.ceil(t.value.length / 153)} texts)` : ' (one text)'}`;
@@ -1728,6 +1747,15 @@ function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (['nc-from', 'nc-until'].includes(t.id)) { ncSum(); return; }
+  const dl = t.closest && t.closest('[data-dl]');
+  if (dl) {
+    const key = dl.dataset.dl, custom = A.$(`[name="dl-${key}"][value="custom"]`).checked, n = A.$(`#dl-${key}-n`);
+    dl.querySelectorAll('.dlopt').forEach(o => o.classList.toggle('on', o.querySelector('input[type=radio]').checked));
+    n.disabled = !custom; if (custom && t.type === 'radio') { n.focus(); n.select(); }
+    if (key === 'nc') { ncSum(); return; }
+    if (key === 'settings' && c) saveSetting(c, { daily_limit: limitVal('settings') });
+    return;
+  }
   if (t.id === 'nt-stage') { NT.tag = t.value; A.$('#nt-list').innerHTML = ntList(); return; }
   if (t.id === 'nt-biz') { const n = NT.notes.find(x => x.id === NT.sel); if (n) { n.business_id = +t.value || null; ntFlush({ business_id: n.business_id }); } return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
@@ -1735,11 +1763,11 @@ function onChange(e) {
   const pick = t.closest && t.closest('[data-spick]');
   if (pick) {
     const key = pick.dataset.spick; t.closest('.spchip')?.classList.toggle('on', t.checked);
-    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); ncSum(); return; }
+    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); limitRefresh('nc', NC.order); ncSum(); return; }
     if (key === 'settings' && c) {
       const next = pickedSenders('settings', campSenderIds(c));
       if (!next.length) { t.checked = true; t.closest('.spchip')?.classList.add('on'); A.toast('Keep at least one sender profile.', 'alert'); return; }
-      spickRefresh('settings', next.length);
+      spickRefresh('settings', next.length); limitRefresh('settings', next);
       saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign()));
     }
     return;

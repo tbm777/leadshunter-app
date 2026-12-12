@@ -3,7 +3,7 @@ import { isSocialHost } from '../public/shared/normalize.js';
 import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_COLS } from './worker.js';
 
 const now = () => Date.now();
-import { BATCH, TOOL_CAP, rampCap, senderCap, paceAllowance, allowedNow } from './pacing.js';
+import { BATCH, TOOL_CAP, PROFILE_LIMIT, profileCap, campaignCap, paceAllowance, allowedNow } from './pacing.js';
 const TEST_MAX = 25;
 const SENT = ['sent', 'submitted', 'sent_manual'];
 const STATUSES = ['queued', 'sending', 'sent', 'submitted', 'manual', 'sent_manual', 'failed', 'skipped'];
@@ -148,7 +148,7 @@ function jobOut(j) {
 // Step types: the robot sends 'form'; the others become tasks in your Manual queue.
 const CHANNELS = ['form', 'email', 'call', 'voicedrop', 'sms'];
 const stepOut = s => ({ step: s.step, channel: s.channel, delay_days: s.delay_days, subject: s.subject, message: s.message });
-const senderOut = s => ({ id: s.id, business_id: s.business_id || null, daily_max: s.daily_max || null, warmed: !!s.warmed, label: s.label, first_name: s.first_name, last_name: s.last_name, email: s.email, phone: s.phone, company: s.company, website: s.website, address: s.address, city: s.city, state: s.state, zip: s.zip, country: s.country });
+const senderOut = s => ({ id: s.id, business_id: s.business_id || null, daily_max: profileCap(s.daily_max), label: s.label, first_name: s.first_name, last_name: s.last_name, email: s.email, phone: s.phone, company: s.company, website: s.website, address: s.address, city: s.city, state: s.state, zip: s.zip, country: s.country });
 function campaignOut(c, counts = {}, today = 0, job = null, steps = [], seq = {}, variants = [], vstats = []) {
   const n = k => counts[k] || 0;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -220,8 +220,7 @@ export async function saveSender(env, b, id) {
     label: str(b.label, 60), first_name: str(b.first_name, 60), last_name: str(b.last_name, 60), email: str(b.email, 120), phone: str(b.phone, 40),
     company: str(b.company, 120), website: str(b.website, 200), address: str(b.address, 200), city: str(b.city, 80), state: str(b.state, 40), zip: str(b.zip, 20), country: str(b.country, 60) || 'United States',
     business_id: await businessId(env, b.business_id),
-    daily_max: +b.daily_max > 0 ? Math.min(5000, Math.floor(+b.daily_max)) : null,
-    warmed: b.warmed ? 1 : 0,
+    daily_max: +b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT,
   };
   if (!v.first_name || !v.last_name) throw new HttpError(400, 'Add a first and last name. Forms ask for them.');
   if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(v.email)) throw new HttpError(400, 'Add a valid email address. Replies go there.');
@@ -253,7 +252,7 @@ export async function saveCampaign(env, b, id) {
     subject: b.subject !== undefined ? str(b.subject, 200) : cur?.subject ?? '', message: b.message !== undefined ? String(b.message ?? '').slice(0, 5000) : cur?.message ?? '',
     file_template: TEMPLATES.includes(b.file_template) ? b.file_template : cur?.file_template || 'bat-marketing',
     mode: ['auto', 'manual'].includes(b.mode) ? b.mode : cur?.mode || 'auto',
-    daily_limit: b.daily_limit !== undefined ? Math.max(1, Math.min(2000, Math.floor(+b.daily_limit || 0))) : cur?.daily_limit ?? 100,
+    daily_limit: b.daily_limit !== undefined ? (+b.daily_limit > 0 ? Math.min(5000, Math.floor(+b.daily_limit)) : 0) : cur?.daily_limit ?? 0,   // 0 = automatic (its profiles' total)
     window_start: b.window_start !== undefined ? Math.max(0, Math.min(23, Math.floor(+b.window_start))) : cur?.window_start ?? 8,
     window_end: b.window_end !== undefined ? Math.max(1, Math.min(24, Math.floor(+b.window_end))) : cur?.window_end ?? 18,
     weekdays: b.weekdays !== undefined ? [...new Set(String(b.weekdays).replace(/[^0-6]/g, ''))].sort().join('') : cur?.weekdays ?? '12345',
@@ -902,9 +901,9 @@ export async function runCampaign(env, id, b) {
   if (mode === 'test') count = Math.min(TEST_MAX, count || 10);
   else {
     const L = await limitsFor(env, c);
-    if (L.campaignLeft <= 0) throw new HttpError(409, `Today's limit of ${c.daily_limit} is reached. Raise the daily limit in Settings to send more today.`);
+    if (L.campaignLeft <= 0) throw new HttpError(409, `Today's limit of ${L.campaignCap} is reached. Raise the daily limit in Settings to send more today.`);
     if (L.toolLeft <= 0) throw new HttpError(409, `The tool-wide limit of ${L.toolCap} forms a day is reached. It resets at midnight Pacific.`);
-    if (L.senderLeft <= 0) throw new HttpError(409, L.senders > 1 ? `This campaign's sender profiles are warming up: ${L.senderCap} forms today across them. More tomorrow.` : `This sender profile is warming up (day ${L.warmupDay}): ${L.senderCap} forms today. More tomorrow.`);
+    if (L.senderLeft <= 0) throw new HttpError(409, `Its sender profiles have sent their daily limit (${L.senderCap} a day together). Raise a profile's limit or add a profile to send more today.`);
     count = Math.min(count || 5, L.campaignLeft, L.senderLeft, L.toolLeft, BATCH * 5);
   }
   const r = await startJob(env, c, mode, count, mode === 'send' ? (await limitsFor(env, c)).perSender : null);
@@ -923,39 +922,37 @@ function ptNow() {
 }
 // Forms sent today plus forms in flight, as two index-friendly counts (an OR here would read the whole table on every tick).
 const sentSince = (filter = '') => `((SELECT COUNT(*) FROM outreach o WHERE o.sent_at >= ? AND o.status IN ('sent','submitted','sent_manual')${filter}) + (SELECT COUNT(*) FROM outreach o WHERE o.status = 'sending'${filter}))`;
-/** Tool-wide sending settings: the daily cap across all campaigns and the warm-up for new sender profiles. */
+/** Tool-wide sending settings: the daily cap across all campaigns. */
 export async function outreachSettings(env) {
   let v = {}; try { v = JSON.parse((await env.DB.prepare("SELECT v FROM meta WHERE k = 'outreach_settings'").first())?.v || '{}'); } catch { /* defaults */ }
-  return { daily_cap: Number.isFinite(+v.daily_cap) && +v.daily_cap > 0 ? Math.min(5000, Math.floor(+v.daily_cap)) : TOOL_CAP, ramp: v.ramp !== false };
+  return { daily_cap: Number.isFinite(+v.daily_cap) && +v.daily_cap > 0 ? Math.min(5000, Math.floor(+v.daily_cap)) : TOOL_CAP };
 }
 export async function saveOutreachSettings(env, b) {
   const cur = await outreachSettings(env);
-  const next = { daily_cap: b.daily_cap !== undefined ? Math.max(1, Math.min(5000, Math.floor(+b.daily_cap || 0))) : cur.daily_cap, ramp: b.ramp !== undefined ? !!b.ramp : cur.ramp };
+  const next = { daily_cap: b.daily_cap !== undefined ? Math.max(1, Math.min(5000, Math.floor(+b.daily_cap || 0))) : cur.daily_cap };
   await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('outreach_settings', ?)").bind(JSON.stringify(next)).run();
   return json({ settings: next, ...(await limitsSummary(env)) });
 }
-/** Every limit that applies to a campaign right now: its own, each of its sender profiles' warm-up, and the tool-wide cap. */
+/** Every limit that applies to a campaign right now: its own daily limit, each of its sender profiles' daily limit, and the tool-wide cap. */
 async function limitsFor(env, c) {
   const day = ptMidnight(), set = await outreachSettings(env);
   const sids = [...new Set(variantGroups(c, await variantsOf(env, c.id)).map(g => g.sender_id).filter(Boolean))];
   const [camp, tool, prof, ...snd] = await env.DB.batch([
     env.DB.prepare(`SELECT ${sentSince(' AND o.campaign_id = ?')} AS n`).bind(day, c.id, c.id),
     env.DB.prepare(`SELECT ${sentSince()} AS n`).bind(day),
-    env.DB.prepare(`SELECT id, label, first_name, last_name, daily_max, warmed FROM senders WHERE id IN (${sids.length ? inList(sids.length) : 'NULL'})`).bind(...sids),
-    ...sids.map(id => env.DB.prepare(`SELECT ${sentSince(' AND o.sender_id = ?')} AS n, (SELECT MIN(o2.sent_at) FROM outreach o2 WHERE o2.sent_at IS NOT NULL AND o2.sender_id = ?) AS first`).bind(day, id, id, id)),
+    env.DB.prepare(`SELECT id, label, first_name, last_name, daily_max FROM senders WHERE id IN (${sids.length ? inList(sids.length) : 'NULL'})`).bind(...sids),
+    ...sids.map(id => env.DB.prepare(`SELECT ${sentSince(' AND o.sender_id = ?')} AS n`).bind(day, id, id)),
   ]);
   const campSent = camp.results[0].n, toolSent = tool.results[0].n, P = Object.fromEntries(prof.results.map(r => [r.id, r]));
-  // Each profile has its own limit today (warm-up and/or your daily max); the campaign can send as many as they have room for.
-  const perSender = {}, detail = []; let senderCap_ = 0, senderLeft = 0, warmupDay = null;
+  // Each profile sends up to its own daily limit, counted across every campaign that uses it.
+  const perSender = {}, detail = []; let senderCap = 0, senderLeft = 0;
   sids.forEach((id, i) => {
-    const r = snd[i].results[0], p = P[id] || {}, days = r.first ? Math.floor((day - ptMidnight(new Date(r.first))) / 864e5) : null;
-    const warm = set.ramp && !p.warmed ? rampCap(days) : Infinity, cap = senderCap({ ramp: set.ramp, days, daily_max: p.daily_max, warmed: !!p.warmed }), left = Math.max(0, cap - r.n);
-    perSender[id] = left; senderCap_ += cap; senderLeft += left;
-    if (warm !== Infinity) warmupDay = Math.min(warmupDay ?? Infinity, days == null ? 1 : days + 1);
-    detail.push({ id, name: p.label || `${p.first_name || ''} ${p.last_name || ''}`.trim(), sent: r.n, cap: cap === Infinity ? null : cap, left: cap === Infinity ? null : left,
-      max: +p.daily_max > 0 ? +p.daily_max : null, why: +p.daily_max > 0 && cap === +p.daily_max ? 'max' : warm !== Infinity ? 'warmup' : 'none', warmup_day: warm !== Infinity ? (days == null ? 1 : days + 1) : null, warmed: !!p.warmed, days });
+    const sent = snd[i].results[0].n, p = P[id] || {}, cap = profileCap(p.daily_max), left = Math.max(0, cap - sent);
+    perSender[id] = left; senderCap += cap; senderLeft += left;
+    detail.push({ id, name: p.label || `${p.first_name || ''} ${p.last_name || ''}`.trim(), sent, cap, left });
   });
-  return { campSent, campaignLeft: c.daily_limit - campSent, senderCap: senderCap_, senderLeft, perSender, senders: sids.length, toolCap: set.daily_cap, toolLeft: set.daily_cap - toolSent, toolSent, warmupDay: warmupDay ?? 1, detail, ramp: set.ramp };
+  const cap = campaignCap(c.daily_limit, sids.map(id => P[id]?.daily_max));
+  return { campSent, campaignCap: cap, campaignAuto: !(+c.daily_limit > 0), campaignLeft: cap - campSent, senderCap, senderLeft, perSender, senders: sids.length, toolCap: set.daily_cap, toolLeft: set.daily_cap - toolSent, toolSent, detail };
 }
 /** The campaign's day at a glance: what it can still send today, what limits it, and when its waiting leads should be done. */
 export async function campaignToday(env, id) {
@@ -965,29 +962,25 @@ export async function campaignToday(env, id) {
   const queued = (await env.DB.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM outreach_counts WHERE campaign_id = ? AND k = 'queued'").bind(id).first()).n;
   const canToday = Math.max(0, Math.min(L.campaignLeft, L.senderLeft, L.toolLeft));
   const limitBy = canToday === Math.max(0, L.campaignLeft) ? 'campaign' : canToday === Math.max(0, L.toolLeft) ? 'tool' : 'senders';
-  // Finish estimate: today's room, then each sending day's room as the profiles warm up (a year at most).
+  // Finish estimate: today's room, then a full day's room on each sending day (a year at most).
   const { hour, day: wd } = ptNow(); let left = queued, d = 0, finish = null, sendDays = 0;
-  const roomOn = d => Math.min(c.daily_limit, L.toolCap, L.detail.reduce((sum, x) => sum + senderCap({ ramp: L.ramp, days: x.days == null ? d - 1 : x.days + d, daily_max: x.max, warmed: x.warmed }), 0));
-  while (left > 0 && d < 366) {
+  const full = Math.min(L.campaignCap, L.toolCap, L.senderCap);
+  while (left > 0 && d < 366 && full > 0) {
     if (c.weekdays.includes(String((wd + d) % 7))) {
-      const room = d === 0 ? (hour < c.window_end ? canToday : 0) : roomOn(d);
+      const room = d === 0 ? (hour < c.window_end ? canToday : 0) : full;
       if (room > 0) { left -= room; sendDays++; }
       if (left <= 0) finish = ptMidnight() + d * 864e5;
     }
     d++;
   }
-  return json({ mode: c.mode || 'auto', status: c.status, daily_limit: c.daily_limit, campaign_sent: L.campSent, can_today: canToday, limit_by: limitBy, queued,
-    tool: { cap: L.toolCap, sent: L.toolSent }, senders: L.detail.map(({ days, ...x }) => x), in_window: inWindow(c), window_end: c.window_end, finish, send_days: sendDays, ramp: L.ramp });
+  return json({ mode: c.mode || 'auto', status: c.status, daily_limit: L.campaignCap, auto: L.campaignAuto, campaign_sent: L.campSent, can_today: canToday, limit_by: limitBy, queued,
+    tool: { cap: L.toolCap, sent: L.toolSent }, senders: L.detail, in_window: inWindow(c), window_end: c.window_end, finish, send_days: sendDays });
 }
 export async function limitsSummary(env) {
   const day = ptMidnight(), set = await outreachSettings(env);
-  const tool = (await env.DB.prepare(`SELECT ${sentSince()} AS n`).bind(day).first()).n;
-  const senders = [];
-  for (const sd of (await env.DB.prepare('SELECT id, daily_max, warmed FROM senders WHERE archived = 0').all()).results) {
-    const r = await env.DB.prepare(`SELECT ${sentSince(' AND o.sender_id = ?')} AS today, (SELECT MIN(o2.sent_at) FROM outreach o2 WHERE o2.sent_at IS NOT NULL AND o2.sender_id = ?) AS first`).bind(day, sd.id, sd.id, sd.id).first();
-    senders.push({ id: sd.id, today: r.today, first: r.first, daily_max: sd.daily_max, warmed: !!sd.warmed });
-  }
-  return { tool: { cap: set.daily_cap, today: tool, ramp: set.ramp }, senders: senders.map(x => { const days = x.first ? Math.floor((day - ptMidnight(new Date(x.first))) / 864e5) : null, warm = set.ramp && !x.warmed, cap = warm || +x.daily_max > 0 ? senderCap({ ramp: set.ramp, days, daily_max: x.daily_max, warmed: x.warmed }) : null; return { id: x.id, today: x.today, cap: cap === Infinity ? null : cap, max: +x.daily_max > 0 ? +x.daily_max : null, warmup_day: warm && rampCap(days) !== Infinity ? (days == null ? 1 : days + 1) : null }; }) };
+  const sd = (await env.DB.prepare('SELECT id, daily_max FROM senders WHERE archived = 0').all()).results;
+  const [tool, ...per] = await env.DB.batch([env.DB.prepare(`SELECT ${sentSince()} AS n`).bind(day), ...sd.map(x => env.DB.prepare(`SELECT ${sentSince(' AND o.sender_id = ?')} AS n`).bind(day, x.id, x.id))]);
+  return { tool: { cap: set.daily_cap, today: tool.results[0].n }, senders: sd.map((x, i) => ({ id: x.id, today: per[i].results[0].n, cap: profileCap(x.daily_max) })) };
 }
 export function inWindow(c) { const { hour, day } = ptNow(); return c.weekdays.includes(String(day)) && hour >= c.window_start && hour < c.window_end; }
 async function tickCampaign(env, c) {
@@ -995,8 +988,8 @@ async function tickCampaign(env, c) {
   if (await activeJob(env, c.id)) return null;
   if (!(await env.DB.prepare('SELECT 1 FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) return null;   // its profile was removed: pick another in Settings
   const L = await limitsFor(env, c), t = ptNow();
-  // Spread the day's limit evenly across the sending window, within the sender's warm-up and the tool-wide cap.
-  const pace = paceAllowance({ limit: Math.min(c.daily_limit, L.campSent + Math.max(0, Math.min(L.senderLeft, L.toolLeft))), sent: L.campSent, startH: c.window_start, endH: c.window_end, nowH: t.hour + t.minute / 60 });
+  // Spread the day's limit evenly across the sending window, within its profiles' daily limits and the tool-wide cap.
+  const pace = paceAllowance({ limit: Math.min(L.campaignCap, L.campSent + Math.max(0, Math.min(L.senderLeft, L.toolLeft))), sent: L.campSent, startH: c.window_start, endH: c.window_end, nowH: t.hour + t.minute / 60 });
   const n = allowedNow({ pace, campaignLeft: L.campaignLeft, senderLeft: L.senderLeft, toolLeft: L.toolLeft });
   if (n <= 0) return null;
   const r = await startJob(env, c, 'send', n, L.perSender);
