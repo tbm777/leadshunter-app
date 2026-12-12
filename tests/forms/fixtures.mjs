@@ -723,6 +723,14 @@ FIXTURES.push(
     html: () => layout('Bright Minds Tutoring', basic('no-button', '', '')),
   },
   {
+    id: 'hidden-select', industry: 'Pressure washing', note: 'Wix-style required dropdown: the real <select> is invisible under a styled box and must still be chosen', mode: 'json',
+    req: ['name', 'email', 'service', 'message'],
+    html: () => layout('ClearView Washing', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="s">Service *</label><div style="position:relative;height:38px;border:1px solid #ccc"><span style="position:absolute;left:8px;top:9px">Choose a service</span>
+      <select id="s" name="service" required style="position:absolute;inset:0;width:100%;height:100%;opacity:0"><option value="">Choose a service</option><option value="house">House washing</option><option value="roof">Roof cleaning</option></select></div>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Submit</button></form>${ajax('hidden-select')}`),
+  },
+  {
     id: 'slow-ajax', industry: 'Solar', note: 'An AJAX backend that takes 12 s to answer: the robot must keep waiting for the reply, and send once', mode: 'json', delay: 12000,
     req: ['name', 'email', 'message'],
     html: () => layout('SunPath Solar', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>

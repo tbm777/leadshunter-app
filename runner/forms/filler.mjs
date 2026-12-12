@@ -481,7 +481,9 @@ export async function submitForm(page, url, profile, opts = {}) {
 
   const loc = (id) => frame.locator(`[data-lh="${id}"]`);
   const fillField = async (f, override) => {
-    if (f.disabled || f.readonly || !f.visible || f.trap) return;
+    // A required dropdown is often a real <select> hidden under a styled one (Wix, Webflow, Weebly): set the real one.
+    const hiddenSelect = f.tag === 'select' && !f.visible && f.required && !f.trap;
+    if (f.disabled || f.readonly || (!f.visible && !hiddenSelect) || f.trap) return;
     const cls = classify(f);
     const el = loc(f.id);
     try {
@@ -494,13 +496,22 @@ export async function submitForm(page, url, profile, opts = {}) {
       if (f.tag === 'select') {
         const o = override ? f.options.find(x => x.value === override || x.text === override) : chooseOption(f, cls, f.options, profile);
         if (!o) return;
-        await el.selectOption(o.value); filled.set(f.id, o.text); answers.set(String(f.label || f.placeholder || f.name || cls).replace(/\s*\*\s*/g, ' ').trim().slice(0, 60), o.text); note(`${f.label || f.name} → ${o.text}`); return;
+        await el.selectOption(o.value, hiddenSelect ? { force: true } : undefined).catch(async () => { await el.evaluate((n, v) => { n.value = v; n.dispatchEvent(new Event('input', { bubbles: true })); n.dispatchEvent(new Event('change', { bubbles: true })); }, o.value); });
+        filled.set(f.id, o.text); answers.set(String(f.label || f.placeholder || f.name || cls).replace(/\s*\*\s*/g, ' ').trim().slice(0, 60), o.text); note(`${f.label || f.name} → ${o.text}`); return;
       }
       if (f.role === 'combobox' || f.role === 'button' || f.tag === 'div' || f.tag === 'span' || f.tag === 'button') {
         if (f.contentEditable) { await el.click(); await el.fill(override ?? valueFor(f, cls, profile)); filled.set(f.id, 'text'); return; }
         await el.click();
         const optLoc = frame.locator('[role="option"]:visible, [data-lh-option]:visible, li[data-value]:visible');
-        await optLoc.first().waitFor({ timeout: 3000 });
+        // Some dropdowns only open on the arrow key, or (typed comboboxes) once you type: try those before giving up.
+        if (!(await optLoc.first().waitFor({ timeout: 1500 }).then(() => true).catch(() => false))) {
+          await el.press('ArrowDown').catch(() => {});
+          if (!(await optLoc.first().waitFor({ timeout: 1200 }).then(() => true).catch(() => false)) && f.tag === 'input') {
+            await el.fill(valueFor({ ...f, role: '' }, 'text', profile)).catch(() => {}); await el.press('ArrowDown').catch(() => {});
+            if (!(await optLoc.first().waitFor({ timeout: 1200 }).then(() => true).catch(() => false))) { await el.press('Enter').catch(() => {}); filled.set(f.id, 'typed'); note(`${f.label || f.name} → typed (custom dropdown)`); return; }
+          }
+        }
+        await optLoc.first().waitFor({ timeout: 1500 });
         const texts = await optLoc.allInnerTexts();
         const cands = texts.map((t, i) => ({ value: String(i), text: t.trim(), disabled: false }));
         const o = chooseOption(f, cls, cands, profile);
