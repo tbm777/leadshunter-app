@@ -54,7 +54,7 @@ const sendersOf = c => campSenderIds(c).map(id => OS.senders.find(s => s.id === 
 const MAX_VARIANTS = 4;
 const variantsOfC = c => [{ variant: 'A', subject: c.subject, message: c.message, sender_id: c.sender_id }, ...(c.variants || [])];
 const vSender = (c, v) => OS.senders.find(s => s.id === ((v && v.sender_id) || c.sender_id));
-const itemSender = (it, c) => OS.senders.find(s => s.id === it.sender_id) || (c && senderOf(c));
+const itemSender = (it, c) => OS.senders.find(s => s.id === it.sender_id) || it.sender || (c && senderOf(c));   // the lead's own profile, even a removed one
 function curVar(c) { const P = cp(c.id), vs = variantsOfC(c); if (!vs.some(v => v.variant === P.variant)) P.variant = 'A'; return vs.find(v => v.variant === P.variant); }
 /** The business a campaign sends for (its main profile's), and whether that profile was removed. */
 const campBiz = c => { const s = senderOf(c); return s && s.business_id && bizName(s.business_id) ? s.business_id : null; };
@@ -1277,7 +1277,7 @@ function sendersView() {
     const cs = used(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' ');
     return `<button class="sprow" data-o="editsender" data-sid="${s.id}" title="Edit this profile">
       <span class="spc-av">${A.esc(initials(s))}</span>
-      <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc(name)}${s.company && s.company !== s.label ? ' · ' + A.esc(s.company) : ''}</small></span>
+      <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc([name !== s.label ? name : '', s.company && s.company !== s.label ? s.company : ''].filter(Boolean).join(' · ') || s.email)}</small></span>
       <span class="sprow-c"><span>${A.ic('mail', 13)}${A.esc(s.email)}</span><span>${A.ic('phone', 13)}${A.esc(s.phone)}</span></span>
       <span class="sprow-l">${(() => { const L = (OS.limits?.senders || []).find(x => x.id === s.id); return `${A.fmt(L ? L.today : 0)} of ${A.fmt(profCap(s))} today`; })()}</span>
       <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>

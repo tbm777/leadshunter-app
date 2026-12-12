@@ -699,6 +699,10 @@ export async function listItems(env, url) {
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;   // campaigns first: each campaign's rows come from its (campaign, status) index, never a pass over all outreach
   const r = await env.DB.prepare(sql).bind(...vals, limit + 1, offset).all();
   const items = r.results.slice(0, limit);
+  // A lead keeps the profile its first message went out as, even if that profile was removed later: send its details along
+  // (the app only lists active profiles), so follow-ups you send by hand come from the same name and email.
+  const gone = [...new Set(items.map(it => it.sender_id).filter(Boolean))];
+  if (gone.length) { const old = (await env.DB.prepare(`SELECT * FROM senders WHERE archived = 1 AND id IN (${inList(gone.length)})`).bind(...gone).all()).results; const by = Object.fromEntries(old.map(x => [x.id, senderOut(x)])); for (const it of items) if (by[it.sender_id]) it.sender = by[it.sender_id]; }
   if (q.get('tokens')) { const key = await extKey(env), exp = now() + 14 * 864e5; for (const it of items) if (it.status === 'manual') it.fill_token = await extToken(key, it.id, exp); }
   return json({ items, more: r.results.length > limit });
 }
