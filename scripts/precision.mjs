@@ -2,7 +2,7 @@
 // with the website check's label. Prints totals only (no names, URLs or contact details): the logs are public.
 // Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, SAMPLE (default 60).
 import { appendFileSync } from 'node:fs';
-import { submitForm } from '../runner/forms/filler.mjs';
+import { attempt } from '../runner/outreach.mjs';
 import { getBrowser, closeBrowser } from '../runner/browser.mjs';
 import { shouldBlock } from '../runner/lib/block.mjs';
 
@@ -24,9 +24,11 @@ await Promise.all(Array.from({ length: 4 }, async () => {
   while (i < leads.length) {
     const L = leads[i++], ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US' });
     await ctx.route('**/*', r => (shouldBlock(r.request().url(), r.request().resourceType()) ? r.abort() : r.continue()));
-    const page = await ctx.newPage(), marks = {}, t0 = Date.now();
+    const marks = {}, t0 = Date.now();
     let r;
-    try { r = await Promise.race([submitForm(page, L.form_url || L.website, profile, { lead: { name: L.name, city: L.city }, dryRun: true, marks }), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 90000))]); }
+    // The same path as a real send: the saved form page, then the website, then its contact pages.
+    const stat = {};
+    try { r = await Promise.race([attempt(ctx, { lead: L }, profile, true, stat, Date.now() + 80000), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 110000))]); Object.assign(marks, stat.marks || {}); }
     catch (e) { r = { status: 'failed', reason: /timeout/i.test(e.message) ? 'site-too-slow' : 'page-error' }; }
     times.push(Date.now() - t0);
     if (marks.dom) stages.open.push(marks.dom - marks.start); if (marks.loaded) stages.settle.push(marks.loaded - marks.dom);
