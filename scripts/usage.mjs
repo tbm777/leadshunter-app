@@ -32,9 +32,9 @@ await tryq('d1 queries', async () => {
   for (const r of rows) say(`| ${fmt(r.sum.rowsRead)} | ${fmt(r.sum.rowsWritten)} | ${fmt(r.count)} | \`${String(r.dimensions.query).replace(/\s+/g, ' ').replace(/\|/g, '/').slice(0, 220)}\` |`);
 });
 await tryq('d1 writes', async () => {
-  const rows = (await q('query($a:String!,$f:Date!,$t:Date!){viewer{accounts(filter:{accountTag:$a}){rows:d1QueriesAdaptiveGroups(limit:10,filter:{date_geq:$f,date_leq:$t},orderBy:[sum_rowsWritten_DESC]){count sum{rowsRead rowsWritten} dimensions{query}}}}}', { f: to, t: to })).rows;
-  say(''); say(`### Queries that wrote the most rows today (${to})`); say('');
-  say('| Rows written | Times run | Query |'); say('| --- | --- | --- |');
-  for (const r of rows) say(`| ${fmt(r.sum.rowsWritten)} | ${fmt(r.count)} | \`${String(r.dimensions.query).replace(/\s+/g, ' ').replace(/\|/g, '/').slice(0, 220)}\` |`);
+  const rows = (await q('query($a:String!,$f:Date!,$t:Date!){viewer{accounts(filter:{accountTag:$a}){rows:d1QueriesAdaptiveGroups(limit:12,filter:{date_geq:$f,date_leq:$t},orderBy:[sum_rowsWritten_DESC]){count sum{rowsRead rowsWritten} dimensions{query date}}}}}', { f: from, t: to })).rows;
+  say(''); say(`### Queries that wrote the most rows, ${from} to ${to}`); say('');
+  say('| Day | Rows written | Times run | Query |'); say('| --- | --- | --- | --- |');
+  for (const r of rows) say(`| ${r.dimensions.date} | ${fmt(r.sum.rowsWritten)} | ${fmt(r.count)} | \`${String(r.dimensions.query).replace(/\s+/g, ' ').replace(/\|/g, '/').slice(0, 220)}\` |`);
 });
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join('\n') + '\n');
