@@ -476,7 +476,7 @@ function renderPanel() {
       ${segF('ph', 'Phone number', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[8])}
       <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
     <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
-    <div class="fp-sec"><h5>Signals</h5>${segF('chat', 'Chat widget', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[15])}${segF('ads', 'Ads', [['any', 'Any'], ['yes', 'Running', 1], ['no', 'None seen', 0]], C[16])}${segF('yrs', 'Years in business', [[0, 'Any'], [5, '5+'], [10, '10+'], [20, '20+']])}</div>
+    <div class="fp-sec"><h5>Signals</h5>${segF('chat', 'Chat widget', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[15])}${segF('ads', 'Ad tags (Google, Meta…)', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None found', 0]], C[16])}${segF('yrs', 'Years in business', [[0, 'Any'], [5, '5+'], [10, '10+'], [20, '20+']])}</div>
     <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${segF('em', 'Email address', [['any', 'Any'], ['yes', 'Found', 1], ['no', 'None', 0]], C[9])}</div>
     <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
   });
@@ -495,7 +495,7 @@ function summaryParts() {
   if (F.em !== 'any') p.push(F.em === 'yes' ? 'email found' : 'no email');
   if (F.ph !== 'any') p.push(F.ph === 'yes' ? 'has phone' : 'no phone');
   if (F.chat !== 'any') p.push(F.chat === 'yes' ? 'has a chat widget' : 'no chat widget');
-  if (F.ads !== 'any') p.push(F.ads === 'yes' ? 'running ads' : 'no ads seen');
+  if (F.ads !== 'any') p.push(F.ads === 'yes' ? 'has ad tags' : 'no ad tags found');
   if (F.yrs) p.push(`${F.yrs}+ years in business`);
   if (F.st.size) p.push('status ' + names(F.st, i => LS[i].toLowerCase()));
   if (F.src.size) p.push(F.src.size === 1 ? `in “${listName([...F.src][0])}”` : `in ${F.src.size} lists`);
@@ -564,7 +564,7 @@ function signalsHTML(L) {
       ${row('Hours', L.hours ? esc(L.hours) : muted('Not listed on Google'))}
       ${row('In business', notYet || (yrs >= 1 ? `<span class="num">${yrs}</span> year${yrs === 1 ? '' : 's'} · since ${L.founded}` : muted('Not stated on the site')))}
       ${row('Chat widget', notYet || (L.chat ? esc(L.chat) : muted('None found')))}
-      ${row('Ads', notYet || (L.ads ? esc(L.ads) : muted(L.tagmgr ? 'None seen. The site uses Google Tag Manager, which can hide ad tags.' : 'None seen')))}</dl></section>`;
+      ${row('Ad tags', notYet || (L.ads ? esc(L.ads) : muted(L.tagmgr ? 'None found. Some tags could not be read.' : 'None found')))}</dl></section>`;
 }
 const pathOf = u => { try { const x = new URL(u); return x.pathname === '/' ? 'Home page' : decodeURIComponent(x.pathname).replace(/\/$/, ''); } catch { return u; } };
 const hostOf = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return u; } };
