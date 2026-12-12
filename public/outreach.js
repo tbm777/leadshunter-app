@@ -1057,10 +1057,10 @@ const NOTE_TAGS = [['idea', 'Idea', 'var(--info)'], ['draft', 'Draft', 'var(--wa
 const bizName = id => (OS.businesses || []).find(b => b.id === id)?.name || '';
 const bizInitials = name => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 /** Each business with its items, then the items that have none (only when there are some). */
-function byBusiness(items) {
+function byBusiness(items, other = 'General') {
   const out = (OS.businesses || []).map(b => ({ id: b.id, name: b.name, items: items.filter(x => x.business_id === b.id) }));
   const none = items.filter(x => !x.business_id || !bizName(x.business_id));
-  if (none.length) out.push({ id: null, name: 'No business', items: none });
+  if (none.length) out.push({ id: null, name: other, items: none });
   return out;
 }
 const byOrder = (a, z) => (z.pinned - a.pinned) || (a.position - z.position) || (z.id - a.id);
@@ -1075,25 +1075,25 @@ function messagesView() {
   if (!NT.loaded) { loadNotes(); return loading(); }
   NT.biz ||= 'all';
   const list = ntFiltered();
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Playbook</h1><p>Your outreach playbook: angles, message drafts and follow-up flows. When one's ready, send it to a campaign in one click.</p></div>
+  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Playbook</h1><p>Message ideas and drafts for each business. When one's ready, use it in a campaign in one click.</p></div>
     <div class="row"><button class="btn primary" data-o="newnote">${A.ic('plus')}New note</button></div></div>
-  ${NT.notes.length ? `<div class="biztabs" id="nt-biz-tabs">${ntBizTabs()}</div><div class="desk-bar"><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search notes" value="${A.esc(NT.q)}" autocomplete="off"></div>
-      <div class="tabs" id="nt-tabs">${ntTabs()}</div></div>
+  ${NT.notes.length ? `<div class="pb-bar"><div class="biztabs" id="nt-biz-tabs">${ntBizTabs()}</div>
+      <div class="pb-tools"><select class="input pb-stage" id="nt-stage" aria-label="Stage">${ntTabs()}</select><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search" value="${A.esc(NT.q)}" autocomplete="off"></div></div></div>
     <div id="nt-list">${ntList()}</div>`
   : `<div class="desk desk-empty">
       <button class="paper paper-new" data-o="newnote" style="--tilt:-1.5deg"><span class="tape" style="--tape:var(--accent)"></span><b class="hand">A blank page</b><span>Start from scratch</span></button>
       ${[['Missed calls angle', 'idea', 'When a homeowner calls and nobody picks up, they call the next contractor…'], ['Website refresh pitch', 'draft', 'I spotted a few quick wins on your website that could bring you more calls…'], ['3-touch follow-up flow', 'flow', 'Day 1: contact form, website angle\nDay 4: follow-up\nDay 9: last touch']].map(([t, g, b], i) => `<button class="paper" data-o="newnote" data-title="${t}" data-ntype="${g}" data-body="${A.esc(b)}" style="--tilt:${[1.2, -0.8, 1.6][i]}deg"><span class="tape" style="--tape:${tagOf(g)[2]}"></span><b class="hand">${t}</b><p>${A.esc(b)}</p><span class="stamp" style="--c:${tagOf(g)[2]}">${tagOf(g)[1]}</span></button>`).join('')}
     </div><p class="help" style="text-align:center;margin-top:-6px">Pick a starter or a blank page. Merge tags like [Company Name] work here too.</p>`}`;
 }
-const ntTabs = () => { const pool = NT.notes.filter(inBiz); return [['all', 'All'], ...NOTE_TAGS].map(([k, l]) => `<button class="${NT.tag === k ? 'on' : ''}" data-nttag="${k}">${l}<span class="n">${k === 'all' ? pool.length : pool.filter(n => n.tag === k).length}</span></button>`).join(''); };
+const ntTabs = () => { const pool = NT.notes.filter(inBiz); return [['all', 'All stages'], ...NOTE_TAGS].map(([k, l]) => `<option value="${k}" ${NT.tag === k ? 'selected' : ''}>${l} (${k === 'all' ? pool.length : pool.filter(n => n.tag === k).length})</option>`).join(''); };
 /** Business tabs over the board: all notes grouped by business, or one business's notes. */
 function ntBizTabs() {
   const groups = byBusiness(NT.notes);
-  return [`<button class="biztab ${NT.biz === 'all' ? 'on' : ''}" data-ntbiz="all"><b>All businesses</b><span class="n">${NT.notes.length}</span></button>`,
-    ...groups.map(g => { const k = g.id == null ? 'none' : String(g.id); return `<button class="biztab ${String(NT.biz) === k ? 'on' : ''}" data-ntbiz="${k}"><i class="bizav">${A.esc(g.id == null ? '–' : bizInitials(g.name))}</i><b>${A.esc(g.name)}</b><span class="n">${g.items.length}</span></button>`; })].join('');
+  return [`<button class="biztab ${NT.biz === 'all' ? 'on' : ''}" data-ntbiz="all"><b>All</b><span class="n">${NT.notes.length}</span></button>`,
+    ...groups.map(g => { const k = g.id == null ? 'none' : String(g.id); return `<button class="biztab ${String(NT.biz) === k ? 'on' : ''}" data-ntbiz="${k}"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><b>${A.esc(g.name)}</b><span class="n">${g.items.length}</span></button>`; })].join('');
 }
 function ntList() {
-  setTimeout(() => { const t = A.$('#nt-tabs'); if (t) t.innerHTML = ntTabs(); const bt = A.$('#nt-biz-tabs'); if (bt) bt.innerHTML = ntBizTabs(); }, 0);   // counts follow every change
+  setTimeout(() => { const t = A.$('#nt-stage'); if (t) t.innerHTML = ntTabs(); const bt = A.$('#nt-biz-tabs'); if (bt) bt.innerHTML = ntBizTabs(); }, 0);   // counts follow every change
   const list = ntFiltered();
   const paper = n => { const [, l, c] = tagOf(n.tag);
     return `<button class="paper ${n.pinned ? 'pinned' : ''}" data-note="${n.id}" title="Click to open · drag to reorder" style="--tilt:${tilt(n.id)}deg">${n.pinned ? '<span class="pin"></span>' : `<span class="tape" style="--tape:${c}"></span>`}
@@ -1104,10 +1104,10 @@ function ntList() {
       <span class="pfoot"><span class="stamp" style="--c:${c}">${l}</span><small>${A.esc(A.whenPT(n.updated_at).replace(' PT', '').replace(/^Today, /, ''))}</small></span></button>`; };
   const newTile = bid => `<button class="paper paper-new" data-o="newnote" ${bid ? `data-bid="${bid}"` : ''} style="--tilt:0deg"><span class="plus">${A.ic('plus', 22)}</span><b class="hand">New note</b></button>`;
   if (!list.length) return `<div class="desk">${NT.biz !== 'all' && NT.biz !== 'none' && !NT.q && NT.tag === 'all' ? newTile(NT.biz) : ''}<div class="empty" style="grid-column:1/-1"><b>No notes ${NT.q || NT.tag !== 'all' ? 'match' : 'here yet'}</b>${NT.q || NT.tag !== 'all' ? 'Try another word or stage.' : 'Write the first one for this business.'}</div></div>`;
-  if (NT.biz !== 'all') return `<div class="desk">${newTile(NT.biz === 'none' ? '' : NT.biz)}${list.map(paper).join('')}</div>`;
+  if (NT.biz !== 'all') return `<div class="desk">${list.map(paper).join('')}</div>`;
   // All businesses: one section per business, so each brand's angles stay together.
-  return byBusiness(list).filter(g => g.items.length || g.id != null).map(g => `<section class="nt-sec"><div class="nt-sec-h"><i class="bizav">${A.esc(g.id == null ? '–' : bizInitials(g.name))}</i><h3>${A.esc(g.name)}</h3><span class="n">${g.items.length} note${g.items.length === 1 ? '' : 's'}</span></div>
-    ${g.items.length ? `<div class="desk">${g.id != null ? newTile(g.id) : ''}${g.items.map(paper).join('')}</div>` : `<div class="nt-empty"><span>No notes for ${A.esc(g.name)} yet.</span><button class="linkbtn" data-o="newnote" data-bid="${g.id}">${A.ic('plus', 13)}New note</button></div>`}</section>`).join('');
+  return byBusiness(list).filter(g => g.items.length || g.id != null).map(g => `<section class="nt-sec"><div class="nt-sec-h"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><h3>${A.esc(g.name)}</h3>${g.id == null ? '<small>For any business</small>' : ''}<span class="n">${g.items.length} note${g.items.length === 1 ? '' : 's'}</span>${g.items.length ? `<button class="linkbtn nt-add" data-o="newnote" data-bid="${g.id ?? ''}">${A.ic('plus', 13)}New note</button>` : ''}</div>
+    ${g.items.length ? `<div class="desk">${g.items.map(paper).join('')}</div>` : `<div class="nt-empty"><span>No notes for ${A.esc(g.name)} yet.</span><button class="linkbtn" data-o="newnote" data-bid="${g.id}">${A.ic('plus', 13)}New note</button></div>`}</section>`).join('');
 }
 function ntEditor() {
   const n = NT.notes.find(x => x.id === NT.sel); if (!n) return '';
@@ -1126,7 +1126,7 @@ function ntEditor() {
     </div>
     <div class="sticky" style="--tilt:${tilt(n.id + 3) + 2}deg"><span class="sticky-h hand">Notes</span><textarea id="nt-memo" class="hand" placeholder="The angle, who it's for, what worked…">${A.esc(n.memo || '')}</textarea></div>
     <div class="sheet-bar">
-      <select class="input nt-biz" id="nt-biz" aria-label="Business"><option value="">No business</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${n.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select>
+      <select class="input nt-biz" id="nt-biz" aria-label="Business"><option value="">General (any business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${n.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select>
       <div class="stamps">${NOTE_TAGS.map(([k, l, c]) => `<button class="stamp ${n.tag === k ? 'on' : ''}" style="--c:${c}" data-notetag="${k}">${l}</button>`).join('')}</div>
       <div class="row" style="gap:6px"><button class="iconbtn" data-o="pinnote" title="${n.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="Pin">${n.pinned ? '📌' : '📍'}</button><button class="iconbtn" data-o="delnote" title="Delete" aria-label="Delete note">${A.ic('trash', 15)}</button><button class="btn" data-o="notecopy">${A.ic('copy', 14)}Copy</button><button class="btn primary" data-o="notetocamp" ${n.body.trim() ? '' : 'disabled'}>${A.ic('campaigns', 14)}Use in a campaign</button></div>
     </div></div></div>`;
@@ -1203,51 +1203,29 @@ async function ntPointerUp() {
 /* ------------------------------------------------------------------ sender profiles */
 function sendersView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'senders' && A.render()); return loading(); }
-  const camps = id => OS.campaigns.filter(c => (campSenderIds(c).includes(id) || (c.variants || []).some(v => v.sender_id === id)) && c.status !== 'archived');
-  const row = (icon, val, auto, label) => `<div class="spc-row"><span class="spc-ic" title="${label}">${A.ic(icon, 15)}</span><span class="spc-v ${auto ? 'auto' : ''}">${A.esc(val)}</span>${auto ? '<span class="spc-auto" title="Empty in your profile, so forms get this default">auto</span>' : ''}</div>`;
-  const card = s => {
-    const cs = camps(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' ');
-    const hasAddr = [s.address, s.city, s.state, s.zip].some(Boolean);
-    const addr = hasAddr ? [s.address, s.city, [s.state, s.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ') : 'Matches each business’s city';
-    const opt = [s.company, s.website, hasAddr].filter(Boolean).length, done = 3 + opt;
-    const sub = [name, s.company && s.company !== s.label ? s.company : ''].filter(Boolean).join(' · ');
-    return `<article class="card spc">
-      <div class="spc-top">
-        <div class="spc-av">${A.esc(initials(s))}</div>
-        <div class="spc-id"><h3>${A.esc(s.label || name || 'Sender')}</h3>${sub ? `<span>${A.esc(sub)}</span>` : ''}
-        <span class="spc-use ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `In ${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span></div>
-      </div>
-      <div class="spc-rows">
-        ${row('mail', s.email, false, 'Email')}${row('phone', s.phone, false, 'Phone')}
-        ${row('building', s.company || fbHint('company', s).replace(/ \(.*\)$/, ''), !s.company, 'Company')}
-        ${row('globe', s.website || fbHint('website', s).replace(/ \(.*\)$/, ''), !s.website, 'Website')}
-        ${row('pin', addr, !hasAddr, 'Address')}
-      </div>
-      <div class="spc-foot">
-        <div class="spc-meter" title="Name, email and phone are required. Empty optional fields use safe defaults."><div><i style="width:${Math.round(done / 6 * 100)}%"></i></div><span>${done === 6 ? 'Complete' : `${done} of 6 filled`}</span></div>
-        <button class="btn sm" data-o="editsender" data-sid="${s.id}">${A.ic('edit', 13)}Edit</button>
-      </div>
-    </article>`;
+  const used = id => OS.campaigns.filter(c => c.status !== 'archived' && (campSenderIds(c).includes(id) || (c.variants || []).some(v => v.sender_id === id)));
+  const row = s => {
+    const cs = used(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' ');
+    return `<button class="sprow" data-o="editsender" data-sid="${s.id}" title="Edit this profile">
+      <span class="spc-av">${A.esc(initials(s))}</span>
+      <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc(name)}${s.company && s.company !== s.label ? ' · ' + A.esc(s.company) : ''}</small></span>
+      <span class="sprow-c"><span>${A.ic('mail', 13)}${A.esc(s.email)}</span><span>${A.ic('phone', 13)}${A.esc(s.phone)}</span></span>
+      <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
+      <span class="sprow-e">${A.ic('edit', 13)}Edit</span></button>`;
   };
-  const groups = byBusiness(OS.senders);
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>Who your messages come from, grouped by business. The robot types these details into every contact form it fills.</p></div>
-    <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}New business</button><button class="btn primary" data-o="newsender">${A.ic('plus')}New profile</button></div></div>
-  <div class="spc-how">
-    <div><span class="spc-hi">${A.ic('check', 14)}</span><b>Always sent</b><small>Name, email and phone</small></div>
-    <div><span class="spc-hi">${A.ic('building', 14)}</span><b>When a form asks</b><small>Company, website and address</small></div>
-    <div><span class="spc-hi">${A.ic('shield', 14)}</span><b>Never blank</b><small>Empty fields get a safe default, marked <em>auto</em></small></div>
-  </div>
+  const groups = byBusiness(OS.senders, 'Other profiles');
+  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>The name, email and phone the robot types into each contact form. Each business has its own.</p></div>
+    <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div>
   ${groups.map(g => `<section class="bizsec">
-    <div class="bizsec-h"><i class="bizav lg">${A.esc(g.id == null ? '–' : bizInitials(g.name))}</i><div><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}` : 'No profiles yet'}${g.id != null ? ` · ${OS.campaigns.filter(c => c.status !== 'archived' && campSenderIds(c).some(id => OS.senders.find(x => x.id === id)?.business_id === g.id)).length} campaigns` : ''}</span></div>
-      ${g.id != null ? `<div class="bizsec-a"><button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">${A.ic('edit', 13)}Rename</button>${g.items.length ? '' : `<button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">${A.ic('trash', 13)}Delete</button>`}</div>` : ''}</div>
-    <div class="spcs">${g.items.map(card).join('')}
-      ${g.id != null ? `<button class="spc spc-add" data-o="newsender" data-bid="${g.id}"><span class="spc-plus">${A.ic('plus', 20)}</span><b>New ${A.esc(g.name)} profile</b><span>Another name to send as</span></button>` : ''}</div></section>`).join('')}
-  ${groups.length ? '' : `<div class="card"><div class="empty"><b>No businesses yet</b>Add the business you do outreach for, then its sender profiles.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}New business</button></div></div></div>`}`;
+    <div class="bizsec-h"><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><div><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}` : 'No profiles yet'}</span></div>
+      <div class="bizsec-a">${g.id != null ? `<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button>${g.items.length ? '' : `<button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button>`}<button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
+    ${g.items.length ? `<div class="card sprows">${g.items.map(row).join('')}</div>` : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`).join('')}
+  ${groups.length ? '' : `<div class="card"><div class="empty"><b>Start with your business</b>Add the business you do outreach for, then the people who send for it.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div></div>`}`;
 }
 /** Name a new business, or rename one. */
 function bizModal(bz = null) {
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="${bz ? 'Rename business' : 'New business'}" style="max-width:420px">
-    <div class="card-h"><div><h2>${bz ? 'Rename business' : 'New business'}</h2><p>${bz ? 'Its profiles, notes and campaigns stay as they are.' : 'A brand you do outreach for. Its sender profiles and Playbook notes are kept together.'}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-h"><div><h2>${bz ? 'Rename business' : 'Add business'}</h2><p>${bz ? 'Its profiles, notes and campaigns stay as they are.' : 'A brand you do outreach for. Its sender profiles and Playbook notes are kept together.'}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b"><div class="field"><label for="bz-name">Business name</label><input class="input big" id="bz-name" value="${A.esc(bz ? bz.name : '')}" placeholder="e.g. HomePros10" maxlength="60" autocomplete="off"></div><div class="help" id="bz-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="savebiz" data-bid="${bz ? bz.id : ''}">${bz ? 'Save' : 'Add business'}</button></div></div></div>`;
   setTimeout(() => { const i = A.$('#bz-name'); i?.focus(); i?.select(); }, 0);
@@ -1269,7 +1247,7 @@ function senderDrawer(s = {}, onSaved) {
   };
   A.$('#overlay').innerHTML = `<div class="scrim" data-act="close"><div class="drawer" data-stop role="dialog" aria-label="Sender profile">
     <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">No business</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div></section>
+    <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">Other (no business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div></section>
     <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
     <section><h5>Your business</h5>${f('company', 'Company')}${f('website', 'Website')}</section>
     <section><h5>Address</h5><span class="help" style="margin-top:-4px">Only typed in when a form asks for an address. Leave it empty and each form gets the city, state and ZIP of the business you're contacting, so you look local. The street is a placeholder.</span>${f('address', 'Street')}<div class="fsrow2">${f('city', 'City')}${f('state', 'State')}</div>${f('zip', 'ZIP code')}</section>
@@ -1677,6 +1655,7 @@ function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (['nc-from', 'nc-until'].includes(t.id)) { ncSum(); return; }
+  if (t.id === 'nt-stage') { NT.tag = t.value; A.$('#nt-list').innerHTML = ntList(); return; }
   if (t.id === 'nt-biz') { const n = NT.notes.find(x => x.id === NT.sel); if (n) { n.business_id = +t.value || null; ntFlush({ business_id: n.business_id }); } return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
   if (t.name === 'accamp') { AC.cid = +t.value; AC.summary = null; acModal(); acSummary(); return; }
