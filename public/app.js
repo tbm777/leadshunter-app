@@ -783,7 +783,7 @@ const RAD = { mi: [[0, 'City only'], [10, '+ 10 mi'], [25, '+ 25 mi'], [50, '+ 5
 const PRAD = { mi: [[5, '5 mi around'], [10, '10 mi around'], [25, '25 mi around']], km: [[8, '8 km around'], [15, '15 km around'], [40, '40 km around']] };
 const COUNTRY = { US: { name: 'United States', unit: 'mi', rw: 'state', ph: 'City, state or ZIP code' }, CA: { name: 'Canada', unit: 'km', rw: 'province', ph: 'City, province or postal code' }, AU: { name: 'Australia', unit: 'km', rw: 'state', ph: 'City, state or postcode' }, AE: { name: 'UAE', unit: 'km', rw: 'emirate', ph: 'City or emirate' } };
 const LIMITS = [100, 250, 500, 1000, 0];
-const FS = { ind: null, terms: new Set(), extra: [], country: 'US', locs: [], q: '', open: false, hi: 0, items: [], name: '', nameEdited: false, paste: false, pasteMsg: '', limit: 500, depth: 0, emails: false, showTerms: false, busy: false, allHist: false, minRev: 0, maxRev: 100, countryMenu: false, editName: false, website: 'yes', form: 'any' };
+const FS = { ind: null, terms: new Set(), extra: [], country: 'US', locs: [], q: '', open: false, hi: 0, items: [], name: '', nameEdited: false, paste: false, pasteMsg: '', limit: 500, depth: 0, emails: false, sig: new Set(['years', 'chat', 'ads']), showTerms: false, busy: false, allHist: false, minRev: 0, maxRev: 100, countryMenu: false, editName: false, website: 'yes', form: 'any' };
 const norm = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 async function loadPlaces() {
   if (ST.places) return ST.places;
@@ -962,6 +962,11 @@ function collectHTML() {
   return pill('site', 'Website loads', FS.depth >= 1, 'Checks that each website is up, and how fast it loads.', FS.depth === 2)
     + pill('form', 'Contact form', FS.depth === 2, 'Finds the contact form, CAPTCHA and platform. Best for outreach.')
     + pill('email', 'Emails', FS.emails, 'Looks for an email address on each website.')
+    + `<div class="fx-sig"><span class="fx-k" title="For your messages. Google rating, reviews and opening hours always come with every business.">Signals</span>`
+    + pill('sig:years', 'Years in business', FS.sig.has('years'), 'Reads “since 1998” or “25 years of experience” on the website. No extra time.')
+    + pill('sig:chat', 'Chat widget', FS.sig.has('chat'), 'Spots chat tools like Podium, Birdeye or GoHighLevel on the website. No extra time.')
+    + pill('sig:ads', 'Ad tags', FS.sig.has('ads'), 'Spots Google Ads, Meta and other ad tags on the website. One small extra download per site.')
+    + `<span class="fx-pillnote">Rating, reviews and hours are always included.</span></div>`
     + (FS.depth === 2 ? `<div class="fx-keep"><span class="fx-k">Keep</span><div class="seg-c fx-seg4" role="radiogroup" aria-label="Which businesses to keep">${KEEP.map(([k, l, tip]) => `<button type="button" role="radio" aria-checked="${FS.form === k}" class="${FS.form === k ? 'on' : ''}" data-keep="${k}" title="${tip}">${l}</button>`).join('')}</div></div>` : '');
 }
 const KEEP = [['any', 'All', 'Keep every business, with or without a form'], ['form', 'Has a form', 'Only businesses with a contact form'], ['open', 'No CAPTCHA', 'Only businesses whose form has no CAPTCHA'], ['captcha', 'CAPTCHA only', 'Only businesses whose form has a CAPTCHA']];
@@ -1038,7 +1043,7 @@ async function startSearch() {
   const name = FS.nameEdited && FS.name.trim() ? FS.name.trim() : autoName();
   FS.busy = true; updateStart();
   try {
-    const r = await api('POST', '/api/searches', { name, industry_id: FS.ind, terms, circles, limit: FS.limit, depth: FS.depth, emails: FS.emails, minReviews: FS.minRev || 0, maxReviews: FS.maxRev, website: FS.website, form: FS.depth === 2 ? FS.form : 'any', locationLabels: FS.locs.map(locTitle) });
+    const r = await api('POST', '/api/searches', { name, industry_id: FS.ind, terms, circles, limit: FS.limit, depth: FS.depth, emails: FS.emails, signals: [...FS.sig], minReviews: FS.minRev || 0, maxReviews: FS.maxRev, website: FS.website, form: FS.depth === 2 ? FS.form : 'any', locationLabels: FS.locs.map(locTitle) });
     upsertSearch(r.search); toast(`“${name}” started`); FS.nameEdited = false; FS.name = ''; startPolling();
   } catch (e) {
     toast(e.message, 'alert');
@@ -1109,7 +1114,7 @@ async function excludedModal(id) {
 function loadIntoForm(j) {
   FS.ind = j.industry_id; const d = curInd();
   FS.terms = new Set((d?.terms || []).map((t, i) => (!j.terms.length || j.terms.includes(t)) ? i : -1).filter(i => i >= 0));
-  FS.extra = j.terms.filter(t => !d?.terms.includes(t)); FS.limit = j.limit; FS.depth = j.depth; FS.emails = j.emails; FS.minRev = j.minReviews || 0; FS.maxRev = j.maxReviews ?? null; FS.website = j.website || 'any'; FS.form = j.form || 'any';
+  FS.extra = j.terms.filter(t => !d?.terms.includes(t)); FS.limit = j.limit; FS.depth = j.depth; FS.emails = j.emails; FS.sig = new Set(j.signals || ['years', 'chat', 'ads']); FS.minRev = j.minReviews || 0; FS.maxRev = j.maxReviews ?? null; FS.website = j.website || 'any'; FS.form = j.form || 'any';
   FS.name = j.name; FS.nameEdited = true; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
   toast('Settings loaded. Add the locations again, then press Start search');
 }
@@ -1334,6 +1339,7 @@ document.addEventListener('click', async (e) => {
     if (v === 'site') { if (FS.depth === 2) { toast('The contact form check includes the website check', 'alert'); return; } FS.depth = FS.depth >= 1 ? 0 : 1; if (FS.depth === 0) FS.emails = false; }
     if (v === 'form') { FS.depth = FS.depth === 2 ? 1 : 2; if (FS.depth !== 2) FS.form = 'any'; }
     if (v === 'email') { FS.emails = !FS.emails; if (FS.emails && FS.depth === 0) FS.depth = 1; }
+    if (v.startsWith('sig:')) { const k = v.slice(4); FS.sig.has(k) ? FS.sig.delete(k) : FS.sig.add(k); if (FS.sig.has(k) && FS.depth === 0) FS.depth = 1; }
     $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return;
   }
   if ((v = ds('depthb')) !== undefined) { FS.depth = +v; if (FS.depth === 0) FS.emails = false; $('#fs-collect').innerHTML = collectHTML(); const em = $('#fs-emails'); if (em) em.checked = FS.emails; refreshFind([]); return; }

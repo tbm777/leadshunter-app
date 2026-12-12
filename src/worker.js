@@ -209,7 +209,7 @@ function searchOut(r) {
     total: r.total_tasks, done: r.done_tasks, found: r.found, new: r.new_count, dup: r.dup, excluded: r.excluded, filtered: r.filtered || 0, qualified: r.qualified || 0,
     to_check: r.to_check, checked: r.checked, limit_reached: !!r.limit_reached, error: r.error, run_url: r.run_url,
     created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at, heartbeat_at: r.heartbeat_at,
-    depth: params.depth ?? 0, emails: !!params.emails, minReviews: params.minReviews || 0, maxReviews: params.maxReviews ?? null, website: params.website || 'any', form: params.form || 'any', locations: params.locationLabels || [], terms: params.terms || [],
+    depth: params.depth ?? 0, emails: !!params.emails, signals: params.signals || ['years', 'chat', 'ads'], minReviews: params.minReviews || 0, maxReviews: params.maxReviews ?? null, website: params.website || 'any', form: params.form || 'any', locations: params.locationLabels || [], terms: params.terms || [],
   };
 }
 const SEARCH_COLS = 'id, kind, name, industry_id, params, status, limit_n, total_tasks, done_tasks, found, new_count, dup, excluded, filtered, qualified, to_check, checked, limit_reached, error, run_url, created_at, started_at, finished_at, heartbeat_at';
@@ -301,7 +301,7 @@ async function createSearch(env, b) {
   const maxReviews = b.maxReviews === null || b.maxReviews === undefined || b.maxReviews === '' ? null : Math.max(0, Math.floor(+b.maxReviews));
   if (maxReviews !== null && maxReviews < minReviews) throw new HttpError(400, 'Max reviews is lower than min reviews.');
   const params = {
-    terms, depth: b.website === 'no' ? 0 : depth, emails: b.website === 'no' ? false : !!b.emails, minReviews, maxReviews, website: ['yes', 'no'].includes(b.website) ? b.website : 'any', form, countries: [...new Set(circles.map(c => c.country))],
+    terms, depth: b.website === 'no' ? 0 : depth, emails: b.website === 'no' ? false : !!b.emails, signals: Array.isArray(b.signals) ? ['years', 'chat', 'ads'].filter(k => b.signals.includes(k)) : ['years', 'chat', 'ads'], minReviews, maxReviews, website: ['yes', 'no'].includes(b.website) ? b.website : 'any', form, countries: [...new Set(circles.map(c => c.country))],
     locationLabels: cleanList(b.locationLabels, 50), nCells: 0,
   };
   params.nCells = cells.length;
@@ -664,7 +664,11 @@ async function ingestCell(env, s, params, b) {
   }
   // Leads hidden by an earlier search's form filter come back as new for this search and get checked again.
   for (const l of revives) {
-    stmts.push(env.DB.prepare('UPDATE leads SET deleted = 0, search_id = ?, industry_id = ?, rating = COALESCE(?, rating), reviews = MAX(reviews, ?), hours = COALESCE(?, hours), checked_at = NULL, seq = ?, updated_at = ? WHERE place_id = ? RETURNING id, website')
+    // Found again after being deleted: website findings start fresh (this search's options decide what's collected, emails
+    // included); only your own status and notes carry over.
+    stmts.push(env.DB.prepare(`UPDATE leads SET deleted = 0, search_id = ?, industry_id = ?, rating = COALESCE(?, rating), reviews = MAX(reviews, ?), hours = COALESCE(?, hours), checked_at = NULL,
+        site_status = CASE WHEN COALESCE(website, '') != '' THEN 3 ELSE 4 END, form_status = CASE WHEN COALESCE(website, '') != '' THEN 3 ELSE 2 END, site_ms = NULL,
+        email = NULL, platform = NULL, form_url = NULL, captcha = NULL, founded = NULL, chat = NULL, ads = NULL, tagmgr = NULL, seq = ?, updated_at = ? WHERE place_id = ? RETURNING id, website`)
       .bind(s.id, s.industry_id, l.rating, l.reviews, l.hours, seq++, t, l.place_id));
   }
   for (const l of updates) {
@@ -696,8 +700,10 @@ async function ingestCell(env, s, params, b) {
 const SITE = [0, 1, 2, 3, 4, 5, 6, 7], FORM = [0, 1, 2, 3, 4];
 /** Website signals from a check: written only when the pages were read (a down site keeps what an earlier check found). */
 function sigBind(g) {
-  const on = g && typeof g === 'object' ? 1 : 0, yr = on && Number.isInteger(+g.founded) && +g.founded >= 1850 && +g.founded <= new Date().getFullYear() ? +g.founded : null;
-  return [on, yr, on, on ? String(g.chat || '').slice(0, 40) : null, on, on ? String(g.ads || '').slice(0, 120) : null, on, on && g.tagmgr ? 1 : 0];
+  // Each signal is written only when the search asked for it (a skipped one is left out, or sent as null).
+  const on = g && typeof g === 'object', yrOn = on && 'founded' in g ? 1 : 0, chatOn = on && g.chat != null ? 1 : 0, adsOn = on && g.ads != null ? 1 : 0;
+  const yr = yrOn && Number.isInteger(+g.founded) && +g.founded >= 1850 && +g.founded <= new Date().getFullYear() ? +g.founded : null;
+  return [yrOn, yr, chatOn, chatOn ? String(g.chat).slice(0, 40) : null, adsOn, adsOn ? String(g.ads).slice(0, 120) : null, adsOn, adsOn && g.tagmgr ? 1 : 0];
 }
 async function ingestChecks(env, s, params, b) {
   const items = (Array.isArray(b.results) ? b.results : []).filter(r => Number.isInteger(+r.id)).slice(0, 200);

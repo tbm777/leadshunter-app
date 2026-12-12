@@ -59,3 +59,9 @@ test('ads configured inside a tag manager container', async () => {
   assert.deepEqual({ ...g }, { founded: null, chat: '', ads: 'Google Ads, Meta', tagmgr: 0 });
   assert.equal(fromContainers(['var data = {"tags":[{"function":"__googtag","vtp_tagId":"G-XYZ12345"}]}']).ads.length, 0);   // analytics only
 });
+test('only the signals a search asks for', () => {
+  const page = { html: '<p>Serving Mesa since 1999, we</p><script src="https://code.tidio.co/x.js"></script><script>fbq("init","1")</script>' };
+  const g = JSON.parse(JSON.stringify(detectSignals([page], NOW, ['chat'])));
+  assert.deepEqual(g, { chat: 'Tidio', ads: null, tagmgr: 0 });   // years left out, ads not checked
+  assert.deepEqual({ ...detectSignals([page], NOW) }, { founded: 1999, chat: 'Tidio', ads: 'Meta', tagmgr: 0 });
+});

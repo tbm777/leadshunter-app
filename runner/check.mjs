@@ -169,9 +169,9 @@ export async function checkSite(url, opts = {}) {
     }
     if (opts.email) { for (const p of pages) { out.email = findEmail(p.html, domain); if (out.email) break; } }
   }
-  out.signals = detectSignals(pages);   // years in business, chat widget, ad tags: from the pages already downloaded
+  out.signals = detectSignals(pages, undefined, opts.signals);   // years in business, chat widget, ad tags: from the pages already downloaded
   // Ads loaded through Google Tag Manager aren't in the page code: read the site's container script itself (one small file from Google).
-  const cu = out.signals ? containerUrls(pages.map(p => p.html).join('\n')) : [];
+  const cu = out.signals && out.signals.ads != null ? containerUrls(pages.map(p => p.html).join('\n')) : [];
   if (cu.length) {
     const got = await Promise.all(cu.map(u => fetchPage(u, 6000, 2_000_000).catch(() => null)));
     const texts = got.filter(x => x && x.ok && x.status < 400).map(x => x.html);

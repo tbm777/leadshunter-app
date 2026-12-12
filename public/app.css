@@ -761,6 +761,8 @@ select.fx-mini{min-width:120px;cursor:pointer}
 .fx-chip .fxs-opt.sel{color:var(--accent-text)}
 .fx-chip .fxs-pop{min-width:140px}
 .fx-keep{display:flex;align-items:center;gap:10px;flex-basis:100%;margin-top:4px}
+.fx-sig{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-basis:100%;margin-top:4px}
+.fx-sig .fx-pillnote{font-size:12px}
 .fx-seg4{display:inline-grid;grid-template-columns:repeat(4,auto);height:34px;padding:2px}
 .fx-seg4 button{padding:0 12px;justify-content:center;white-space:nowrap}
 /* Modern scrollbars without arrow buttons */

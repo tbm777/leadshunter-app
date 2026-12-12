@@ -101,23 +101,24 @@ export function mergeContainers(g, found, readAll) {
   if (!g) return g;
   const ads = [...new Set([...(g.ads ? g.ads.split(', ') : []), ...found.ads])];
   const why = g.why;
-  const out = { ...g, ads: ads.join(', '), chat: g.chat || found.chat, tagmgr: g.tagmgr && !readAll ? 1 : 0 };
+  const out = { ...g, ads: ads.join(', '), chat: g.chat == null ? null : g.chat || found.chat, tagmgr: g.tagmgr && !readAll ? 1 : 0 };
   return Object.defineProperty(out, 'why', { value: why });
 }
 
 /** Signals from the downloaded pages (home page first). Returns { founded, chat, ads, tagmgr }:
  *  chat and ads are '' when looked for and not found; tagmgr = 1 when a tag manager could load ad tags we can't see. */
-export function detectSignals(pages, now = new Date()) {
+export function detectSignals(pages, now = new Date(), want = ['years', 'chat', 'ads']) {
   const htmls = pages.map(p => String(p.html || '')).filter(Boolean);
   if (!htmls.length) return null;
   const all = htmls.join('\n');
-  const chat = CHAT.find(([, re]) => re.test(all))?.[0] || '';
-  const ads = ADS.filter(([, re]) => re.test(all)).map(([n]) => n).join(', ');
-  const tagmgr = TAG_MANAGER.test(all) ? 1 : 0;
+  // A signal not asked for stays null ("not checked"), so it isn't shown as "none found".
+  const chat = want.includes('chat') ? CHAT.find(([, re]) => re.test(all))?.[0] || '' : null;
+  const ads = want.includes('ads') ? ADS.filter(([, re]) => re.test(all)).map(([n]) => n).join(', ') : null;
+  const tagmgr = want.includes('ads') && TAG_MANAGER.test(all) ? 1 : 0;
   // Years: the home page, then the other pages (an About page often says it).
-  let founded = null;
+  let founded = want.includes('years') ? null : undefined;   // undefined: not asked for, so not sent
   const why = {};
-  for (const h of htmls) { founded = foundedYear(visibleText(h), now, why); if (founded) break; }
+  if (want.includes('years')) for (const h of htmls) { founded = foundedYear(visibleText(h), now, why); if (founded) break; }
   return Object.defineProperty({ founded, chat, ads, tagmgr }, 'why', { value: why.rule || null });   // not enumerable: not sent to the app
 }
 export function visibleText(html) {

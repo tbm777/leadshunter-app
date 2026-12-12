@@ -231,7 +231,7 @@ async function main() {
     if (error) { log(error); process.exitCode = 1; }
     return;
   }
-  checkOpts = { form: (job.params.depth || 0) >= 2, email: !!job.params.emails };
+  checkOpts = { form: (job.params.depth || 0) >= 2, email: !!job.params.emails, signals: Array.isArray(job.params.signals) ? job.params.signals : ['years', 'chat', 'ads'] };
   const wantChecks = (job.params.depth || 0) >= 1 || job.params.emails;
   let error = null;
 
