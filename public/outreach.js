@@ -56,6 +56,9 @@ const variantsOfC = c => [{ variant: 'A', subject: c.subject, message: c.message
 const vSender = (c, v) => OS.senders.find(s => s.id === ((v && v.sender_id) || c.sender_id));
 const itemSender = (it, c) => OS.senders.find(s => s.id === it.sender_id) || (c && senderOf(c));
 function curVar(c) { const P = cp(c.id), vs = variantsOfC(c); if (!vs.some(v => v.variant === P.variant)) P.variant = 'A'; return vs.find(v => v.variant === P.variant); }
+/** The business a campaign sends for (its main profile's), and whether that profile was removed. */
+const campBiz = c => { const s = senderOf(c); return s && s.business_id && bizName(s.business_id) ? s.business_id : null; };
+const senderGone = c => !!c.sender_id && !senderOf(c);
 const senderNames = c => [...new Set([...sendersOf(c), ...(c.variants || []).map(v => v.sender_id && OS.senders.find(s => s.id === v.sender_id))].map(s => s?.label).filter(Boolean))];
 /** Who a variant goes out as, short: a first name, or “2 profiles” when it shares the campaign's profiles. */
 const vWho = (c, v) => (v.sender_id || sendersOf(c).length < 2 ? firstName(vSender(c, v)) : `${sendersOf(c).length} profiles`);
@@ -78,7 +81,7 @@ export async function loadOutreach() {
     const r = await A.api('GET', '/api/outreach');
     // Results per variant come only with a campaign's own page: keep the ones already loaded.
     for (const c of r.campaigns) { const was = OS.campaigns.find(x => x.id === c.id); if (was?.vstats && !Object.keys(c.vstats || {}).length) c.vstats = was.vstats; }
-    OS.senders = r.senders; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true;
+    OS.businesses = r.businesses || []; OS.senders = r.senders; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true;
     A.renderNav(A.currentView());
   } catch (e) { if (e.status !== 401) console.warn('Outreach unavailable', e); }
 }
@@ -136,7 +139,7 @@ function campRow(c) {
   const seg = (v, col) => v ? `<i style="width:${(v / Math.max(1, tot) * 100).toFixed(2)}%;background:${col}"></i>` : '';
   const live = jobActive(c.job);
   return `<a class="camp" href="#campaign/${c.id}">
-    <div><h4>${A.esc(c.name)}</h4><div class="meta">${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}<span>${s ? A.esc(s.label) : '<span style="color:var(--warn)">No sender</span>'}</span>${c.mode === 'manual' ? '<span>You send from the Manual queue</span>' : `<span>${c.daily_limit}/day</span><span>${schedLbl(c)}</span>`}</div></div>
+    <div><h4>${A.esc(c.name)}</h4><div class="meta">${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}${campBiz(c) ? `<span class="cbiz sm"><i class="bizav">${A.esc(bizInitials(bizName(campBiz(c))))}</i>${A.esc(bizName(campBiz(c)))}</span>` : ''}<span>${s ? A.esc(s.label) : '<span style="color:var(--warn)">No sender</span>'}</span>${c.mode === 'manual' ? '<span>You send from the Manual queue</span>' : `<span>${c.daily_limit}/day</span><span>${schedLbl(c)}</span>`}</div></div>
     <div class="prog"><div class="t"><span><b class="num" style="color:var(--ink)">${A.fmt(done)}</b> of ${A.fmt(tot)} contacted</span>${n.manual ? `<span style="color:var(--manual)">${A.fmt(n.manual)} need you</span>` : ''}</div>
       <div class="seg">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(n.failed + n.skipped, 'var(--bad)')}${seg(n.sending, 'var(--warn)')}</div></div>
     <div class="ctoday">${live ? `<span class="okline" style="color:var(--warn)"><span class="spin"></span>${c.job.mode === 'test' ? 'Testing' : 'Sending'} ${c.job.done}/${c.job.total}</span>` : `<b class="num">${A.fmt(c.today)}</b><span> / ${c.daily_limit} today</span>`}</div></a>`;
@@ -150,11 +153,23 @@ function emptyCampaigns() {
 function modeOpts(cur, name) {
   return `<div class="modeopts">${[['auto', 'Automatic', 'The robot sends each form. CAPTCHAs come to you.'], ['manual', 'Manual', 'You send each one from the Manual queue.']].map(([v, t, d]) => `<label class="opt sm ${cur === v ? 'on' : ''}"><input type="radio" name="${name}" value="${v}" ${cur === v ? 'checked' : ''}><div><b>${t}</b><span>${d}</span></div></label>`).join('')}</div>`;
 }
-/** Pick one or more sender profiles: one chip each, plus a New profile chip. key says where it lives ('nc' or 'settings'). */
-function senderPicker(sel, key) {
-  if (!OS.senders.length) return `<div class="spick-empty"><span class="help">No sender profile yet. Forms need your name, email and phone.</span><button type="button" class="btn" data-o="newsender">${A.ic('plus', 13)}Create a profile</button></div>`;
-  return `<div class="spick" data-spick="${key}" role="group" aria-label="Sender profiles">${OS.senders.map(s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}><span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span><i class="spck">${A.ic('check', 11)}</i></label>`; }).join('')}<button type="button" class="spchip spadd" data-o="newsender">${A.ic('plus', 14)}<span class="sptx"><b>New profile</b></span></button></div>
-    <span class="help" data-spickhelp="${key}">${spickHelp(sel.length)}</span>`;
+/** The business a picker shows: the one chosen, else the business of the first ticked profile, else the first business. */
+function pickerBiz(sel, chosen) {
+  const opts = byBusiness(OS.senders).filter(g => g.items.length || g.id != null);
+  const has = v => opts.some(g => String(g.id) === String(v));
+  if (chosen !== undefined && has(chosen)) return chosen;
+  const first = OS.senders.find(s => s.id === sel[0]);
+  if (first) return first.business_id && bizName(first.business_id) ? first.business_id : null;
+  return opts.find(g => g.items.length)?.id ?? opts[0]?.id ?? null;
+}
+/** Pick a business, then one or more of its sender profiles. key says where it lives ('nc' or 'settings'). */
+function senderPicker(sel, key, chosenBiz) {
+  const groups = byBusiness(OS.senders).filter(g => g.items.length || g.id != null);
+  const biz = pickerBiz(sel, chosenBiz), g = groups.find(x => String(x.id) === String(biz)) || { id: null, items: [] };
+  const bizRow = groups.length > 1 || !groups.length ? `<div class="bizpick" role="radiogroup" aria-label="Business">${groups.map(x => { const on = String(x.id) === String(biz); return `<button type="button" role="radio" aria-checked="${on}" class="bizopt ${on ? 'on' : ''}" data-pickbiz="${key}:${x.id ?? ''}"><i class="bizav">${A.esc(x.id == null ? '–' : bizInitials(x.name))}</i><span><b>${A.esc(x.name)}</b><small>${x.items.length ? `${x.items.length} profile${x.items.length === 1 ? '' : 's'}` : 'No profiles yet'}</small></span></button>`; }).join('')}</div>` : '';
+  const chips = g.items.map(s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}><span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span><i class="spck">${A.ic('check', 11)}</i></label>`; }).join('');
+  return `${bizRow}<div class="spick" data-spick="${key}" data-spbiz="${g.id ?? ''}" role="group" aria-label="Sender profiles">${chips}<button type="button" class="spchip spadd" data-o="newsender" ${g.id ? `data-bid="${g.id}"` : ''}>${A.ic('plus', 14)}<span class="sptx"><b>New ${g.id ? A.esc(bizName(g.id)) + ' ' : ''}profile</b></span></button></div>
+    <span class="help" data-spickhelp="${key}">${g.items.length ? spickHelp(sel.filter(id => g.items.some(s => s.id === id)).length) : 'This business has no sender profile yet. Forms need a name, email and phone.'}</span>`;
 }
 const spickHelp = n => (n > 1 ? `Leads are shared evenly between the ${n} profiles, so no single profile sends too many.` : 'Pick more than one to share the leads between them, so no single profile sends too many.');
 /** The ticked profiles, keeping the order they had (the first one is the main profile) and adding new ticks at the end. */
@@ -163,29 +178,42 @@ function pickedSenders(key, before = []) {
   return [...before.filter(x => on.includes(x)), ...on.filter(x => !before.includes(x))];
 }
 const hourOpts = (sel, from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${hourLbl(h)}</option>`).join('');
-/** New campaign: one screen with the name, sender profiles, forms per day and sending hours. The message comes next. */
+/** New campaign: name, business and who it sends as, then when it sends. The message comes next. */
 function newCampaignModal(then, st = {}) {
-  const sel = st.senders || (OS.senders[0] ? [OS.senders[0].id] : []);
+  NC.biz = pickerBiz(st.senders || [], st.biz);
+  const inBizSenders = OS.senders.filter(s => String(s.business_id && bizName(s.business_id) ? s.business_id : null) === String(NC.biz));
+  const sel = st.senders ? st.senders.filter(id => inBizSenders.some(s => s.id === id)) : (inBizSenders[0] ? [inBizSenders[0].id] : []);
   const days = st.weekdays ?? '12345';
   NC.order = [...sel];
+  const step = (n, title, sub) => `<div class="ncm-step"><span>${n}</span><div><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal ncm" data-stop role="dialog" aria-label="New campaign">
-    <div class="card-h"><div><h2>New campaign</h2><p>Next you write the message and add leads. You can change all of this later in Settings.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-h"><div><h2>New campaign</h2><p>Three quick choices. Next you write the message and add leads.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b ncm-b">
-      <div class="field"><label for="nc-name">Name</label><input class="input big" id="nc-name" placeholder="e.g. Roofers, missed calls" autocomplete="off" value="${A.esc(st.name || '')}"></div>
-      <div class="field"><span class="flabel">Sender profiles</span>${senderPicker(sel, 'nc')}</div>
-      <div class="ncm-grid">
-        <div class="field"><label for="nc-limit">Forms per day</label><div class="sset-suffix"><input class="input" id="nc-limit" type="number" min="1" max="2000" value="${st.daily_limit ?? 100}"><span>a day</span></div><span class="help">A new profile sends up to 100 a day in its first week, then more, to stay out of spam.</span></div>
-        <div class="field"><label>Sending hours <span class="opt-tag">Pacific</span></label><div class="sset-inline"><select class="input" id="nc-from" aria-label="From">${hourOpts(st.window_start ?? 8, 0, 23)}</select><span class="help">to</span><select class="input" id="nc-until" aria-label="Until">${hourOpts(st.window_end ?? 17, 1, 24)}</select></div></div>
-      </div>
-      <div class="field"><label>Sending days</label><div class="days" role="group" id="nc-days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button type="button" class="${days.includes(String(d)) ? 'on' : ''}" data-ncday="${d}" aria-pressed="${days.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
+      <section class="ncm-sec">${step(1, 'Name it')}<input class="input big" id="nc-name" placeholder="e.g. Painters in Texas, missed calls" autocomplete="off" value="${A.esc(st.name || '')}" aria-label="Campaign name"></section>
+      <section class="ncm-sec">${step(2, 'Who it’s from', 'Pick the business, then one or more of its profiles')}${senderPicker(sel, 'nc', NC.biz)}</section>
+      <section class="ncm-sec">${step(3, 'When it sends', 'Pacific time. Sends are spread across these hours.')}
+        <div class="ncm-when">
+          <div class="field"><label for="nc-limit">Forms per day</label><div class="sset-suffix"><input class="input" id="nc-limit" type="number" min="1" max="2000" value="${st.daily_limit ?? 100}"><span>a day</span></div></div>
+          <div class="field"><label>Hours</label><div class="sset-inline"><select class="input" id="nc-from" aria-label="From">${hourOpts(st.window_start ?? 8, 0, 23)}</select><span class="help">to</span><select class="input" id="nc-until" aria-label="Until">${hourOpts(st.window_end ?? 17, 1, 24)}</select></div></div>
+        </div>
+        <div class="field"><label>Days</label><div class="days" role="group" id="nc-days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button type="button" class="${days.includes(String(d)) ? 'on' : ''}" data-ncday="${d}" aria-pressed="${days.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
+        <span class="help">A new profile sends up to 100 a day in its first week, then more, to stay out of spam.</span>
+      </section>
       <div class="help" id="nc-err" style="color:var(--bad)"></div></div>
-    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="newcampok">Create campaign ${A.ic('arrow', 13)}</button></div></div></div>`;
+    <div class="ncm-foot"><span class="ncm-sum" id="nc-sum">${ncSummary()}</span><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="newcampok">Create campaign ${A.ic('arrow', 13)}</button></div></div></div>`;
   newCampaignModal.then = then;
   setTimeout(() => (st.name ? null : A.$('#nc-name')?.focus()), 0);
 }
+const ncSum = () => { const el = A.$('#nc-sum'); if (el) el.innerHTML = ncSummary(); };
+/** One line under the form: who, how many a day, when. */
+function ncSummary() {
+  const st = A.$('#nc-limit') ? ncState() : { senders: NC.order, daily_limit: 100, window_start: 8, window_end: 17, weekdays: '12345' };
+  const who = st.senders.map(id => OS.senders.find(s => s.id === id)).filter(Boolean);
+  return `${who.length ? `Sends as <b>${A.esc(who.map(s => s.first_name + ' ' + s.last_name).join(', '))}</b>` : 'No profile picked yet'}${NC.biz ? ` · ${A.esc(bizName(NC.biz))}` : ''} · ${A.fmt(st.daily_limit || 0)} a day · ${A.esc(schedLbl({ weekdays: st.weekdays, window_start: st.window_start, window_end: st.window_end }))}`;
+}
 /** What's typed in the New campaign form, so it can be shown again after making a sender profile. */
 function ncState() {
-  return { name: A.$('#nc-name').value, senders: pickedSenders('nc', NC.order), daily_limit: +A.$('#nc-limit').value, window_start: +A.$('#nc-from').value, window_end: +A.$('#nc-until').value,
+  return { name: A.$('#nc-name').value, biz: NC.biz, senders: pickedSenders('nc', NC.order), daily_limit: +A.$('#nc-limit').value, window_start: +A.$('#nc-from').value, window_end: +A.$('#nc-until').value,
     weekdays: [...document.querySelectorAll('[data-ncday].on')].map(x => x.dataset.ncday).sort().join('') };
 }
 const NC = { order: [] };
@@ -209,14 +237,18 @@ async function createCampaign() {
 /* ------------------------------------------------------------------ campaign page */
 const cp = id => (CP[id] ||= { tab: 'leads', filter: 'all', items: null, more: false, prevJob: null, previewIdx: 0, previewMode: 'text' });
 function campaignView(arg) {
+  // Profiles and businesses come with the overview: wait for it, so a campaign never looks like its profile was removed.
+  if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'campaign' && A.render()); return loading(); }
   const id = +arg, c = OS.campaigns.find(x => x.id === id);
   if (!c) { A.api('GET', `/api/campaigns/${id}`).then(r => { upsertCampaign(r.campaign); A.render(); }).catch(() => { location.hash = '#campaigns'; }); return loading(); }
   const P = cp(id);
   return `<div class="chead">
-      <div><a class="back" href="#campaigns">${A.ic('back', 14)}Campaigns</a><h1>${A.esc(c.name)}</h1><div class="meta">${cmeta(c)}</div></div>
+      <div><a class="back" href="#campaigns">${A.ic('back', 14)}Campaigns</a>${campBiz(c) ? `<div class="cbiz"><i class="bizav">${A.esc(bizInitials(bizName(campBiz(c))))}</i>${A.esc(bizName(campBiz(c)))}</div>` : ''}<h1>${A.esc(c.name)}</h1><div class="meta">${cmeta(c)}</div></div>
       <div class="row" id="c-actions">${actionsHTML(c)}</div></div>
     <div id="c-banner">${bannerHTML(c)}</div>
+    ${senderGone(c) ? `<div class="jbanner bad">${A.ic('alert', 16)}<div><b>This campaign’s sender profile was removed</b><span>It won’t send until you pick a profile. Choose a business and profile in Settings.</span></div><button class="btn sm" data-ctab="settings">Open Settings</button></div>` : ''}
     ${c.status === 'draft' ? `<div id="c-ready">${readyHTML(c)}</div>` : ''}
+    <div class="card cprog" id="c-prog" ${c.counts.total ? '' : 'hidden'}>${progHTML(c)}</div>
     <div class="card ministats ostats" id="c-stats">${statsHTML(c)}</div>
     <div class="ctabs" role="tablist">${[['message', c.steps && c.steps.length ? `Message <span class="n num">${c.steps.length + 1} steps</span>` : 'Message'], ['leads', 'Leads', c.counts.total], ['settings', 'Settings']].map(([k, l, n]) => `<button role="tab" aria-selected="${P.tab === k}" class="${P.tab === k ? 'on' : ''}" data-ctab="${k}">${l}${n != null ? ` <span class="n num">${A.fmt(n)}</span>` : ''}</button>`).join('')}</div>
     <div id="c-tab">${tabHTML(c)}</div>`;
@@ -241,6 +273,16 @@ function actionsHTML(c) {
   return `${canTest ? `<button class="btn" data-o="test" title="Fills up to 10 forms and stops before pressing send">${A.ic('check', 14)}Test run</button>` : ''}<button class="btn primary" data-o="start">${A.ic('play', 13)}${c.status === 'paused' ? 'Resume' : 'Start campaign'}</button>`;
 }
 const CMENU = { open: false };
+/** One bar for the whole campaign: contacted, waiting for you, couldn't send, still queued. */
+function progHTML(c) {
+  const n = c.counts, tot = n.total || 0, done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending;
+  const seg = (v, col) => v ? `<i style="width:${(v / Math.max(1, tot) * 100).toFixed(2)}%;background:${col}"></i>` : '';
+  const key = (v, col, l) => v ? `<span><i style="background:${col}"></i>${A.fmt(v)} ${l}</span>` : '';
+  if (!tot) return `<div class="cprog-t"><b>No leads yet</b><button class="linkbtn" data-o="addleads">${A.ic('plus', 13)}Add leads</button></div>`;
+  return `<div class="cprog-t"><b><span class="num">${A.fmt(done)}</span> of <span class="num">${A.fmt(tot)}</span> contacted</b><span class="num">${Math.round(done / tot * 100)}%</span></div>
+    <div class="seg cprog-bar">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(queued, 'color-mix(in srgb,var(--ink) 22%,transparent)')}${seg(bad, 'var(--bad)')}</div>
+    <div class="cprog-k">${key(done, 'var(--ok)', 'contacted')}${key(n.manual, 'var(--manual)', 'need you')}${key(queued, 'color-mix(in srgb,var(--ink) 22%,transparent)', 'queued')}${key(bad, 'var(--bad)', 'skipped or failed')}</div>`;
+}
 function statsHTML(c) {
   const n = c.counts;
   return `<div><span>Queued</span><b class="num">${A.fmt(n.queued + n.sending)}</b></div><div><span>Sent</span><b class="num" style="color:var(--ok)">${A.fmt(contacted(c))}</b>${n.submitted ? `<button class="linkbtn muted" data-o="reviewnoconf" style="font-size:11.5px;text-align:left">${A.fmt(n.submitted)} without confirmation · Review</button>` : ''}</div>
@@ -298,11 +340,12 @@ function itemsHTML(c) {
   const P = cp(c.id);
   if (!P.items) { if (!P.req || P.reqDone === P.req) loadItems(c.id); return `<div class="empty"><span class="spin"></span></div>`; }
   if (!P.items.length) return `<div class="empty"><b>Nothing here</b>No leads match this filter.</div>`;
-  return `<div id="o-sel">${selBar(c)}</div><div class="oitems"><div class="oi oi-h"><div>Business</div><div>Result</div><div>Test run</div><div>When</div><div></div></div>${P.items.map(it => itemRow(it)).join('')}</div>
+  const noTest = !P.items.some(i => i.test_status);
+  return `<div id="o-sel">${selBar(c)}</div><div class="oitems ${noTest ? 'notest' : ''}"><div class="oi oi-h"><div>Business</div><div>Result</div><div>Test run</div><div>When</div><div></div></div>${P.items.map(it => itemRow(it)).join('')}</div>
     ${P.more ? `<div class="omore" id="o-more"><button class="btn ghost sm" data-o="moreitems">Show more</button></div>` : ''}`;
 }
 function itemRow(it, withCampaign = false) {
-  const reason = it.status === 'sent' ? it.evidence : it.status === 'submitted' ? reasonText(it.reason || 'sent-no-confirmation') : ['manual', 'failed', 'skipped'].includes(it.status) ? reasonText(it.reason) : '';
+  const reason = it.status === 'manual' && it.reason === 'manual' ? '' : it.status === 'sent' ? it.evidence : it.status === 'submitted' ? reasonText(it.reason || 'sent-no-confirmation') : ['manual', 'failed', 'skipped'].includes(it.status) ? reasonText(it.reason) : '';
   const test = it.test_status ? `<span class="dtag ${it.test_status === 'ready' ? 'okt' : it.test_status === 'manual' ? 'mant' : 'badt'}" title="${A.esc(reasonText(it.test_reason) || it.evidence || '')}">${it.test_status === 'ready' ? 'Ready' : it.test_status === 'manual' ? 'Needs you' : 'Failed'}</span>${it.test_reason ? `<small>${A.esc(reasonText(it.test_reason))}</small>` : ''}` : '<span class="faint">—</span>';
   const when = it.sent_at || it.updated_at;
   const form = it.form_url || it.website;
@@ -537,7 +580,7 @@ function settingsTab(c) {
     <div class="sset-top"><span class="help">Changes save automatically</span><span class="help" id="s-save"></span></div>
     ${sec('Basics', 'Name and who it\'s sent from.', `
       <div class="field"><label for="s-name">Campaign name</label><input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80"></div>
-      <div class="field"><span class="flabel">Sender profiles</span>${senderPicker(campSenderIds(c), 'settings')}</div>`)}
+      <div class="field"><span class="flabel">Business and sender profiles</span>${senderPicker(campSenderIds(c), 'settings', cp(c.id).biz)}</div>`)}
     ${sec('How it sends', 'The robot, or you from the Manual queue.', modeOpts(c.mode || 'auto', 'smode'))}
     ${c.mode === 'manual' ? '' : sec('Schedule', 'Pacific time. Sends are spread across these hours.', `
       <div class="sset-sched">
@@ -558,7 +601,8 @@ async function saveSetting(c, patch) {
 }
 function refreshCampaignChrome(c) {
   const set = (sel, html) => { const el = A.$(sel); if (el) el.innerHTML = html; };
-  set('#c-actions', actionsHTML(c)); set('#c-banner', bannerHTML(c)); set('#c-stats', statsHTML(c)); set('#c-ready', readyHTML(c));
+  set('#c-actions', actionsHTML(c)); set('#c-banner', bannerHTML(c)); set('#c-stats', statsHTML(c)); set('#c-prog', progHTML(c));
+  const pg = A.$('#c-prog'); if (pg) pg.hidden = !c.counts.total; set('#c-ready', readyHTML(c));
   const meta = document.querySelector('.chead .meta'); if (meta) meta.innerHTML = cmeta(c);
   const h = document.querySelector('.chead h1'); if (h) h.textContent = c.name;
   document.querySelectorAll('.ctabs [data-ctab="leads"] .n').forEach(n => { n.textContent = A.fmt(c.counts.total); });
@@ -1009,37 +1053,61 @@ async function mqBulk(act) {
 /* ------------------------------------------------------------------ messages: notes for drafting outreach */
 const NT = { notes: [], loaded: false, sel: null, q: '', tag: 'all' };
 const NOTE_TAGS = [['idea', 'Idea', 'var(--info)'], ['draft', 'Draft', 'var(--warn)'], ['ready', 'Ready', 'var(--ok)'], ['flow', 'Flow', 'var(--manual)']];
+/* Businesses: the brands you do outreach for. Sender profiles and Playbook notes are grouped by them. */
+const bizName = id => (OS.businesses || []).find(b => b.id === id)?.name || '';
+const bizInitials = name => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+/** Each business with its items, then the items that have none (only when there are some). */
+function byBusiness(items) {
+  const out = (OS.businesses || []).map(b => ({ id: b.id, name: b.name, items: items.filter(x => x.business_id === b.id) }));
+  const none = items.filter(x => !x.business_id || !bizName(x.business_id));
+  if (none.length) out.push({ id: null, name: 'No business', items: none });
+  return out;
+}
 const byOrder = (a, z) => (z.pinned - a.pinned) || (a.position - z.position) || (z.id - a.id);
 const tagOf = k => NOTE_TAGS.find(t => t[0] === k) || NOTE_TAGS[0];
 async function loadNotes() { try { NT.notes = (await A.api('GET', '/api/notes')).notes; NT.loaded = true; if (NT.sel == null && NT.notes[0]) NT.sel = NT.notes[0].id; if (A.currentView() === 'playbook') A.render(); } catch (e) { A.toast(e.message, 'alert'); } }
-const ntFiltered = () => { const q = NT.q.trim().toLowerCase(); return NT.notes.filter(n => (NT.tag === 'all' || n.tag === NT.tag) && (!q || `${n.title} ${n.subject} ${n.body}`.toLowerCase().includes(q))); };
+const inBiz = n => NT.biz === 'all' || (NT.biz === 'none' ? !n.business_id || !bizName(n.business_id) : n.business_id === +NT.biz);
+const ntFiltered = () => { const q = NT.q.trim().toLowerCase(); return NT.notes.filter(n => inBiz(n) && (NT.tag === 'all' || n.tag === NT.tag) && (!q || `${n.title} ${n.subject} ${n.body}`.toLowerCase().includes(q))); };
 // A slight, stable tilt per note so the board looks like real paper.
 const tilt = id => (((id * 37) % 7) - 3) * 0.55;
 function messagesView() {
+  if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'playbook' && A.render()); return loading(); }
   if (!NT.loaded) { loadNotes(); return loading(); }
+  NT.biz ||= 'all';
   const list = ntFiltered();
   return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Playbook</h1><p>Your outreach playbook: angles, message drafts and follow-up flows. When one's ready, send it to a campaign in one click.</p></div>
     <div class="row"><button class="btn primary" data-o="newnote">${A.ic('plus')}New note</button></div></div>
-  ${NT.notes.length ? `<div class="desk-bar"><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search notes" value="${A.esc(NT.q)}" autocomplete="off"></div>
+  ${NT.notes.length ? `<div class="biztabs" id="nt-biz-tabs">${ntBizTabs()}</div><div class="desk-bar"><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search notes" value="${A.esc(NT.q)}" autocomplete="off"></div>
       <div class="tabs" id="nt-tabs">${ntTabs()}</div></div>
-    <div class="desk" id="nt-list">${ntList()}</div>`
+    <div id="nt-list">${ntList()}</div>`
   : `<div class="desk desk-empty">
       <button class="paper paper-new" data-o="newnote" style="--tilt:-1.5deg"><span class="tape" style="--tape:var(--accent)"></span><b class="hand">A blank page</b><span>Start from scratch</span></button>
       ${[['Missed calls angle', 'idea', 'When a homeowner calls and nobody picks up, they call the next contractor…'], ['Website refresh pitch', 'draft', 'I spotted a few quick wins on your website that could bring you more calls…'], ['3-touch follow-up flow', 'flow', 'Day 1: contact form, website angle\nDay 4: follow-up\nDay 9: last touch']].map(([t, g, b], i) => `<button class="paper" data-o="newnote" data-title="${t}" data-ntype="${g}" data-body="${A.esc(b)}" style="--tilt:${[1.2, -0.8, 1.6][i]}deg"><span class="tape" style="--tape:${tagOf(g)[2]}"></span><b class="hand">${t}</b><p>${A.esc(b)}</p><span class="stamp" style="--c:${tagOf(g)[2]}">${tagOf(g)[1]}</span></button>`).join('')}
     </div><p class="help" style="text-align:center;margin-top:-6px">Pick a starter or a blank page. Merge tags like [Company Name] work here too.</p>`}`;
 }
-const ntTabs = () => [['all', 'All'], ...NOTE_TAGS].map(([k, l]) => `<button class="${NT.tag === k ? 'on' : ''}" data-nttag="${k}">${l}<span class="n">${k === 'all' ? NT.notes.length : NT.notes.filter(n => n.tag === k).length}</span></button>`).join('');
+const ntTabs = () => { const pool = NT.notes.filter(inBiz); return [['all', 'All'], ...NOTE_TAGS].map(([k, l]) => `<button class="${NT.tag === k ? 'on' : ''}" data-nttag="${k}">${l}<span class="n">${k === 'all' ? pool.length : pool.filter(n => n.tag === k).length}</span></button>`).join(''); };
+/** Business tabs over the board: all notes grouped by business, or one business's notes. */
+function ntBizTabs() {
+  const groups = byBusiness(NT.notes);
+  return [`<button class="biztab ${NT.biz === 'all' ? 'on' : ''}" data-ntbiz="all"><b>All businesses</b><span class="n">${NT.notes.length}</span></button>`,
+    ...groups.map(g => { const k = g.id == null ? 'none' : String(g.id); return `<button class="biztab ${String(NT.biz) === k ? 'on' : ''}" data-ntbiz="${k}"><i class="bizav">${A.esc(g.id == null ? '–' : bizInitials(g.name))}</i><b>${A.esc(g.name)}</b><span class="n">${g.items.length}</span></button>`; })].join('');
+}
 function ntList() {
-  setTimeout(() => { const t = A.$('#nt-tabs'); if (t) t.innerHTML = ntTabs(); }, 0);   // stage counts follow every change
+  setTimeout(() => { const t = A.$('#nt-tabs'); if (t) t.innerHTML = ntTabs(); const bt = A.$('#nt-biz-tabs'); if (bt) bt.innerHTML = ntBizTabs(); }, 0);   // counts follow every change
   const list = ntFiltered();
-  if (!list.length) return `<div class="empty" style="grid-column:1/-1"><b>No notes match</b>Try another word or stage.</div>`;
-  return `<button class="paper paper-new" data-o="newnote" style="--tilt:0deg"><span class="plus">${A.ic('plus', 22)}</span><b class="hand">New note</b></button>` + list.map(n => { const [, l, c] = tagOf(n.tag);
+  const paper = n => { const [, l, c] = tagOf(n.tag);
     return `<button class="paper ${n.pinned ? 'pinned' : ''}" data-note="${n.id}" title="Click to open · drag to reorder" style="--tilt:${tilt(n.id)}deg">${n.pinned ? '<span class="pin"></span>' : `<span class="tape" style="--tape:${c}"></span>`}
       <b class="hand">${A.esc(n.title || 'Untitled')}</b>
       ${n.subject ? `<i class="psubj">${A.esc(n.subject)}</i>` : ''}
       <p>${A.esc((n.body || '').slice(0, 260)) || '<span class="faint">Empty page</span>'}</p>
       ${n.memo ? `<span class="pmemo">${A.esc(n.memo.slice(0, 70))}</span>` : ''}
-      <span class="pfoot"><span class="stamp" style="--c:${c}">${l}</span><small>${A.esc(A.whenPT(n.updated_at).replace(' PT', '').replace(/^Today, /, ''))}</small></span></button>`; }).join('');
+      <span class="pfoot"><span class="stamp" style="--c:${c}">${l}</span><small>${A.esc(A.whenPT(n.updated_at).replace(' PT', '').replace(/^Today, /, ''))}</small></span></button>`; };
+  const newTile = bid => `<button class="paper paper-new" data-o="newnote" ${bid ? `data-bid="${bid}"` : ''} style="--tilt:0deg"><span class="plus">${A.ic('plus', 22)}</span><b class="hand">New note</b></button>`;
+  if (!list.length) return `<div class="desk">${NT.biz !== 'all' && NT.biz !== 'none' && !NT.q && NT.tag === 'all' ? newTile(NT.biz) : ''}<div class="empty" style="grid-column:1/-1"><b>No notes ${NT.q || NT.tag !== 'all' ? 'match' : 'here yet'}</b>${NT.q || NT.tag !== 'all' ? 'Try another word or stage.' : 'Write the first one for this business.'}</div></div>`;
+  if (NT.biz !== 'all') return `<div class="desk">${newTile(NT.biz === 'none' ? '' : NT.biz)}${list.map(paper).join('')}</div>`;
+  // All businesses: one section per business, so each brand's angles stay together.
+  return byBusiness(list).filter(g => g.items.length || g.id != null).map(g => `<section class="nt-sec"><div class="nt-sec-h"><i class="bizav">${A.esc(g.id == null ? '–' : bizInitials(g.name))}</i><h3>${A.esc(g.name)}</h3><span class="n">${g.items.length} note${g.items.length === 1 ? '' : 's'}</span></div>
+    ${g.items.length ? `<div class="desk">${g.id != null ? newTile(g.id) : ''}${g.items.map(paper).join('')}</div>` : `<div class="nt-empty"><span>No notes for ${A.esc(g.name)} yet.</span><button class="linkbtn" data-o="newnote" data-bid="${g.id}">${A.ic('plus', 13)}New note</button></div>`}</section>`).join('');
 }
 function ntEditor() {
   const n = NT.notes.find(x => x.id === NT.sel); if (!n) return '';
@@ -1058,6 +1126,7 @@ function ntEditor() {
     </div>
     <div class="sticky" style="--tilt:${tilt(n.id + 3) + 2}deg"><span class="sticky-h hand">Notes</span><textarea id="nt-memo" class="hand" placeholder="The angle, who it's for, what worked…">${A.esc(n.memo || '')}</textarea></div>
     <div class="sheet-bar">
+      <select class="input nt-biz" id="nt-biz" aria-label="Business"><option value="">No business</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${n.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select>
       <div class="stamps">${NOTE_TAGS.map(([k, l, c]) => `<button class="stamp ${n.tag === k ? 'on' : ''}" style="--c:${c}" data-notetag="${k}">${l}</button>`).join('')}</div>
       <div class="row" style="gap:6px"><button class="iconbtn" data-o="pinnote" title="${n.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="Pin">${n.pinned ? '📌' : '📍'}</button><button class="iconbtn" data-o="delnote" title="Delete" aria-label="Delete note">${A.ic('trash', 15)}</button><button class="btn" data-o="notecopy">${A.ic('copy', 14)}Copy</button><button class="btn primary" data-o="notetocamp" ${n.body.trim() ? '' : 'disabled'}>${A.ic('campaigns', 14)}Use in a campaign</button></div>
     </div></div></div>`;
@@ -1114,7 +1183,7 @@ function ntPointerMove(e) {
   }
   ntDrag.ghost.style.transform = `translate(${e.clientX - ntDrag.offX}px, ${e.clientY - ntDrag.offY}px) rotate(2.5deg) scale(1.04)`;
   const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('.desk .paper[data-note]');
-  if (over && over !== ntDrag.card) { const r = over.getBoundingClientRect(); over.parentNode.insertBefore(ntDrag.card, e.clientX > r.left + r.width / 2 ? over.nextSibling : over); }
+  if (over && over !== ntDrag.card && over.parentNode === ntDrag.card.parentNode) { const r = over.getBoundingClientRect(); over.parentNode.insertBefore(ntDrag.card, e.clientX > r.left + r.width / 2 ? over.nextSibling : over); }
   const edge = 70; if (e.clientY < edge) scrollBy(0, -12); else if (e.clientY > innerHeight - edge) scrollBy(0, 12);
 }
 async function ntPointerUp() {
@@ -1160,15 +1229,36 @@ function sendersView() {
       </div>
     </article>`;
   };
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>Who your messages come from. The robot types these details into every contact form it fills.</p></div>
-    <div class="row"><button class="btn primary" data-o="newsender">${A.ic('plus')}New profile</button></div></div>
+  const groups = byBusiness(OS.senders);
+  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>Who your messages come from, grouped by business. The robot types these details into every contact form it fills.</p></div>
+    <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}New business</button><button class="btn primary" data-o="newsender">${A.ic('plus')}New profile</button></div></div>
   <div class="spc-how">
     <div><span class="spc-hi">${A.ic('check', 14)}</span><b>Always sent</b><small>Name, email and phone</small></div>
     <div><span class="spc-hi">${A.ic('building', 14)}</span><b>When a form asks</b><small>Company, website and address</small></div>
     <div><span class="spc-hi">${A.ic('shield', 14)}</span><b>Never blank</b><small>Empty fields get a safe default, marked <em>auto</em></small></div>
   </div>
-  <div class="spcs">${OS.senders.map(card).join('')}
-    <button class="spc spc-add" data-o="newsender"><span class="spc-plus">${A.ic('plus', 20)}</span><b>New profile</b><span>Another name or brand to send as</span></button></div>`;
+  ${groups.map(g => `<section class="bizsec">
+    <div class="bizsec-h"><i class="bizav lg">${A.esc(g.id == null ? '–' : bizInitials(g.name))}</i><div><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}` : 'No profiles yet'}${g.id != null ? ` · ${OS.campaigns.filter(c => c.status !== 'archived' && campSenderIds(c).some(id => OS.senders.find(x => x.id === id)?.business_id === g.id)).length} campaigns` : ''}</span></div>
+      ${g.id != null ? `<div class="bizsec-a"><button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">${A.ic('edit', 13)}Rename</button>${g.items.length ? '' : `<button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">${A.ic('trash', 13)}Delete</button>`}</div>` : ''}</div>
+    <div class="spcs">${g.items.map(card).join('')}
+      ${g.id != null ? `<button class="spc spc-add" data-o="newsender" data-bid="${g.id}"><span class="spc-plus">${A.ic('plus', 20)}</span><b>New ${A.esc(g.name)} profile</b><span>Another name to send as</span></button>` : ''}</div></section>`).join('')}
+  ${groups.length ? '' : `<div class="card"><div class="empty"><b>No businesses yet</b>Add the business you do outreach for, then its sender profiles.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}New business</button></div></div></div>`}`;
+}
+/** Name a new business, or rename one. */
+function bizModal(bz = null) {
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="${bz ? 'Rename business' : 'New business'}" style="max-width:420px">
+    <div class="card-h"><div><h2>${bz ? 'Rename business' : 'New business'}</h2><p>${bz ? 'Its profiles, notes and campaigns stay as they are.' : 'A brand you do outreach for. Its sender profiles and Playbook notes are kept together.'}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b"><div class="field"><label for="bz-name">Business name</label><input class="input big" id="bz-name" value="${A.esc(bz ? bz.name : '')}" placeholder="e.g. HomePros10" maxlength="60" autocomplete="off"></div><div class="help" id="bz-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="savebiz" data-bid="${bz ? bz.id : ''}">${bz ? 'Save' : 'Add business'}</button></div></div></div>`;
+  setTimeout(() => { const i = A.$('#bz-name'); i?.focus(); i?.select(); }, 0);
+}
+async function saveBiz(id) {
+  const name = A.$('#bz-name').value.trim(), btn = document.querySelector('[data-o="savebiz"]'); btn.disabled = true;
+  try {
+    const r = await A.api(id ? 'PUT' : 'POST', id ? `/api/businesses/${id}` : '/api/businesses', { name });
+    const i = OS.businesses.findIndex(x => x.id === r.business.id); if (i >= 0) OS.businesses[i] = r.business; else OS.businesses.push(r.business);
+    A.closeOverlay(); A.toast(id ? 'Business renamed' : 'Business added'); A.render();
+  } catch (e) { A.$('#bz-err').textContent = e.message; btn.disabled = false; }
 }
 const fbHint = (k, s) => SENDER_FALLBACKS[k] ? SENDER_FALLBACKS[k].hint(s) : '';
 function senderDrawer(s = {}, onSaved) {
@@ -1179,6 +1269,7 @@ function senderDrawer(s = {}, onSaved) {
   };
   A.$('#overlay').innerHTML = `<div class="scrim" data-act="close"><div class="drawer" data-stop role="dialog" aria-label="Sender profile">
     <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">No business</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div></section>
     <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
     <section><h5>Your business</h5>${f('company', 'Company')}${f('website', 'Website')}</section>
     <section><h5>Address</h5><span class="help" style="margin-top:-4px">Only typed in when a form asks for an address. Leave it empty and each form gets the city, state and ZIP of the business you're contacting, so you look local. The street is a placeholder.</span>${f('address', 'Street')}<div class="fsrow2">${f('city', 'City')}${f('state', 'State')}</div>${f('zip', 'ZIP code')}</section>
@@ -1192,6 +1283,7 @@ function senderDrawer(s = {}, onSaved) {
 }
 async function saveSender(id) {
   const b = {}; for (const k of ['first_name', 'last_name', 'email', 'phone', 'company', 'website', 'address', 'city', 'state', 'zip', 'label']) b[k] = A.$('#sp-' + k).value;
+  b.business_id = +A.$('#sp-business_id').value || null;
   const btn = document.querySelector('[data-o="savesender"]'); btn.disabled = true;
   try {
     const r = await A.api(id ? 'PUT' : 'POST', id ? `/api/senders/${id}` : '/api/senders', b);
@@ -1248,7 +1340,14 @@ async function onClick(e) {
   const pvn = t.closest('[data-pvnav]');
   if (pvn) { const c = curCampaign(); cp(c.id).previewIdx += +pvn.dataset.pvnav; renderPreview(c); return; }
   const ncd = t.closest('[data-ncday]');
-  if (ncd) { ncd.classList.toggle('on'); ncd.setAttribute('aria-pressed', ncd.classList.contains('on')); return; }
+  if (ncd) { ncd.classList.toggle('on'); ncd.setAttribute('aria-pressed', ncd.classList.contains('on')); ncSum(); return; }
+  const pb = t.closest('[data-pickbiz]');
+  if (pb) {
+    const [key, id] = pb.dataset.pickbiz.split(':'), biz = id ? +id : null;
+    if (key === 'nc') { const st = ncState(); newCampaignModal(newCampaignModal.then, { ...st, biz, senders: undefined }); ncSum(); return; }
+    const c = curCampaign(); if (c) { cp(c.id).biz = biz; A.$('#c-tab').innerHTML = tabHTML(c); }
+    return;
+  }
   const day = t.closest('[data-day]');
   if (day) { const c = curCampaign(); const set = new Set(c.weekdays); const d = day.dataset.day; set.has(d) ? set.delete(d) : set.add(d); if (!set.size) { A.toast('Keep at least one sending day.', 'alert'); return; } day.classList.toggle('on'); saveSetting(c, { weekdays: [...set].join('') }); return; }
   const chk = t.closest('[data-mqchk]');
@@ -1270,6 +1369,8 @@ async function onClick(e) {
   if (mqa) { MQ.more = false; mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
   const nrow = t.closest('[data-note]');
   if (nrow) { if (ntDrag.justDropped) return; await ntFlush(); openNote(+nrow.dataset.note); return; }
+  const ntb = t.closest('[data-ntbiz]');
+  if (ntb) { NT.biz = ntb.dataset.ntbiz; NT.tag = 'all'; A.$('#nt-list').innerHTML = ntList(); return; }
   const ntg = t.closest('[data-nttag]');
   if (ntg) { NT.tag = ntg.dataset.nttag; A.render(); return; }
   const ntt = t.closest('[data-notetag]');
@@ -1289,10 +1390,15 @@ async function onClick(e) {
     case 'newcampok': createCampaign(); break;
     case 'newsender': {
       // From the New campaign form: make the profile, then show the form again with it ticked.
-      if (A.$('#nc-name')) { const st = ncState(), then = newCampaignModal.then; senderDrawer({}, s => { NC.order = [...st.senders, s.id]; newCampaignModal(then, { ...st, senders: NC.order }); }); break; }
-      senderDrawer({}, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { senders: [...campSenderIds(c), s.id] }).then(() => A.render())) : null); break;
+      const nb = { business_id: +b.dataset.bid || null };
+      if (A.$('#nc-name')) { const st = ncState(), then = newCampaignModal.then; senderDrawer(nb, s => { NC.order = [...st.senders, s.id]; newCampaignModal(then, { ...st, senders: NC.order }); }); break; }
+      senderDrawer(nb, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { senders: [...campSenderIds(c), s.id] }).then(() => A.render())) : null); break;
     }
     case 'addvariant': await variantOp(c, 'add'); break;
+    case 'newbiz': bizModal(); break;
+    case 'renamebiz': bizModal(OS.businesses.find(x => x.id === +b.dataset.bid)); break;
+    case 'savebiz': await saveBiz(+b.dataset.bid || null); break;
+    case 'delbiz': try { await A.api('DELETE', `/api/businesses/${+b.dataset.bid}`); OS.businesses = OS.businesses.filter(x => x.id !== +b.dataset.bid); A.render(); A.toast('Business deleted'); } catch (err) { A.toast(err.message, 'alert'); } break;
     case 'mqmore': MQ.more = !MQ.more; mqRender(['detail']); break;
     case 'selall': { const P = cp(c.id); P.sel = new Set((P.items || []).filter(i => SENT.includes(i.status)).map(i => i.id)); A.$('#c-items').innerHTML = itemsHTML(c); break; }
     case 'selnone': cp(c.id).sel = new Set(); A.$('#c-items').innerHTML = itemsHTML(c); break;
@@ -1405,7 +1511,8 @@ async function onClick(e) {
     case 'previewfile': { const P = cp(c.id); P.tab = 'message'; P.previewMode = 'file'; A.render(); setTimeout(() => document.querySelector('.pvcard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100); break; }
     case 'reviewnoconf': { const P = cp(c.id); P.tab = 'leads'; P.filter = 'noconf'; P.items = null; A.render(); break; }
     case 'newnote': {
-      try { const r = await A.api('POST', '/api/notes', { title: b.dataset.title || '', tag: b.dataset.ntype || 'idea', body: b.dataset.body || '' }); NT.notes.unshift(r.note); NT.notes.sort(byOrder); NT.tag = 'all'; NT.q = ''; A.render(); openNote(r.note.id); setTimeout(() => (b.dataset.title ? A.$('#nt-body') : A.$('#nt-title'))?.focus(), 0); }
+      const bid = b.dataset.bid || (NT.biz && NT.biz !== 'all' && NT.biz !== 'none' ? NT.biz : (OS.businesses || []).length === 1 ? OS.businesses[0].id : '');
+      try { const r = await A.api('POST', '/api/notes', { title: b.dataset.title || '', tag: b.dataset.ntype || 'idea', body: b.dataset.body || '', business_id: +bid || null }); NT.notes.unshift(r.note); NT.notes.sort(byOrder); NT.tag = 'all'; NT.q = ''; A.render(); openNote(r.note.id); setTimeout(() => (b.dataset.title ? A.$('#nt-body') : A.$('#nt-title'))?.focus(), 0); }
       catch (err) { A.toast(err.message, 'alert'); }
       break;
     }
@@ -1536,6 +1643,7 @@ function insertTag(tag) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 function onInput(e) {
+  if (['nc-limit', 'nc-from', 'nc-until'].includes(e.target.id)) ncSum();
   const t = e.target, c = curCampaign();
   if (c && t.id === 'st-ch') { const st = c.steps.find(x => x.step === cp(c.id).step); queueSteps(c, true); st.channel = t.value; A.$('#c-tab').innerHTML = tabHTML(c); try { renderPreview(c); } catch { /* task preview */ } return; }
   if (c && t.id === 'st-body' && A.$('#st-count')) A.$('#st-count').textContent = `${t.value.length} / 160 characters${t.value.length > 160 ? ` (${Math.ceil(t.value.length / 153)} texts)` : ' (one text)'}`;
@@ -1568,12 +1676,14 @@ function onFocus(e) { if (e.target.dataset && e.target.dataset.msave !== undefin
 function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
+  if (['nc-from', 'nc-until'].includes(t.id)) { ncSum(); return; }
+  if (t.id === 'nt-biz') { const n = NT.notes.find(x => x.id === NT.sel); if (n) { n.business_id = +t.value || null; ntFlush({ business_id: n.business_id }); } return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
   if (t.name === 'accamp') { AC.cid = +t.value; AC.summary = null; acModal(); acSummary(); return; }
   const pick = t.closest && t.closest('[data-spick]');
   if (pick) {
     const key = pick.dataset.spick; t.closest('.spchip')?.classList.toggle('on', t.checked);
-    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); const h = A.$('[data-spickhelp="nc"]'); if (h) h.textContent = spickHelp(NC.order.length); return; }
+    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); const h = A.$('[data-spickhelp="nc"]'); if (h) h.textContent = spickHelp(NC.order.length); ncSum(); return; }
     if (key === 'settings' && c) {
       const next = pickedSenders('settings', campSenderIds(c));
       if (!next.length) { t.checked = true; t.closest('.spchip')?.classList.add('on'); A.toast('Keep at least one sender profile.', 'alert'); return; }

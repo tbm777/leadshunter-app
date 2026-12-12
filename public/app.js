@@ -506,7 +506,7 @@ function renderSel() {
   const cb = $('#cb-all'); if (cb) cb.className = 'cb ' + (allIn ? 'on' : n ? 'part' : '');
   const inMyList = L$.F.src.size === 1 && String([...L$.F.src][0])[0] === 'l';
   $('#lf-selbar').innerHTML = n ? `<div class="selbar"><b class="num">${fmt(n)} selected</b>${!allIn && m > n ? `<button class="linkbtn" data-act="selall">Select all ${fmt(m)}</button>` : ''}<button class="linkbtn muted" data-act="clearsel">Clear</button>
-    <div class="selacts"><button class="btn sm primary" data-act="addcamp">${ic('campaigns', 14)}Add to campaign</button><button class="btn sm" data-act="addlist">${ic('leads', 14)}Add to list</button>${inMyList ? `<button class="btn sm ghost" data-act="rmlist">${ic('x', 14)}Remove from list</button>` : ''}
+    <div class="selacts"><button class="btn sm primary" data-act="addcamp">${ic('campaigns', 14)}Add to campaign</button><div class="kebab stmenu"><button class="btn sm" data-act="selstatus" aria-haspopup="menu">${ic('check', 14)}Set status</button>${L$.stMenu ? `<div class="menu" role="menu">${[[0, 'New', 'Back to New. Taken out of campaigns where it was only waiting; a form marked sent by mistake goes back to the Manual queue.'], [2, 'Contacted', 'A form still waiting in a campaign counts as sent by you.'], [4, 'Replied', 'Follow-ups stop.'], [3, 'Do not contact', 'Nothing is sent to them again.']].map(([v, l, t]) => `<button role="menuitem" class="${v === 3 ? 'danger' : ''}" data-bstatus="${v}" title="${esc(t)}"><i class="stdot" style="background:var(--${LS_C[v] || 'idle'})"></i>${l}</button>`).join('')}</div>` : ''}</div><button class="btn sm" data-act="addlist">${ic('leads', 14)}Add to list</button>${inMyList ? `<button class="btn sm ghost" data-act="rmlist">${ic('x', 14)}Remove from list</button>` : ''}
       <div class="kebab selmore"><button class="iconbtn sm" data-act="selmore" aria-label="More actions" aria-haspopup="menu" title="More">⋯</button>${L$.selMore ? `<div class="menu" role="menu"><button role="menuitem" data-act="export">${ic('download', 14)}Export</button><button role="menuitem" data-act="checkmodal">${ic('globe', 14)}Check websites</button><button role="menuitem" class="danger" data-act="bdnc">${ic('shield', 14)}Do not contact</button><button role="menuitem" class="danger" data-act="bdelask">${ic('trash', 14)}Delete leads</button></div>` : ''}</div></div></div>` : '';
 }
 function renderRows() {
@@ -1280,6 +1280,7 @@ function usageHTML() {
 document.addEventListener('click', async (e) => {
   const lp = e.target.closest('[data-pick]'); if (lp) { lmPick(+lp.dataset.pick); return; }
   if (L$.selMore && !e.target.closest('.selmore')) { L$.selMore = false; renderSel(); }
+  if (L$.stMenu && !e.target.closest('.stmenu')) { L$.stMenu = false; renderSel(); }
   const t = e.target, ds = k => t.closest(`[data-${k}]`)?.dataset[k];
   let v;
   if (t.closest('[data-act="close"]') && (!t.closest('[data-stop]') || t.closest('button[data-act="close"]'))) { closeOverlay(); return; }
@@ -1306,6 +1307,17 @@ document.addEventListener('click', async (e) => {
   if ((v = ds('ddonly')) !== undefined) { e.stopPropagation(); const [k, val] = v.split(':'); L$.F[k] = new Set([+val]); changed(); return; }
   if ((v = ds('ddopt')) !== undefined) { const [k, raw] = v.split(':'); const val = /^l\d+$/.test(raw) ? raw : +raw; const s = L$.F[k]; s.has(val) ? s.delete(val) : s.add(val); changed(); return; }
   if ((v = ds('ddclear')) !== undefined) { L$.F[v] = new Set(); changed(); return; }
+  if ((v = ds('bstatus')) !== undefined) {
+    const st = +v, ids = [...L$.sel]; L$.stMenu = false; renderSel();
+    try {
+      const r = await api('POST', '/api/leads/bulk', { ids, status: st });
+      const name = { 0: 'new', 2: 'contacted', 3: 'do not contact', 4: 'replied' }[st];
+      const extra = st === 0 && (r.requeued || r.removed) ? ` ${[r.requeued ? `${fmt(r.requeued)} back in the Manual queue` : '', r.removed ? `${fmt(r.removed)} taken out of campaigns` : ''].filter(Boolean).join(', ')}.` : st === 2 && r.marked ? ` ${fmt(r.marked)} counted as sent by you in their campaigns.` : '';
+      toast(`${fmt(ids.length)} lead${ids.length === 1 ? '' : 's'} marked ${name}.${extra}`, st === 3 ? 'shield' : 'check');
+      L$.sel.clear(); await sync(); loadOutreach();
+    } catch (err) { toast(err.message, 'alert'); }
+    return;
+  }
   if ((v = ds('view')) !== undefined) { applyView(v); return; }
   if ((v = ds('viewdel')) !== undefined) { try { await api('DELETE', `/api/views/${v}`); ST.views = ST.views.filter(x => String(x.id) !== v); renderViews(); toast('View deleted'); } catch (err) { toast(err.message, 'alert'); } return; }
   if ((v = ds('lsel')) !== undefined) { e.stopPropagation(); const id = +v; L$.sel.has(id) ? L$.sel.delete(id) : L$.sel.add(id); renderSel(); renderRows(); return; }
@@ -1414,7 +1426,8 @@ document.addEventListener('click', async (e) => {
     case 'checkmodal': checkModal([...L$.sel]); break;
     case 'addcamp': addToCampaign([...L$.sel]); break;
     case 'addlist': listModal([...L$.sel]); break;
-    case 'selmore': L$.selMore = !L$.selMore; renderSel(); break;
+    case 'selmore': L$.selMore = !L$.selMore; L$.stMenu = false; renderSel(); break;
+    case 'selstatus': L$.stMenu = !L$.stMenu; L$.selMore = false; renderSel(); break;
     case 'managelists': L$.openDD = null; renderPanel(); listModal([]); break;
     case 'listedit': { LM.editing = +t.closest('[data-lid]').dataset.lid; listModal(LM.ids); setTimeout(() => { const i = $('#lm-edit'); if (i) { i.focus(); i.select(); } }, 0); break; }
     case 'listeditcancel': LM.editing = null; listModal(LM.ids); break;

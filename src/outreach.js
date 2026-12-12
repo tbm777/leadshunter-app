@@ -101,7 +101,8 @@ export async function stopSequences(env, leadIds, why) {
 /* ------------------------------------------------------------------ overview */
 export async function outreachOverview(env) {
   const today = ptMidnight();
-  const [snd, cmp, cnt, todayQ, jobs, stp, sq, vr] = await env.DB.batch([
+  const [biz, snd, cmp, cnt, todayQ, jobs, stp, sq, vr] = await env.DB.batch([
+    env.DB.prepare('SELECT id, name, position FROM businesses ORDER BY position, id'),
     env.DB.prepare('SELECT * FROM senders WHERE archived = 0 ORDER BY id'),
     env.DB.prepare("SELECT * FROM campaigns WHERE status != 'archived' ORDER BY id DESC"),
     env.DB.prepare('SELECT campaign_id, k, n FROM outreach_counts WHERE n != 0'),
@@ -122,6 +123,7 @@ export async function outreachOverview(env) {
   // The Manual queue count comes from the per-status counts above (launched campaigns only), not a second pass over outreach.
   const manual = cmp.results.reduce((n, c) => n + (c.status === 'active' ? by[c.id]?.manual || 0 : 0), 0);
   return json({
+    businesses: biz.results,
     senders: snd.results.map(senderOut),
     // Results per variant (vstats) come with a single campaign's page, the only place they show.
     campaigns: cmp.results.map(c => campaignOut(c, by[c.id] || {}, td[c.id] || 0, jb[c.id] || null, stepsBy[c.id] || [], seqBy[c.id] || {}, varBy[c.id] || [], [])),
@@ -146,7 +148,7 @@ function jobOut(j) {
 // Step types: the robot sends 'form'; the others become tasks in your Manual queue.
 const CHANNELS = ['form', 'email', 'call', 'voicedrop', 'sms'];
 const stepOut = s => ({ step: s.step, channel: s.channel, delay_days: s.delay_days, subject: s.subject, message: s.message });
-const senderOut = s => ({ id: s.id, label: s.label, first_name: s.first_name, last_name: s.last_name, email: s.email, phone: s.phone, company: s.company, website: s.website, address: s.address, city: s.city, state: s.state, zip: s.zip, country: s.country });
+const senderOut = s => ({ id: s.id, business_id: s.business_id || null, label: s.label, first_name: s.first_name, last_name: s.last_name, email: s.email, phone: s.phone, company: s.company, website: s.website, address: s.address, city: s.city, state: s.state, zip: s.zip, country: s.country });
 function campaignOut(c, counts = {}, today = 0, job = null, steps = [], seq = {}, variants = [], vstats = []) {
   const n = k => counts[k] || 0;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -188,11 +190,36 @@ async function campaignById(env, id) {
 }
 export async function getCampaign(env, id) { return json({ campaign: await campaignById(env, id) }); }
 
+/* ------------------------------------------------------------------ businesses: the brands you do outreach for */
+/** A business id from a request: an existing business, or null for none. */
+async function businessId(env, v) {
+  const id = +v || null; if (!id) return null;
+  if (!(await env.DB.prepare('SELECT 1 FROM businesses WHERE id = ?').bind(id).first())) throw new HttpError(400, 'That business no longer exists.');
+  return id;
+}
+export async function saveBusiness(env, b, id) {
+  const name = str(b.name, 60); if (!name) throw new HttpError(400, 'Give the business a name.');
+  if (await env.DB.prepare('SELECT 1 FROM businesses WHERE lower(name) = lower(?) AND id != ?').bind(name, id || 0).first()) throw new HttpError(409, 'There is already a business with that name.');
+  if (id) { if (!(await env.DB.prepare('UPDATE businesses SET name = ? WHERE id = ? RETURNING id').bind(name, id).first())) throw new HttpError(404, 'Business not found.'); }
+  else id = (await env.DB.prepare('INSERT INTO businesses (name, position, created_at) VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM businesses), ?) RETURNING id').bind(name, now()).first()).id;
+  return json({ business: await env.DB.prepare('SELECT id, name, position FROM businesses WHERE id = ?').bind(id).first() });
+}
+/** Delete a business that has no sender profiles left. Its Playbook notes stay, without a business. */
+export async function deleteBusiness(env, id) {
+  if (await env.DB.prepare('SELECT 1 FROM senders WHERE business_id = ? AND archived = 0').bind(id).first()) throw new HttpError(409, 'Move or delete its sender profiles first.');
+  await env.DB.batch([
+    env.DB.prepare('UPDATE notes SET business_id = NULL WHERE business_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM businesses WHERE id = ?').bind(id),
+  ]);
+  return json({ ok: true });
+}
+
 /* ------------------------------------------------------------------ senders */
 export async function saveSender(env, b, id) {
   const v = {
     label: str(b.label, 60), first_name: str(b.first_name, 60), last_name: str(b.last_name, 60), email: str(b.email, 120), phone: str(b.phone, 40),
     company: str(b.company, 120), website: str(b.website, 200), address: str(b.address, 200), city: str(b.city, 80), state: str(b.state, 40), zip: str(b.zip, 20), country: str(b.country, 60) || 'United States',
+    business_id: await businessId(env, b.business_id),
   };
   if (!v.first_name || !v.last_name) throw new HttpError(400, 'Add a first and last name. Forms ask for them.');
   if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(v.email)) throw new HttpError(400, 'Add a valid email address. Replies go there.');
@@ -283,6 +310,10 @@ export async function saveSteps(env, id, b) {
   await env.DB.batch(stmts);
   return getCampaign(env, id);
 }
+/** The campaign's main sender profile must still exist (removed profiles stay in the database for history only). */
+async function assertSender(env, c) {
+  if (c.sender_id && !(await env.DB.prepare('SELECT 1 FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) throw new HttpError(409, 'This campaign’s sender profile was removed. Pick a profile in Settings first.');
+}
 function checkReady(c, vs = []) {
   if (!c.sender_id) throw new HttpError(400, 'Pick a sender profile first. Forms need your name, email and phone.');
   if (!str(c.subject)) throw new HttpError(400, 'Write a subject line first.');
@@ -327,6 +358,7 @@ export async function setCampaignStatus(env, id, b) {
   const status = ['active', 'paused', 'archived'].includes(b.status) ? b.status : null;
   if (!status) throw new HttpError(400, 'Unknown status.');
   if (status === 'active') checkReady(c, await variantsOf(env, id));
+  if (status === 'active') await assertSender(env, c);
   let startAt = null;
   if (status === 'active' && b.start_at) { startAt = Math.floor(+b.start_at); if (!(startAt > now() - 60e3) || startAt > now() + 366 * 864e5) throw new HttpError(400, 'Pick a start time in the future.'); }
   await env.DB.prepare('UPDATE campaigns SET status = ?, start_at = ?, updated_at = ? WHERE id = ?').bind(status, status === 'active' ? startAt : c.start_at, now(), id).run();
@@ -743,7 +775,7 @@ export async function bulkItems(env, b) {
 
 /* ------------------------------------------------------------------ messages: notes for drafting outreach */
 const TAGS = ['idea', 'draft', 'ready', 'flow'];
-const noteOut = n => ({ id: n.id, title: n.title, subject: n.subject, body: n.body, memo: n.memo || '', tag: n.tag, pinned: !!n.pinned, position: n.position || 0, created_at: n.created_at, updated_at: n.updated_at });
+const noteOut = n => ({ id: n.id, business_id: n.business_id || null, title: n.title, subject: n.subject, body: n.body, memo: n.memo || '', tag: n.tag, pinned: !!n.pinned, position: n.position || 0, created_at: n.created_at, updated_at: n.updated_at });
 export async function listNotes(env) { return json({ notes: (await env.DB.prepare('SELECT * FROM notes ORDER BY pinned DESC, position, id DESC LIMIT 500').all()).results.map(noteOut) }); }
 export async function saveNote(env, b, id) {
   const cur = id ? await env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first() : null;
@@ -752,6 +784,7 @@ export async function saveNote(env, b, id) {
     title: b.title !== undefined ? str(b.title, 120) : cur?.title ?? '', subject: b.subject !== undefined ? str(b.subject, 200) : cur?.subject ?? '',
     body: b.body !== undefined ? String(b.body ?? '').slice(0, 20000) : cur?.body ?? '', memo: b.memo !== undefined ? String(b.memo ?? '').slice(0, 10000) : cur?.memo ?? '', tag: TAGS.includes(b.tag) ? b.tag : cur?.tag ?? 'idea',
     pinned: b.pinned !== undefined ? (b.pinned ? 1 : 0) : cur?.pinned ?? 0,
+    business_id: b.business_id !== undefined ? await businessId(env, b.business_id) : cur?.business_id ?? null,
   };
   const t = now(), cols = Object.keys(v);
   if (id) await env.DB.prepare(`UPDATE notes SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), t, id).run();
@@ -860,6 +893,7 @@ export async function runCampaign(env, id, b) {
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
   checkReady(c, await variantsOf(env, id));
+  await assertSender(env, c);
   if (c.mode === 'manual' && b.mode !== 'test') throw new HttpError(409, 'This is a manual campaign: its forms are sent from your Manual queue.');
   const mode = b.mode === 'test' ? 'test' : 'send';
   let count = Math.max(1, Math.floor(+b.count || 0));
@@ -932,6 +966,7 @@ export function inWindow(c) { const { hour, day } = ptNow(); return c.weekdays.i
 async function tickCampaign(env, c) {
   if (c.status !== 'active' || c.mode === 'manual' || !inWindow(c) || (c.start_at && c.start_at > now())) return null;
   if (await activeJob(env, c.id)) return null;
+  if (!(await env.DB.prepare('SELECT 1 FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) return null;   // its profile was removed: pick another in Settings
   const L = await limitsFor(env, c), t = ptNow();
   // Spread the day's limit evenly across the sending window, within the sender's warm-up and the tool-wide cap.
   const pace = paceAllowance({ limit: Math.min(c.daily_limit, L.campSent + Math.max(0, Math.min(L.senderLeft, L.toolLeft))), sent: L.campSent, startH: c.window_start, endH: c.window_end, nowH: t.hour + t.minute / 60 });
