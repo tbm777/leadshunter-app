@@ -696,9 +696,12 @@ export async function submitForm(page, url, profile, opts = {}) {
   };
 
   // Submit, then read the outcome. Fix and resubmit only when the site shows errors, so a working form is never sent twice.
-  let direct = false, lastErrors = [];
+  let direct = false, lastErrors = [], acceptedOnce = false;
   for (let attempt = 0; attempt < 4; attempt++) {
     const btn = pickSubmit(scan.buttons);
+    // The button went away after a send the site accepted (it hides it while sending, or swaps the form): it went out.
+    // Never call that a failure, or the lead lands in the Manual queue and gets the message twice.
+    if (!btn && acceptedOnce) return done('submitted', 'sent-no-confirmation', 'The site accepted the message, then hid the form’s button');
     if (!btn) return done('failed', 'no-submit-button');
     if (attempt === 0) { await dwell(); if (await captchaNow()) return { status: 'manual', reason: 'captcha', captcha: captchaNow.type, answers: answersText(), log }; }
     if (left() < 15000) return done('failed', 'site-too-slow', 'The site was too slow: the robot stopped before pressing send');
@@ -715,6 +718,7 @@ export async function submitForm(page, url, profile, opts = {}) {
     if (outcome.captcha) return { status: 'manual', reason: 'captcha', captcha: outcome.captcha, evidence: 'A CAPTCHA appeared after pressing send', answers: answersText(), log };
     if (outcome.success) return { ...done('confirmed', null, outcome.evidence), filled: [...filled.entries()].filter(([k]) => !String(k).includes(':')).length };
     if (outcome.stop) return done('failed', outcome.stop, outcome.evidence);
+    if (outcome.submittedOk) acceptedOnce = true;
     let errorsSeen = 0;
     try {
       const errs = await visibleErrors();
@@ -754,6 +758,7 @@ export async function submitForm(page, url, profile, opts = {}) {
     } catch (err) { note('re-sync failed: ' + err.message.split('\n')[0]); }
     if (!errorsSeen) return done(outcome.submittedOk ? 'submitted' : 'failed', outcome.reason || 'no-confirmation', outcome.evidence);
   }
+  if (acceptedOnce && !lastErrors.length) return done('submitted', 'sent-no-confirmation', 'The site accepted the message but showed no confirmation');
   return done('failed', 'gave-up-after-retries', lastErrors.length ? `The site kept saying “${lastErrors.join('; ').slice(0, 160)}”` : null);
 }
 
