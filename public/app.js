@@ -299,14 +299,19 @@ function onLeadsChanged() {
 }
 
 /* ================================================================ leads page */
-const defaultF = () => ({ ind: new Set(), loc: new Set(), rMin: 1, rMax: 5, noRating: true, vMin: 0, vMax: Infinity, web: 'any', site: new Set(), form: new Set(), pf: new Set(), ph: 'any', em: 'any', st: new Set(), add: 0, src: new Set(), hideClosed: true, chat: 'any', ads: 'any', yrs: 0, q: '' });
+const defaultF = () => ({ ind: new Set(), loc: new Set(), rMin: 1, rMax: 5, noRating: true, vMin: 0, vMax: Infinity, web: 'any', site: new Set(), form: new Set(), pf: new Set(), ph: 'any', em: 'any', st: new Set(), add: 0, src: new Set(), hideClosed: true, chat: new Set(), ads: new Set(), yMin: 0, yMax: Infinity, noYears: true, q: '' });
 const L$ = { F: defaultF(), view: null, openDD: null, ddq: '', sort: 'reviews', sel: new Set(), res: [], C: null, ms: 0, fopen: false };
 const RV_STOPS = [0, 1, 10, 25, 50, 100, 250, 500, 1000, Infinity];
+const STRKEYS = new Set(['chat', 'ads']);   // dropdown filters whose values are names, not numbers
+const YR_STOPS = [0, 5, 10, 15, 20, 30, 50, Infinity];   // years in business buckets: 0–4, 5–9, … 50+
 const ROWH = 54;
 
 function facetArrays() {
-  return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(2), 10: new Int32Array(5), 12: new Map(), 15: new Int32Array(2), 16: new Int32Array(2), 17: new Int32Array(4) };
+  return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(2), 10: new Int32Array(5), 12: new Map(), 15: new Map(), 16: new Map(), 17: new Int32Array(7), 18: new Int32Array(1) };
 }
+/* Signal picks: 'none' (looked, found none), 'any' (has one), or a tool / platform name. A lead not checked yet (null) matches nothing. */
+function pickHit(sel, vals) { if (vals == null) return false; return (sel.has('none') && !vals.length) || (sel.has('any') && vals.length > 0) || vals.some(v => sel.has(v)); }
+function pickCount(m, vals) { const k = vals.length ? 'any' : 'none'; m.set(k, (m.get(k) || 0) + 1); for (const v of vals) m.set(v, (m.get(v) || 0) + 1); }
 function runFilter() {
   const t0 = performance.now(), F = L$.F, q = F.q.trim().toLowerCase();
   const C = facetArrays(), res = [], now = Date.now();
@@ -329,9 +334,10 @@ function runFilter() {
     if (F.hideClosed && L.closed) { n++; g = 13; }
     if (q && !L.k.includes(q)) { n++; g = 14; }
     // Signals: "None" means the website check looked and found none ('' ), not that it hasn't looked yet (null).
-    if (F.chat !== 'any' && (F.chat === 'yes' ? !L.chat : L.chat !== '')) { n++; g = 15; }
-    if (F.ads !== 'any' && (F.ads === 'yes' ? !L.ads : L.ads !== '')) { n++; g = 16; }
-    if (F.yrs && !(L.founded && yearNow - L.founded >= F.yrs)) { n++; g = 17; }
+    if (F.chat.size && !pickHit(F.chat, L.chat == null ? null : L.chat ? [L.chat] : [])) { n++; g = 15; }
+    if (F.ads.size && !pickHit(F.ads, L.ads == null ? null : L.ads ? L.ads.split(', ') : [])) { n++; g = 16; }
+    const yrs = L.founded ? yearNow - L.founded : null;
+    if (yrs == null ? !F.noYears : (yrs < F.yMin || yrs > F.yMax)) { n++; g = 17; }
     if (n > 1) continue;
     const all = n === 0;
     if (all) res.push(L);
@@ -346,9 +352,9 @@ function runFilter() {
     if (all || g === 8) C[8][L.phone ? 1 : 0]++;
     if (all || g === 9) C[9][L.email ? 1 : 0]++;
     if (all || g === 10) C[10][L.status]++;
-    if ((all || g === 15) && L.chat != null) C[15][L.chat ? 1 : 0]++;
-    if ((all || g === 16) && L.ads != null) C[16][L.ads ? 1 : 0]++;
-    if (all || g === 17) { C[17][0]++; const y = L.founded ? yearNow - L.founded : 0; if (y >= 1) C[17][1]++; if (y >= 10) C[17][2]++; if (y >= 20) C[17][3]++; }   // [0]: leads in view, [1]: stated
+    if ((all || g === 15) && L.chat != null) pickCount(C[15], L.chat ? [L.chat] : []);
+    if ((all || g === 16) && L.ads != null) pickCount(C[16], L.ads ? L.ads.split(', ') : []);
+    if (all || g === 17) { if (yrs == null) C[18][0]++; else { let b = 0; while (yrs >= YR_STOPS[b + 1]) b++; C[17][b]++; } }
     if (all || g === 12) { C[12].set(L.search_id, (C[12].get(L.search_id) || 0) + 1); const ls = ST.leadLists.get(L.id); if (ls) for (const id of ls) C[12].set('l' + id, (C[12].get('l' + id) || 0) + 1); }
   }
   const s = L$.sort;
@@ -425,6 +431,12 @@ function ddOpts(key) {
   if (key === 'form') return FM.map((l, i) => ({ v: i, l, n: C[6][i] }));
   if (key === 'pf') return PF.map((l, i) => ({ v: i, l, n: C[7][i] }));
   if (key === 'st') return LS.map((l, i) => ({ v: i, l, n: C[10][i] }));
+  if (key === 'chat' || key === 'ads') {
+    const m = C[key === 'chat' ? 15 : 16], none = key === 'chat' ? 'No chat widget' : 'No ad tags found', any = key === 'chat' ? 'Has any chat widget' : 'Has any ad tags';
+    const named = [...m.keys()].filter(k => k !== 'any' && k !== 'none').concat([...L$.F[key]].filter(k => k !== 'any' && k !== 'none' && !m.has(k)));
+    return [{ v: 'none', l: none, n: m.get('none') || 0 }, { v: 'any', l: any, n: m.get('any') || 0 },
+      ...named.map((k, i) => ({ v: k, l: k, n: m.get(k) || 0, sep: i === 0 })).sort((a, b) => b.n - a.n).map((o, i) => ({ ...o, sep: i === 0 }))];
+  }
   if (key === 'src') {
     const mine = ST.lists.map(l => ({ v: 'l' + l.id, l: l.name, n: C[12].get('l' + l.id) || 0, sub: 'Your list' }));
     const searches = [...C[12].keys()].filter(k => typeof k === 'number').map(id => ({ v: id, l: searchName(id), n: C[12].get(id) || 0, sub: `Search · ${dayPT(ST.searches.find(s => s.id === id)?.created_at)}` })).sort((a, b) => b.v - a.v);
@@ -432,18 +444,19 @@ function ddOpts(key) {
   }
   return [];
 }
-function dd(key, label, allText) {
+function dd(key, label, allText, tip) {
   const sel = L$.F[key], opts = ddOpts(key), open = L$.openDD === key;
   const chosen = opts.filter(o => sel.has(o.v));
   const txt = !chosen.length ? allText : chosen.length === 1 ? chosen[0].l : chosen[0].l + ` + ${chosen.length - 1} more`;
   const q = L$.ddq.toLowerCase(), list = opts.filter(o => !q || o.l.toLowerCase().includes(q)).slice(0, 300);
-  return `<div class="field dd"><span class="flabel">${label}</span><button class="dd-btn ${chosen.length ? 'set' : ''}" data-dd="${key}" aria-expanded="${open}"><span>${esc(txt)}</span>${chosen.length ? `<b class="dd-n">${chosen.length}</b>` : ''}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
+  return `<div class="field dd"><span class="flabel">${label}${tip ? infoTip(tip) : ''}</span><button class="dd-btn ${chosen.length ? 'set' : ''}" data-dd="${key}" aria-expanded="${open}"><span>${esc(txt)}</span>${chosen.length ? `<b class="dd-n">${chosen.length}</b>` : ''}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
     ${open ? `<div class="dd-pop">${opts.length > 6 ? `<input class="input" id="ddq-${key}" placeholder="Search ${label.toLowerCase()}" value="${esc(L$.ddq)}" autocomplete="off">` : ''}
-      <div class="dd-list">${list.map(o => `<div class="dd-opt ${o.n ? '' : 'zero'}" data-ddopt="${key}:${o.v}" role="checkbox" aria-checked="${sel.has(o.v)}" tabindex="0"><span class="cb ${sel.has(o.v) ? 'on' : ''}"></span><span class="dd-l">${esc(o.l)}${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span><span class="cnt">${fmt(o.n)}</span><button class="only" data-ddonly="${key}:${o.v}">Only</button></div>`).join('') || '<div class="empty" style="padding:14px">Nothing here yet</div>'}</div>
+      <div class="dd-list">${list.map(o => `<div class="dd-opt ${o.n ? '' : 'zero'} ${o.sep ? 'sep' : ''}" data-ddopt="${key}:${esc(String(o.v))}" role="checkbox" aria-checked="${sel.has(o.v)}" tabindex="0"><span class="cb ${sel.has(o.v) ? 'on' : ''}"></span><span class="dd-l">${esc(o.l)}${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span><span class="cnt">${fmt(o.n)}</span><button class="only" data-ddonly="${key}:${esc(String(o.v))}">Only</button></div>`).join('') || '<div class="empty" style="padding:14px">Nothing here yet</div>'}</div>
       <div class="dd-foot">${key === 'src' ? `<button class="btn ghost sm" data-act="managelists" style="margin-right:auto">${ic('edit', 13)}Manage lists</button>` : ''}<button class="btn ghost sm" data-ddclear="${key}">Clear</button><button class="btn sm" data-dd="${key}">Done</button></div></div>` : ''}</div>`;
 }
+const infoTip = tip => `<span class="finfo" tabindex="0" role="img" aria-label="${esc(tip)}" title="${esc(tip)}">i</span>`;
 function segF(key, label, opts, counts, tip) {
-  return `<div class="field"><span class="flabel">${label}${tip ? `<span class="finfo" tabindex="0" role="img" aria-label="${esc(tip)}" title="${esc(tip)}">i</span>` : ''}</span><div class="seg-c fseg" role="radiogroup" aria-label="${label}">${opts.map(([v, l, ci]) => `<button type="button" role="radio" aria-checked="${String(L$.F[key]) === String(v)}" class="${String(L$.F[key]) === String(v) ? 'on' : ''}" data-fseg="${key}:${v}">${l}${counts && ci != null ? `<span class="fseg-n">${fmt(counts[ci])}</span>` : ''}</button>`).join('')}</div></div>`;
+  return `<div class="field"><span class="flabel">${label}${tip ? infoTip(tip) : ''}</span><div class="seg-c fseg" role="radiogroup" aria-label="${label}">${opts.map(([v, l, ci]) => `<button type="button" role="radio" aria-checked="${String(L$.F[key]) === String(v)}" class="${String(L$.F[key]) === String(v) ? 'on' : ''}" data-fseg="${key}:${v}">${l}${counts && ci != null ? `<span class="fseg-n">${fmt(counts[ci])}</span>` : ''}</button>`).join('')}</div></div>`;
 }
 function selF(key, label, opts, counts) {
   return `<div class="field"><label class="flabel" for="fs-${key}">${label}</label><select class="input" id="fs-${key}" data-fsel="${key}">${opts.map(([v, l, ci]) => `<option value="${v}" ${String(L$.F[key]) === String(v) ? 'selected' : ''}>${l}${counts && ci != null ? ` (${fmt(counts[ci])})` : ''}</option>`).join('')}</select></div>`;
@@ -457,6 +470,20 @@ function rngRating() {
     <div class="dual"><div class="track"></div><div class="fill" id="fill-rt" style="left:${p(F.rMin)}%;right:${100 - p(F.rMax)}%"></div><input type="range" aria-label="Minimum rating" min="1" max="5" step="0.1" value="${F.rMin}" data-rng="rMin"><input type="range" aria-label="Maximum rating" min="1" max="5" step="0.1" value="${F.rMax}" data-rng="rMax"></div>
     <div class="rng-in"><input class="input num" type="number" id="n-rMin" min="1" max="5" step="0.1" value="${F.rMin.toFixed(1)}" data-num="rMin" aria-label="Minimum rating"><span>to</span><input class="input num" type="number" id="n-rMax" min="1" max="5" step="0.1" value="${F.rMax.toFixed(1)}" data-num="rMax" aria-label="Maximum rating"></div>
     <label class="ck"><input type="checkbox" data-fchk="noRating" ${F.noRating ? 'checked' : ''}>Include businesses with no reviews yet</label></div>`;
+}
+const yIdxMin = v => { let k = 0; while (k < 6 && YR_STOPS[k + 1] <= v) k++; return k; };
+const yIdxMax = v => { if (v === Infinity) return 7; let k = 1; while (k < 7 && YR_STOPS[k] - 1 < v) k++; return k; };
+const yrsLbl = F => F.yMax === Infinity ? (F.yMin ? `${fmt(F.yMin)}+ years` : 'Any') : F.yMin === F.yMax ? `${fmt(F.yMin)} year${F.yMin === 1 ? '' : 's'}` : `${fmt(F.yMin)} – ${fmt(F.yMax)} years`;
+/** Years in business: like Rating. The range applies to businesses whose website says; the checkbox decides about the rest. */
+function rngYears() {
+  const F = L$.F, h = L$.C[17], mx = Math.max(...h, 1), a = yIdxMin(F.yMin), b = yIdxMax(F.yMax), unknown = L$.C[18][0];
+  const pos = k => `${k / 7 * 100}%`, ticks = [[0, '0'], [2, '10'], [4, '20'], [5, '30'], [6, '50+']];
+  return `<div class="rng"><div class="rng-top"><span>Years in business</span><span class="num">${yrsLbl(F)}</span></div>
+    <div class="hist">${[...h].map((n, k) => `<i class="${k >= a && k < b ? 'in' : ''}" style="height:${Math.max(4, n / mx * 100)}%" title="${YR_STOPS[k]}${k === 6 ? '+' : '–' + (YR_STOPS[k + 1] - 1)} years: ${fmt(n)}"></i>`).join('')}</div>
+    <div class="dual"><div class="track"></div><div class="fill" id="fill-yr" style="left:${a / 7 * 100}%;right:${100 - b / 7 * 100}%"></div><input type="range" aria-label="Fewest years in business" min="0" max="7" step="1" value="${a}" data-rng="yMin"><input type="range" aria-label="Most years in business" min="0" max="7" step="1" value="${b}" data-rng="yMax"></div>
+    <div class="hist-l hist-abs">${ticks.map(([k, t]) => `<span style="left:${pos(k)}">${t}</span>`).join('')}</div>
+    <div class="rng-in"><input class="input num" type="number" id="n-yMin" min="0" value="${F.yMin || ''}" placeholder="0" data-num="yMin" aria-label="Fewest years in business"><span>to</span><input class="input num" type="number" id="n-yMax" min="0" placeholder="No max" value="${F.yMax === Infinity ? '' : F.yMax}" data-num="yMax" aria-label="Most years in business"></div>
+    <label class="ck"><input type="checkbox" data-fchk="noYears" ${F.noYears ? 'checked' : ''}><span>Include businesses that don’t say <span class="ck-n">(${fmt(unknown)})</span></span></label></div>`;
 }
 function rngReviews() {
   const F = L$.F, h = L$.C[3], mx = Math.max(...h, 1), a = rvIdxMin(F.vMin), b = rvIdxMax(F.vMax);
@@ -477,7 +504,7 @@ function renderPanel() {
       ${segF('ph', 'Phone number', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[8])}
       <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
     <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
-    <div class="fp-sec"><h5>Signals</h5>${segF('chat', 'Chat widget', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[15])}${segF('ads', 'Ad tags', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[16], 'Google Ads, Meta or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}
+    <div class="fp-sec"><h5>Signals</h5>${dd('chat', 'Chat widget', 'Any')}${dd('ads', 'Ad tags', 'Any', 'Google Ads, Meta or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}${rngYears()}</div>
       ${segF('yrs', 'Years in business', [[0, 'Any'], [1, 'Stated', 1], [10, '10+', 2], [20, '20+', 3]], C[17])}<span class="fhint">${fmt(C[17][1])} of ${fmt(C[17][0])} lead${C[17][0] === 1 ? '' : 's'} say this on their website</span></div>
     <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${segF('em', 'Email address', [['any', 'Any'], ['yes', 'Found', 1], ['no', 'None', 0]], C[9])}</div>
     <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
@@ -496,9 +523,10 @@ function summaryParts() {
   if (F.form.size) p.push(names(F.form, i => FM[i].toLowerCase()));
   if (F.em !== 'any') p.push(F.em === 'yes' ? 'email found' : 'no email');
   if (F.ph !== 'any') p.push(F.ph === 'yes' ? 'has phone' : 'no phone');
-  if (F.chat !== 'any') p.push(F.chat === 'yes' ? 'has a chat widget' : 'no chat widget');
-  if (F.ads !== 'any') p.push(F.ads === 'yes' ? 'has ad tags' : 'no ad tags found');
-  if (F.yrs) p.push(F.yrs === 1 ? 'years in business stated' : `${F.yrs}+ years in business`);
+  const pickTxt = set => names(set, v => v === 'none' ? 'none' : v === 'any' ? 'any' : v);
+  if (F.chat.size) p.push('chat widget: ' + pickTxt(F.chat));
+  if (F.ads.size) p.push('ad tags: ' + pickTxt(F.ads));
+  if (F.yMin > 0 || F.yMax < Infinity) p.push(`${yrsLbl(F)} in business` + (F.noYears ? ' or not stated' : '')); else if (!F.noYears) p.push('years in business stated');
   if (F.st.size) p.push('status ' + names(F.st, i => LS[i].toLowerCase()));
   if (F.src.size) p.push(F.src.size === 1 ? `in “${listName([...F.src][0])}”` : `in ${F.src.size} lists`);
   if (F.add) p.push(F.add === 1 ? 'added in the last 24 hours' : `added in the last ${F.add} days`);
@@ -1362,8 +1390,8 @@ document.addEventListener('click', async (e) => {
   if ((v = ds('sortcol')) !== undefined) { L$.sort = L$.sort === v ? 'reviews' : v; fxsRerender('sort'); leadsUpdate(false); $('#vt').scrollTop = 0; return; }
   if ((v = ds('fseg')) !== undefined) { const i = v.indexOf(':'), k = v.slice(0, i), val = v.slice(i + 1); L$.F[k] = k === 'add' || k === 'yrs' ? +val : val; changed(); return; }
   if ((v = ds('dd')) !== undefined) { L$.openDD = L$.openDD === v ? null : v; L$.ddq = ''; renderPanel(); setTimeout(() => $('#ddq-' + v)?.focus(), 0); return; }
-  if ((v = ds('ddonly')) !== undefined) { e.stopPropagation(); const [k, val] = v.split(':'); L$.F[k] = new Set([+val]); changed(); return; }
-  if ((v = ds('ddopt')) !== undefined) { const [k, raw] = v.split(':'); const val = /^l\d+$/.test(raw) ? raw : +raw; const s = L$.F[k]; s.has(val) ? s.delete(val) : s.add(val); changed(); return; }
+  if ((v = ds('ddonly')) !== undefined) { e.stopPropagation(); const i = v.indexOf(':'), k = v.slice(0, i), val = v.slice(i + 1); L$.F[k] = new Set([STRKEYS.has(k) ? val : +val]); changed(); return; }
+  if ((v = ds('ddopt')) !== undefined) { const i = v.indexOf(':'), k = v.slice(0, i), raw = v.slice(i + 1); const val = STRKEYS.has(k) || /^l\d+$/.test(raw) ? raw : +raw; const s = L$.F[k]; s.has(val) ? s.delete(val) : s.add(val); changed(); return; }
   if ((v = ds('ddclear')) !== undefined) { L$.F[v] = new Set(); changed(); return; }
   if ((v = ds('bstatus')) !== undefined) {
     const st = +v, ids = [...L$.sel]; L$.stMenu = false; renderSel();
@@ -1619,6 +1647,9 @@ function applyView(id) {
     for (const [k, val] of Object.entries(f)) {
       if (k.endsWith('Names')) continue;
       if (k === 'loc') { L$.F.loc = new Set((f.locNames || []).map(n => LOC_IDX.get(n)).filter(i => i !== undefined)); continue; }
+      if ((k === 'chat' || k === 'ads') && !Array.isArray(val)) { L$.F[k] = new Set(val === 'yes' ? ['any'] : val === 'no' ? ['none'] : []); continue; }   // views saved before the pick list
+      if (k === 'yrs') { if (val) { L$.F.yMin = val === 1 ? 0 : val; L$.F.noYears = false; } continue; }
+      if (!(k in L$.F)) continue;
       L$.F[k] = Array.isArray(val) ? new Set(val) : val === 'inf' ? Infinity : val;
     }
   }
@@ -1675,6 +1706,9 @@ document.addEventListener('input', (e) => {
     if (k === 'vMin') { const b = rvIdxMax(F.vMax); v = Math.min(v, b - 1); t.value = v; F.vMin = RV_STOPS[v]; $('#n-vMin').value = F.vMin; }
     if (k === 'vMax') { const a = rvIdxMin(F.vMin); v = Math.max(v, a + 1); t.value = v; F.vMax = v === 9 ? Infinity : RV_STOPS[v] - 1; $('#n-vMax').value = F.vMax === Infinity ? '' : F.vMax; }
     const fr = $('#fill-rt'); if (fr) { fr.style.left = ((F.rMin - 1) / 4 * 100) + '%'; fr.style.right = (100 - (F.rMax - 1) / 4 * 100) + '%'; }
+    if (k === 'yMin') { const b = yIdxMax(F.yMax); v = Math.min(v, b - 1); t.value = v; F.yMin = YR_STOPS[v]; $('#n-yMin').value = F.yMin || ''; }
+    if (k === 'yMax') { const a = yIdxMin(F.yMin); v = Math.max(v, a + 1); t.value = v; F.yMax = v === 7 ? Infinity : YR_STOPS[v] - 1; $('#n-yMax').value = F.yMax === Infinity ? '' : F.yMax; }
+    const fy = $('#fill-yr'); if (fy) { fy.style.left = (yIdxMin(F.yMin) / 7 * 100) + '%'; fy.style.right = (100 - yIdxMax(F.yMax) / 7 * 100) + '%'; }
     const fv = $('#fill-rv'); if (fv) { fv.style.left = (rvIdxMin(F.vMin) / 9 * 100) + '%'; fv.style.right = (100 - rvIdxMax(F.vMax) / 9 * 100) + '%'; }
     changed(false);
   }
@@ -1688,6 +1722,7 @@ document.addEventListener('change', async (e) => {
     const k = t.dataset.num, F = L$.F, v = t.value === '' ? null : +t.value;
     if (k === 'rMin') F.rMin = Math.max(1, Math.min(v ?? 1, F.rMax)); if (k === 'rMax') F.rMax = Math.min(5, Math.max(v ?? 5, F.rMin));
     if (k === 'vMin') F.vMin = Math.max(0, Math.min(v ?? 0, F.vMax)); if (k === 'vMax') F.vMax = v == null ? Infinity : Math.max(v, F.vMin);
+    if (k === 'yMin') F.yMin = Math.max(0, Math.min(Math.floor(v ?? 0), F.yMax)); if (k === 'yMax') F.yMax = v == null ? Infinity : Math.max(Math.floor(v), F.yMin);
     changed(); return;
   }
   if (t.dataset.fsel) { const k = t.dataset.fsel; L$.F[k] = k === 'add' ? +t.value : t.value; changed(); return; }
