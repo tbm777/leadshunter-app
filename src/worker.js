@@ -106,6 +106,7 @@ async function route(req, env, url, ctx) {
   if (p === '/api/searches' && m === 'GET') return listSearches(env, url);
   if (p === '/api/searches' && m === 'POST') return createSearch(env, await body(req));
   if ((mm = p.match(/^\/api\/searches\/(\d+)$/)) && m === 'GET') return getSearch(env, +mm[1]);
+  if (p === '/api/searches/clear' && m === 'POST') return clearSearches(env, await body(req));
   if ((mm = p.match(/^\/api\/searches\/(\d+)$/)) && m === 'DELETE') return deleteSearch(env, +mm[1]);
   if ((mm = p.match(/^\/api\/searches\/(\d+)\/cancel$/)) && m === 'POST') return cancelSearch(env, +mm[1]);
   if ((mm = p.match(/^\/api\/searches\/(\d+)\/retry$/)) && m === 'POST') return retrySearch(env, +mm[1]);
@@ -370,6 +371,19 @@ async function deleteSearch(env, id) {
     env.DB.prepare('DELETE FROM excluded WHERE search_id = ?').bind(id),
   ]);
   return json({ ok: true });
+}
+/** Delete search history at once, all of it or the searches picked (typed confirmation). Running searches stay; the leads they found stay in Leads. */
+async function clearSearches(env, b) {
+  if (String(b.confirm || '').trim() !== 'DELETE') throw new HttpError(400, 'Type DELETE to confirm.');
+  // Only the searches you picked (ids), or all of them. Lists go in as JSON: one bound value, whatever their size.
+  const ids = Array.isArray(b.ids) ? JSON.stringify([...new Set(b.ids.map(Number).filter(Number.isInteger))].slice(0, 5000)) : null;
+  const done = `kind != 'outreach' AND hidden = 0 AND status NOT IN ('queued','running')${ids ? ' AND id IN (SELECT value FROM json_each(?))' : ''}`, bind = ids ? [ids] : [];
+  const [ex, hid, left] = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM excluded WHERE search_id IN (SELECT id FROM searches WHERE ${done})`).bind(...bind),
+    env.DB.prepare(`UPDATE searches SET hidden = 1, cells = '[]', done_bits = '' WHERE ${done} RETURNING id`).bind(...bind),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM searches WHERE kind != 'outreach' AND hidden = 0"),
+  ]);
+  return json({ deleted: hid.results.length, ids: hid.results.map(r => r.id), running: left.results[0].n });
 }
 async function listExcluded(env, id) {
   const r = await env.DB.prepare('SELECT place_id, name, category, address FROM excluded WHERE search_id = ? LIMIT 500').bind(id).all();
