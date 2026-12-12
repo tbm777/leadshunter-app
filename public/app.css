@@ -925,8 +925,6 @@ select.fx-mini{min-width:120px;cursor:pointer}
 .osteps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:0 24px 24px}
 .ostep{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
 .ostep i{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:12px;font-weight:650;background:var(--surface);border:1px solid var(--line);flex:none}
-.ostep.on{border-color:var(--accent);background:var(--accent-soft)}
-.ostep.on i{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .ostep b{display:block;font-size:13.5px}.ostep span{font-size:12.5px;color:var(--muted)}
 
 .chead{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
@@ -1916,8 +1914,8 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .biztab.add:hover,.bizopt.add:hover{color:var(--ink)}
 .bizopt.add{justify-content:center}
 /* Setup steps: the next step is outlined, not orange */
-.rdy2-s.next,.ostep.on{border-color:var(--ink);background:var(--surface);box-shadow:0 0 0 1px var(--ink)}
-.rdy2-s.next i,.ostep.on i{background:var(--ink);border-color:var(--ink);color:var(--surface)}
+.rdy2-s.next{border-color:var(--ink);background:var(--surface);box-shadow:0 0 0 1px var(--ink)}
+.rdy2-s.next i{background:var(--ink);border-color:var(--ink);color:var(--surface)}
 .rdy2-s.next em{color:var(--ink)}
 /* Many sender profiles: search, select all, and a list that scrolls */
 .sptools{display:flex;align-items:center;gap:12px;margin-bottom:8px;flex-wrap:wrap}
