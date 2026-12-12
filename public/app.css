@@ -1915,3 +1915,17 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .biztab.add{gap:6px;font-weight:550}
 .biztab.add:hover,.bizopt.add:hover{color:var(--ink)}
 .bizopt.add{justify-content:center}
+/* Setup steps: the next step is outlined, not orange */
+.rdy2-s.next,.ostep.on{border-color:var(--ink);background:var(--surface);box-shadow:0 0 0 1px var(--ink)}
+.rdy2-s.next i,.ostep.on i{background:var(--ink);border-color:var(--ink);color:var(--surface)}
+.rdy2-s.next em{color:var(--ink)}
+/* Many sender profiles: search, select all, and a list that scrolls */
+.sptools{display:flex;align-items:center;gap:12px;margin-bottom:8px;flex-wrap:wrap}
+.sptools .lsearch{flex:1;min-width:180px}
+.sptools .linkbtn{font-size:12.5px;font-weight:600}
+.spick.many{max-height:236px;overflow-y:auto;padding:2px;margin:-2px;overscroll-behavior:contain}
+.rdy2-s em{color:var(--ink)}
+/* Picked sender profiles: a black outline like the picked business, not orange */
+.spchip.on{border-color:var(--ink);background:var(--surface);box-shadow:0 0 0 1px var(--ink)}
+.spchip.on .spav{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.spchip.on .spck{background:var(--ink);border-color:var(--ink);color:var(--surface)}

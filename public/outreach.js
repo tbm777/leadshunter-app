@@ -168,8 +168,15 @@ function senderPicker(sel, key, chosenBiz) {
   const biz = pickerBiz(sel, chosenBiz), g = groups.find(x => String(x.id) === String(biz)) || { id: null, items: [] };
   const bizRow = groups.length > 1 || !groups.length ? `<div class="bizpick" role="radiogroup" aria-label="Business">${groups.map(x => { const on = String(x.id) === String(biz); return `<button type="button" role="radio" aria-checked="${on}" class="bizopt ${on ? 'on' : ''}" data-pickbiz="${key}:${x.id ?? ''}"><i class="bizav">${A.esc(x.id == null ? '–' : bizInitials(x.name))}</i><span><b>${A.esc(x.name)}</b><small>${x.items.length ? `${x.items.length} profile${x.items.length === 1 ? '' : 's'}` : 'No profiles yet'}</small></span></button>`; }).join('')}<button type="button" class="bizopt add" data-o="newbiz">${A.ic('plus', 14)}<span><b>Add business</b></span></button></div>` : '';
   const chips = g.items.map(s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}><span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span><i class="spck">${A.ic('check', 11)}</i></label>`; }).join('');
-  return `${bizRow}<div class="spick" data-spick="${key}" data-spbiz="${g.id ?? ''}" role="group" aria-label="Sender profiles">${chips}<button type="button" class="spchip spadd" data-o="newsender" ${g.id ? `data-bid="${g.id}"` : ''}>${A.ic('plus', 14)}<span class="sptx"><b>New ${g.id ? A.esc(bizName(g.id)) + ' ' : ''}profile</b></span></button></div>
+  const many = g.items.length > 6, nOn = sel.filter(id => g.items.some(s => s.id === id)).length;
+  const tools = many ? `<div class="sptools"><div class="lsearch">${A.ic('find', 14)}<input data-spq="${key}" placeholder="Search ${g.items.length} profiles" autocomplete="off"></div><span class="help" data-spcount="${key}">${nOn} of ${g.items.length} picked</span><button type="button" class="linkbtn" data-spall="${key}:1">Select all</button><button type="button" class="linkbtn muted" data-spall="${key}:0">Clear</button></div>` : '';
+  return `${bizRow}${tools}<div class="spick ${many ? 'many' : ''}" data-spick="${key}" data-spbiz="${g.id ?? ''}" role="group" aria-label="Sender profiles">${chips}<button type="button" class="spchip spadd" data-o="newsender" ${g.id ? `data-bid="${g.id}"` : ''}>${A.ic('plus', 14)}<span class="sptx"><b>New ${g.id ? A.esc(bizName(g.id)) + ' ' : ''}profile</b></span></button></div>
     <span class="help" data-spickhelp="${key}">${g.items.length ? spickHelp(sel.filter(id => g.items.some(s => s.id === id)).length) : 'This business has no sender profile yet. Forms need a name, email and phone.'}</span>`;
+}
+/** After ticking: the help line and the "n of m picked" count. */
+function spickRefresh(key, n) {
+  const h = A.$(`[data-spickhelp="${key}"]`); if (h) h.textContent = spickHelp(n);
+  const ct = A.$(`[data-spcount="${key}"]`); if (ct) ct.textContent = `${n} of ${document.querySelectorAll(`[data-spick="${key}"] input`).length} picked`;
 }
 const spickHelp = n => (n > 1 ? `Leads are shared evenly between the ${n} profiles, so no single profile sends too many.` : 'Pick more than one to share the leads between them, so no single profile sends too many.');
 /** The ticked profiles, keeping the order they had (the first one is the main profile) and adding new ticks at the end. */
@@ -190,14 +197,14 @@ function newCampaignModal(then, st = {}) {
     <div class="card-h"><div><h2>New campaign</h2><p>Three quick choices. Next you write the message and add leads.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b ncm-b">
       <section class="ncm-sec">${step(1, 'Name it')}<input class="input big" id="nc-name" placeholder="e.g. Painters in Texas, missed calls" autocomplete="off" value="${A.esc(st.name || '')}" aria-label="Campaign name"></section>
-      <section class="ncm-sec">${step(2, 'Who it’s from', 'Pick the business, then one or more of its profiles')}${senderPicker(sel, 'nc', NC.biz)}</section>
+      <section class="ncm-sec">${step(2, 'Who it’s from', 'Pick the business, then one or more of its profiles')}<div id="nc-who">${senderPicker(sel, 'nc', NC.biz)}</div></section>
       <section class="ncm-sec">${step(3, 'When it sends', 'Pacific time. Sends are spread across these hours.')}
         <div class="ncm-when">
-          <div class="field"><label for="nc-limit">Forms per day</label><div class="sset-suffix"><input class="input" id="nc-limit" type="number" min="1" max="2000" value="${st.daily_limit ?? 100}"><span>a day</span></div></div>
+          <div class="field"><label for="nc-limit">Forms per day <span class="opt-tag">whole campaign</span></label><div class="sset-suffix"><input class="input" id="nc-limit" type="number" min="1" max="2000" value="${st.daily_limit ?? 100}"><span>a day</span></div></div>
           <div class="field"><label>Hours</label><div class="sset-inline"><select class="input" id="nc-from" aria-label="From">${hourOpts(st.window_start ?? 8, 0, 23)}</select><span class="help">to</span><select class="input" id="nc-until" aria-label="Until">${hourOpts(st.window_end ?? 17, 1, 24)}</select></div></div>
         </div>
         <div class="field"><label>Days</label><div class="days" role="group" id="nc-days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button type="button" class="${days.includes(String(d)) ? 'on' : ''}" data-ncday="${d}" aria-pressed="${days.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
-        <span class="help">A new profile sends up to 100 a day in its first week, then more, to stay out of spam.</span>
+        <span class="help">The daily total is shared by the profiles you picked. Each profile also keeps to its own warm-up limit: up to 100 a day in its first week, then more, to stay out of spam.</span>
       </section>
       <div class="help" id="nc-err" style="color:var(--bad)"></div></div>
     <div class="ncm-foot"><span class="ncm-sum" id="nc-sum">${ncSummary()}</span><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="newcampok">Create campaign ${A.ic('arrow', 13)}</button></div></div></div>`;
@@ -209,7 +216,7 @@ const ncSum = () => { const el = A.$('#nc-sum'); if (el) el.innerHTML = ncSummar
 function ncSummary() {
   const st = A.$('#nc-limit') ? ncState() : { senders: NC.order, daily_limit: 100, window_start: 8, window_end: 17, weekdays: '12345' };
   const who = st.senders.map(id => OS.senders.find(s => s.id === id)).filter(Boolean);
-  return `${who.length ? `Sends as <b>${A.esc(who.map(s => s.first_name + ' ' + s.last_name).join(', '))}</b>` : 'No profile picked yet'}${NC.biz ? ` · ${A.esc(bizName(NC.biz))}` : ''} · ${A.fmt(st.daily_limit || 0)} a day · ${A.esc(schedLbl({ weekdays: st.weekdays, window_start: st.window_start, window_end: st.window_end }))}`;
+  return `${who.length ? `Sends as <b>${who.length > 3 ? `${who.length} profiles` : A.esc(who.map(s => s.first_name + ' ' + s.last_name).join(', '))}</b>` : 'No profile picked yet'}${NC.biz ? ` · ${A.esc(bizName(NC.biz))}` : ''} · ${A.fmt(st.daily_limit || 0)} a day · ${A.esc(schedLbl({ weekdays: st.weekdays, window_start: st.window_start, window_end: st.window_end }))}`;
 }
 /** What's typed in the New campaign form, so it can be shown again after making a sender profile. */
 function ncState() {
@@ -580,11 +587,11 @@ function settingsTab(c) {
     <div class="sset-top"><span class="help">Changes save automatically</span><span class="help" id="s-save"></span></div>
     ${sec('Basics', 'Name and who it\'s sent from.', `
       <div class="field"><label for="s-name">Campaign name</label><input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80"></div>
-      <div class="field"><span class="flabel">Business and sender profiles</span>${senderPicker(campSenderIds(c), 'settings', cp(c.id).biz)}</div>`)}
+      <div class="field"><span class="flabel">Business and sender profiles</span><div id="set-who">${senderPicker(campSenderIds(c), 'settings', cp(c.id).biz)}</div></div>`)}
     ${sec('How it sends', 'The robot, or you from the Manual queue.', modeOpts(c.mode || 'auto', 'smode'))}
     ${c.mode === 'manual' ? '' : sec('Schedule', 'Pacific time. Sends are spread across these hours.', `
       <div class="sset-sched">
-        <div class="field"><label for="s-limit">Forms per day</label><div class="sset-suffix"><input class="input" id="s-limit" type="number" min="1" max="2000" data-ssave="daily_limit" value="${c.daily_limit}"><span>forms a day</span></div></div>
+        <div class="field"><label for="s-limit">Forms per day <span class="opt-tag">whole campaign</span></label><div class="sset-suffix"><input class="input" id="s-limit" type="number" min="1" max="2000" data-ssave="daily_limit" value="${c.daily_limit}"><span>forms a day</span></div><span class="help">Shared by its sender profiles; each also keeps to its own warm-up limit.</span></div>
         <div class="field"><label>Sending hours</label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
       </div>
       <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>`)}
@@ -1324,11 +1331,24 @@ async function onClick(e) {
   if (pvn) { const c = curCampaign(); cp(c.id).previewIdx += +pvn.dataset.pvnav; renderPreview(c); return; }
   const ncd = t.closest('[data-ncday]');
   if (ncd) { ncd.classList.toggle('on'); ncd.setAttribute('aria-pressed', ncd.classList.contains('on')); ncSum(); return; }
+  const spa = t.closest('[data-spall]');
+  if (spa) {
+    const [key, on] = spa.dataset.spall.split(':'), c = curCampaign();
+    const boxes = [...document.querySelectorAll(`[data-spick="${key}"] input`)];
+    boxes.forEach((x, i) => { x.checked = on === '1' || (key === 'settings' && i === 0); x.closest('.spchip')?.classList.toggle('on', x.checked); });
+    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); ncSum(); }
+    else if (c) { const next = pickedSenders('settings', campSenderIds(c)); spickRefresh('settings', next.length); saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign())); }
+    return;
+  }
   const pb = t.closest('[data-pickbiz]');
   if (pb) {
     const [key, id] = pb.dataset.pickbiz.split(':'), biz = id ? +id : null;
-    if (key === 'nc') { const st = ncState(); newCampaignModal(newCampaignModal.then, { ...st, biz, senders: undefined }); ncSum(); return; }
-    const c = curCampaign(); if (c) { cp(c.id).biz = biz; A.$('#c-tab').innerHTML = tabHTML(c); }
+    if (key === 'nc') {
+      NC.biz = biz; const first = OS.senders.find(s => String(s.business_id && bizName(s.business_id) ? s.business_id : null) === String(biz));
+      NC.order = first ? [first.id] : [];
+      A.$('#nc-who').innerHTML = senderPicker(NC.order, 'nc', biz); ncSum(); return;
+    }
+    const c = curCampaign(); if (c) { cp(c.id).biz = biz; const w = A.$('#set-who'); if (w) w.innerHTML = senderPicker(campSenderIds(c), 'settings', biz); }
     return;
   }
   const day = t.closest('[data-day]');
@@ -1626,6 +1646,11 @@ function insertTag(tag) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 function onInput(e) {
+  if (e.target.dataset && e.target.dataset.spq) {   // filter a long profile list (ticked ones stay ticked while hidden)
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll(`[data-spick="${e.target.dataset.spq}"] label.spchip`).forEach(l => { l.style.display = !q || l.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+    return;
+  }
   if (['nc-limit', 'nc-from', 'nc-until'].includes(e.target.id)) ncSum();
   const t = e.target, c = curCampaign();
   if (c && t.id === 'st-ch') { const st = c.steps.find(x => x.step === cp(c.id).step); queueSteps(c, true); st.channel = t.value; A.$('#c-tab').innerHTML = tabHTML(c); try { renderPreview(c); } catch { /* task preview */ } return; }
@@ -1667,11 +1692,11 @@ function onChange(e) {
   const pick = t.closest && t.closest('[data-spick]');
   if (pick) {
     const key = pick.dataset.spick; t.closest('.spchip')?.classList.toggle('on', t.checked);
-    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); const h = A.$('[data-spickhelp="nc"]'); if (h) h.textContent = spickHelp(NC.order.length); ncSum(); return; }
+    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); ncSum(); return; }
     if (key === 'settings' && c) {
       const next = pickedSenders('settings', campSenderIds(c));
       if (!next.length) { t.checked = true; t.closest('.spchip')?.classList.add('on'); A.toast('Keep at least one sender profile.', 'alert'); return; }
-      const h = A.$('[data-spickhelp="settings"]'); if (h) h.textContent = spickHelp(next.length);
+      spickRefresh('settings', next.length);
       saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign()));
     }
     return;
