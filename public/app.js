@@ -742,7 +742,16 @@ function announce(s) {
   if (s.status === 'done') toast(s.kind === 'check' ? `${s.name}: done` : `${s.name}: ${fmt(s.new)} new lead${s.new === 1 ? '' : 's'}`);
   else if (s.status === 'failed') toast(`${s.name} stopped. Open Find leads for details`, 'alert');
 }
-async function refreshSearches() { try { const r = await api('GET', '/api/searches?limit=60'); ST.searches = r.searches; ST.leads = visibleLeads(); renderJobs(); if (ST.searches.some(ACTIVE)) startPolling(); } catch { /* keep old list */ } }
+async function refreshSearches(loud = false) {
+  try { const r = await api('GET', '/api/searches?limit=60'); ST.searches = r.searches; ST.leads = visibleLeads(); renderJobs(); renderJobsHead(); if (ST.searches.some(ACTIVE)) startPolling(); return true; }
+  catch (e) { if (loud) toast(`Couldn't refresh: ${e.message}`, 'alert'); return false; }   // keep the old list
+}
+/** The Search history header buttons (Select all / Deselect all, Refresh), kept in step with the list. */
+function jobsHeadHTML() {
+  const done = ST.searches.filter(x => !ACTIVE(x)).length, all = done && JSEL.size >= done;
+  return `${done ? `<button class="btn ghost sm" data-act="${all ? 'jselnone' : 'jselall'}">${all ? 'Deselect all' : 'Select all'}</button>` : ''}<button class="btn ghost sm" data-act="refreshjobs" id="jrefresh">${ic('retry', 13)}Refresh</button>`;
+}
+function renderJobsHead() { const el = $('#jobs-head'); if (el) el.innerHTML = jobsHeadHTML(); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#root .app')) { sync(); if (ST.searches.some(ACTIVE)) startPolling(); } });
 
 /* ================================================================ find leads */
@@ -896,7 +905,7 @@ V.find = () => {
     <div id="fs-what">${FS.showTerms ? termsBox() : ''}</div>
     ${FS.paste ? `<div class="pastebox fx-paste"><textarea class="input" id="fs-paste" placeholder="One location per line&#10;Austin, TX&#10;78704&#10;Toronto&#10;Dubai" style="min-height:110px"></textarea><div class="row" style="justify-content:space-between"><span class="help" id="paste-msg">${esc(FS.pasteMsg)}</span><div class="row" style="gap:6px"><button class="btn sm ghost" data-fsx="pastetoggle">Cancel</button><button class="btn sm primary" data-fsx="pasteapply">Add locations</button></div></div></div>` : ''}
   </div>
-  <div class="card"><div class="card-h"><div><h3>Search history</h3></div><div class="row" style="gap:6px">${ST.searches.some(x => !ACTIVE(x)) ? `<button class="btn ghost sm" data-act="jselall">Select all</button>` : ''}<button class="btn ghost sm" data-act="refreshjobs">Refresh</button></div></div>
+  <div class="card"><div class="card-h"><div><h3>Search history</h3></div><div class="row" style="gap:6px" id="jobs-head">${jobsHeadHTML()}</div></div>
     <div id="jobs">${jobsHTML()}</div></div>`;
 };
 MOUNT.find = () => {
@@ -1062,7 +1071,7 @@ const JSEL = new Set();   // searches picked for deleting
 let CLEARSEL = false;     // the open confirm deletes the picked searches (not all)
 // Leads you still have from a search (deleted ones don't count); while it runs, its own running total.
 const viewN = (j) => ACTIVE(j) ? (j.form && j.form !== 'any' ? j.qualified : j.new) : ST.leads.reduce((n, L) => n + (L.search_id === j.id ? 1 : 0), 0);
-function renderJobs() { const el = $('#jobs'); if (el) el.innerHTML = jobsHTML(); }
+function renderJobs() { const el = $('#jobs'); if (el) el.innerHTML = jobsHTML(); renderJobsHead(); }
 async function excludedModal(id) {
   $('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop><div class="card-b"><span class="spin"></span> Loading…</div></div></div>`;
   try {
@@ -1478,7 +1487,14 @@ document.addEventListener('click', async (e) => {
       try { const r = await api('POST', '/api/views', { name: $('#vname').value.trim(), filters: f }); ST.views.push(r.view); L$.view = r.view.id; closeOverlay(); renderViews(); toast('View saved'); } catch (err) { $('#verr').textContent = err.message; }
       break;
     }
-    case 'refreshjobs': refreshSearches(); break;
+    case 'refreshjobs': {
+      const btn = $('#jrefresh'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Refreshing…'; }
+      const t0 = Date.now(), [ok] = await Promise.all([refreshSearches(true), Promise.resolve(sync()).catch(() => {})]);
+      await new Promise(r => setTimeout(r, Math.max(0, 400 - (Date.now() - t0))));   // long enough to see it happen
+      ST.leads = visibleLeads(); renderJobs(); renderJobsHead();
+      if (ok) toast('Search history is up to date');
+      break;
+    }
     case 'jselall': ST.searches.filter(x => !ACTIVE(x)).forEach(x => JSEL.add(x.id)); renderJobs(); break;
     case 'jselnone': JSEL.clear(); renderJobs(); break;
     case 'clearjobs': {
@@ -1498,7 +1514,6 @@ document.addEventListener('click', async (e) => {
         const r = await api('POST', '/api/searches/clear', CLEARSEL ? { confirm: 'DELETE', ids: [...JSEL] } : { confirm: 'DELETE' }), gone = new Set(r.ids);
         for (const x of ST.searches) if (gone.has(x.id)) ST.hiddenNames[x.id] = x.name;
         ST.searches = ST.searches.filter(x => !gone.has(x.id)); JSEL.clear(); closeOverlay(); renderJobs();
-        if (!ST.searches.some(x => !ACTIVE(x))) document.querySelector('.card-h [data-act="jselall"]')?.remove();
         toast(CLEARSEL ? `${fmt(r.deleted)} search${r.deleted === 1 ? '' : 'es'} deleted` : `Search history deleted (${fmt(r.deleted)})`);
       } catch (err) { $('#cj-err').textContent = err.message; btn.disabled = false; }
       break;
