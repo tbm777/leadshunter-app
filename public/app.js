@@ -783,7 +783,7 @@ const RAD = { mi: [[0, 'City only'], [10, '+ 10 mi'], [25, '+ 25 mi'], [50, '+ 5
 const PRAD = { mi: [[5, '5 mi around'], [10, '10 mi around'], [25, '25 mi around']], km: [[8, '8 km around'], [15, '15 km around'], [40, '40 km around']] };
 const COUNTRY = { US: { name: 'United States', unit: 'mi', rw: 'state', ph: 'City, state or ZIP code' }, CA: { name: 'Canada', unit: 'km', rw: 'province', ph: 'City, province or postal code' }, AU: { name: 'Australia', unit: 'km', rw: 'state', ph: 'City, state or postcode' }, AE: { name: 'UAE', unit: 'km', rw: 'emirate', ph: 'City or emirate' } };
 const LIMITS = [100, 250, 500, 1000, 0];
-const FS = { ind: null, terms: new Set(), extra: [], country: 'US', locs: [], q: '', open: false, hi: 0, items: [], name: '', nameEdited: false, paste: false, pasteMsg: '', limit: 500, depth: 0, emails: false, sig: new Set(['years', 'chat', 'ads']), showTerms: false, busy: false, allHist: false, minRev: 0, maxRev: 100, countryMenu: false, editName: false, website: 'yes', form: 'any' };
+const FS = { ind: null, terms: new Set(), extra: [], country: 'US', locs: [], q: '', open: false, hi: 0, items: [], name: '', nameEdited: false, paste: false, pasteMsg: '', limit: 500, depth: 1, emails: false, sig: new Set(['years', 'chat', 'ads']), showTerms: false, busy: false, allHist: false, minRev: 0, maxRev: 100, countryMenu: false, editName: false, website: 'yes', form: 'any' };
 const norm = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 async function loadPlaces() {
   if (ST.places) return ST.places;
@@ -923,7 +923,7 @@ V.find = () => {
       <div class="fx-opt"><span class="fx-lbl">Reviews</span>
         <div class="fx-range"><input id="fs-rmin" class="fx-mini num" type="number" min="0" inputmode="numeric" placeholder="Min" aria-label="Minimum reviews" value="${FS.minRev || ''}"><span>–</span><input id="fs-rmax" class="fx-mini num" type="number" min="0" inputmode="numeric" placeholder="Max" aria-label="Maximum reviews" value="${FS.maxRev ?? ''}"></div></div>
       <div class="fx-opt"><span class="fx-lbl">Website</span><div class="seg-c fx-seg3" role="radiogroup" aria-label="Website" id="fs-web">${webHTML()}</div></div>
-      <div class="fx-opt fx-grow"><span class="fx-lbl">Also check</span><div class="fx-pills" id="fs-collect">${collectHTML()}</div></div>
+      <div class="fx-collect" id="fs-collect">${collectHTML()}</div>
     </div>
     <div class="fx-foot"><div id="fs-termhelp" class="fx-terms">${termHelp()}</div><div id="fs-sum" class="fx-est">${sumHTML()}</div></div>
     <div id="fs-what">${FS.showTerms ? termsBox() : ''}</div>
@@ -956,20 +956,26 @@ function whereHTML() {
 }
 const WEB = [['any', 'Any'], ['yes', 'Has website'], ['no', 'No website']];
 function webHTML() { return WEB.map(([k, l]) => `<button type="button" role="radio" aria-checked="${FS.website === k}" class="${FS.website === k ? 'on' : ''}" data-web="${k}">${l}</button>`).join(''); }
+/* What a search checks on each website. One question per row: the contact form (check it, and which businesses to keep),
+   then what else to collect. The website itself is loaded whenever anything here needs it. */
+const FORMOPT = [['skip', 'Don’t check', 'Skip the contact form check.'], ['any', 'Check only', 'Look for a form on every site and keep every business.'],
+  ['form', 'Has a form', 'Keep only businesses with a contact form.'], ['open', 'No CAPTCHA', 'Keep only businesses whose form has no CAPTCHA, so the robot can send.'],
+  ['captcha', 'CAPTCHA only', 'Keep only businesses whose form has a CAPTCHA (sent by hand).']];
+const formMode = () => (FS.depth === 2 ? FS.form || 'any' : 'skip');
+/** Website check depth follows the choices: 2 with the form check, 1 when only emails or signals are wanted, else 0. */
+function syncDepth() { if (FS.website === 'no') { FS.depth = 0; return; } if (FS.depth !== 2) FS.depth = FS.emails || FS.sig.size ? 1 : 0; }
 function collectHTML() {
-  if (FS.website === 'no') return `<span class="fx-pillnote">Nothing to check for businesses without a website.</span>`;
-  const pill = (k, label, on, tip, locked) => `<button type="button" class="fx-pill ${on ? 'on' : ''}" data-chk="${k}" aria-pressed="${on}" title="${tip}" ${locked ? 'data-locked="1"' : ''}><span class="fx-tick">${on ? ic('check', 12) : ''}</span>${label}</button>`;
-  return pill('site', 'Website loads', FS.depth >= 1, 'Checks that each website is up, and how fast it loads.', FS.depth === 2)
-    + pill('form', 'Contact form', FS.depth === 2, 'Finds the contact form, CAPTCHA and platform. Best for outreach.')
+  if (FS.website === 'no') return `<div class="fx-opt"><span class="fx-lbl">Contact form and signals</span><span class="fx-pillnote" style="min-height:36px;display:flex;align-items:center">Nothing to check for businesses without a website.</span></div>`;
+  const pill = (k, label, on, tip) => `<button type="button" class="fx-pill ${on ? 'on' : ''}" data-chk="${k}" aria-pressed="${on}" title="${tip}"><span class="fx-tick">${on ? ic('check', 12) : ''}</span>${label}</button>`;
+  const fm = formMode();
+  return `<div class="fx-opt"><span class="fx-lbl">Contact form</span><div class="seg-c fx-seg5" role="radiogroup" aria-label="Contact form">${FORMOPT.map(([k, l, tip]) => `<button type="button" role="radio" aria-checked="${fm === k}" class="${fm === k ? 'on' : ''}" data-fmode="${k}" title="${tip}">${l}</button>`).join('')}</div></div>
+    <div class="fx-opt fx-grow"><span class="fx-lbl">Also collect</span><div class="fx-pills">`
     + pill('email', 'Emails', FS.emails, 'Looks for an email address on each website.')
-    + `<div class="fx-sig"><span class="fx-k" title="For your messages. Google rating, reviews and opening hours always come with every business.">Signals</span>`
     + pill('sig:years', 'Years in business', FS.sig.has('years'), 'Reads “since 1998” or “25 years of experience” on the website. No extra time.')
     + pill('sig:chat', 'Chat widget', FS.sig.has('chat'), 'Spots chat tools like Podium, Birdeye or GoHighLevel on the website. No extra time.')
     + pill('sig:ads', 'Ad tags', FS.sig.has('ads'), 'Spots Google Ads, Meta and other ad tags on the website. One small extra download per site.')
-    + `<span class="fx-pillnote">Rating, reviews and hours are always included.</span></div>`
-    + (FS.depth === 2 ? `<div class="fx-keep"><span class="fx-k">Keep</span><div class="seg-c fx-seg4" role="radiogroup" aria-label="Which businesses to keep">${KEEP.map(([k, l, tip]) => `<button type="button" role="radio" aria-checked="${FS.form === k}" class="${FS.form === k ? 'on' : ''}" data-keep="${k}" title="${tip}">${l}</button>`).join('')}</div></div>` : '');
+    + `<span class="fx-pillnote">Rating, reviews and hours always come with every business.</span></div></div>`;
 }
-const KEEP = [['any', 'All', 'Keep every business, with or without a form'], ['form', 'Has a form', 'Only businesses with a contact form'], ['open', 'No CAPTCHA', 'Only businesses whose form has no CAPTCHA'], ['captcha', 'CAPTCHA only', 'Only businesses whose form has a CAPTCHA']];
 const dur = s => !s ? '—' : s < 60 ? `${s} s` : s < 3600 ? `${Math.ceil(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 function startProblem() {
   const terms = activeTerms(), { n } = estimate();
@@ -1043,6 +1049,7 @@ async function startSearch() {
   const name = FS.nameEdited && FS.name.trim() ? FS.name.trim() : autoName();
   FS.busy = true; updateStart();
   try {
+    syncDepth();
     const r = await api('POST', '/api/searches', { name, industry_id: FS.ind, terms, circles, limit: FS.limit, depth: FS.depth, emails: FS.emails, signals: [...FS.sig], minReviews: FS.minRev || 0, maxReviews: FS.maxRev, website: FS.website, form: FS.depth === 2 ? FS.form : 'any', locationLabels: FS.locs.map(locTitle) });
     upsertSearch(r.search); toast(`“${name}” started`); FS.nameEdited = false; FS.name = ''; startPolling();
   } catch (e) {
@@ -1114,7 +1121,7 @@ async function excludedModal(id) {
 function loadIntoForm(j) {
   FS.ind = j.industry_id; const d = curInd();
   FS.terms = new Set((d?.terms || []).map((t, i) => (!j.terms.length || j.terms.includes(t)) ? i : -1).filter(i => i >= 0));
-  FS.extra = j.terms.filter(t => !d?.terms.includes(t)); FS.limit = j.limit; FS.depth = j.depth; FS.emails = j.emails; FS.sig = new Set(j.signals || ['years', 'chat', 'ads']); FS.minRev = j.minReviews || 0; FS.maxRev = j.maxReviews ?? null; FS.website = j.website || 'any'; FS.form = j.form || 'any';
+  FS.extra = j.terms.filter(t => !d?.terms.includes(t)); FS.limit = j.limit; FS.depth = j.depth; FS.emails = j.emails; FS.sig = new Set(j.signals || ['years', 'chat', 'ads']); if (!j.signals && FS.website !== 'no' && FS.depth === 0) FS.depth = 1; FS.minRev = j.minReviews || 0; FS.maxRev = j.maxReviews ?? null; FS.website = j.website || 'any'; FS.form = j.form || 'any';
   FS.name = j.name; FS.nameEdited = true; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
   toast('Settings loaded. Add the locations again, then press Start search');
 }
@@ -1333,13 +1340,18 @@ document.addEventListener('click', async (e) => {
   if ((v = ds('fxsval')) !== undefined) { fxsSet(v, t.closest('[data-fxsval]').dataset.v); return; }
   if ((v = ds('fxscustom')) !== undefined) { const n = parseInt($('#fxs-num').value, 10); if (n > 0) fxsSet(v, n); return; }
   if (FX.open && !t.closest('.fxs')) fxsClose();
-  if ((v = ds('web')) !== undefined) { FS.website = v; if (v === 'no') { FS.depth = 0; FS.emails = false; FS.form = 'any'; } if (v === 'any' && FS.form !== 'any') FS.form = 'any'; $('#fs-web').innerHTML = webHTML(); $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return; }
+  if ((v = ds('web')) !== undefined) { FS.website = v; if (v === 'no') { FS.depth = 0; FS.emails = false; FS.form = 'any'; } if (v === 'any' && FS.form !== 'any') FS.form = 'any'; syncDepth(); $('#fs-web').innerHTML = webHTML(); $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return; }
+  if ((v = ds('fmode')) !== undefined) {
+    if (v === 'skip') { FS.depth = 0; FS.form = 'any'; } else { FS.depth = 2; FS.form = v; if (v !== 'any' && FS.website !== 'yes') { FS.website = 'yes'; $('#fs-web').innerHTML = webHTML(); } }
+    syncDepth(); $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return;
+  }
   if ((v = ds('keep')) !== undefined) { FS.form = v; if (v !== 'any' && FS.website !== 'yes') { FS.website = 'yes'; $('#fs-web').innerHTML = webHTML(); } $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return; }
   if ((v = ds('chk')) !== undefined) {
     if (v === 'site') { if (FS.depth === 2) { toast('The contact form check includes the website check', 'alert'); return; } FS.depth = FS.depth >= 1 ? 0 : 1; if (FS.depth === 0) FS.emails = false; }
     if (v === 'form') { FS.depth = FS.depth === 2 ? 1 : 2; if (FS.depth !== 2) FS.form = 'any'; }
-    if (v === 'email') { FS.emails = !FS.emails; if (FS.emails && FS.depth === 0) FS.depth = 1; }
-    if (v.startsWith('sig:')) { const k = v.slice(4); FS.sig.has(k) ? FS.sig.delete(k) : FS.sig.add(k); if (FS.sig.has(k) && FS.depth === 0) FS.depth = 1; }
+    if (v === 'email') FS.emails = !FS.emails;
+    if (v.startsWith('sig:')) { const k = v.slice(4); FS.sig.has(k) ? FS.sig.delete(k) : FS.sig.add(k); }
+    syncDepth();
     $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return;
   }
   if ((v = ds('depthb')) !== undefined) { FS.depth = +v; if (FS.depth === 0) FS.emails = false; $('#fs-collect').innerHTML = collectHTML(); const em = $('#fs-emails'); if (em) em.checked = FS.emails; refreshFind([]); return; }
