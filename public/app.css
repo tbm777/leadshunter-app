@@ -1759,17 +1759,17 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 /* Sender profile picker (New campaign and Settings): one chip per profile, tick as many as you like */
 .spick{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
 .spchip{position:relative;display:flex;align-items:center;gap:10px;padding:9px 34px 9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);cursor:pointer;text-align:left;font:inherit;color:inherit;min-width:0;transition:border-color .12s,background .12s}
-.spchip:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.spchip:hover{border-color:color-mix(in srgb,var(--ink) 22%,var(--line))}
 .spchip input{position:absolute;opacity:0;pointer-events:none}
-.spchip:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
-.spchip.on{border-color:var(--accent);background:var(--accent-soft)}
+.spchip:has(input:focus-visible){outline:2px solid color-mix(in srgb,var(--ink) 40%,transparent);outline-offset:2px}
+.spchip.on{border-color:color-mix(in srgb,var(--ink) 18%,var(--line));background:var(--surface-2)}
 .spav{width:30px;height:30px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:11px;font-weight:700;background:var(--surface-2);color:var(--muted);border:1px solid var(--line)}
-.spchip.on .spav{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+
 .sptx{display:flex;flex-direction:column;min-width:0}
 .sptx b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sptx small{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .spck{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:18px;height:18px;border-radius:50%;border:1.5px solid var(--line);display:grid;place-items:center;color:transparent}
-.spchip.on .spck{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.spchip.on .spck{background:var(--muted);border-color:var(--muted);color:var(--surface)}
 .spadd{border-style:dashed;color:var(--muted);padding-right:10px;justify-content:center}
 .spadd svg{flex:none}
 .spick + .help{margin-top:6px;display:block}
@@ -1925,7 +1925,3 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .sptools .linkbtn{font-size:12.5px;font-weight:600}
 .spick.many{max-height:236px;overflow-y:auto;padding:2px;margin:-2px;overscroll-behavior:contain}
 .rdy2-s em{color:var(--ink)}
-/* Picked sender profiles: a black outline like the picked business, not orange */
-.spchip.on{border-color:var(--ink);background:var(--surface);box-shadow:0 0 0 1px var(--ink)}
-.spchip.on .spav{background:var(--ink);color:var(--surface);border-color:var(--ink)}
-.spchip.on .spck{background:var(--ink);border-color:var(--ink);color:var(--surface)}
