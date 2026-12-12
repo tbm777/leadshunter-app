@@ -15,7 +15,7 @@ const PLATFORMS = (process.env.PLATFORMS || 'WordPress,Custom,Wix,GoDaddy,Square
 const leads = [];
 for (const p of PLATFORMS) leads.push(...(await q(`SELECT name, city, region AS state, postal AS zip, country, website, form_url, platform FROM leads WHERE deleted = 0 AND website IS NOT NULL AND form_status = 0 AND platform = '${p}' ORDER BY RANDOM() LIMIT ${PER}`)));
 const profile = { firstName: 'Test', lastName: 'Visitor', email: 'test@example.com', phone: '(512) 555-0100', company: 'Example Co', website: 'example.com', city: 'Austin', state: 'TX', stateName: 'Texas', zip: '78701', country: 'United States', address: '100 Congress Ave', subject: 'Quick question', message: 'Hello, this is a test message that is never sent. It is long enough for forms that need a few words.' };
-const mask = n => String(n).replace(/→.*$/, '→ …').replace(/“[^”]*”|"[^"]*"/g, '"…"').replace(/\S+@\S+|https?:\/\/\S+/g, '…').replace(/\d+(\.\d+)?/g, '#').slice(0, 110);
+import { maskNote as mask } from "../runner/outreach.mjs";
 
 const browser = await getBrowser();
 const by = {}, notes = {}, tools = {};

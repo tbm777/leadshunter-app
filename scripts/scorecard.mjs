@@ -25,6 +25,7 @@ say(`Jobs: ${d.outreach_jobs} outreach, ${d.search_jobs} search, ${d.failed_jobs
 say(`Form stages, p50/p95 seconds: ${Object.entries(d.stages).map(([k, v]) => `${k} ${v.p50 ?? '-'}/${v.p95 ?? '-'}`).join(' · ')}`);
 say(`Search: map search p50 ${d.search.map_search.p50 ?? '-'} s, site check p50 ${d.search.check_total.p50 ?? '-'} s.`);
 say(`Outcomes: ${Object.entries(d.outcome).map(([k, v]) => `${k} ${v}`).join(', ') || '-'}`);
+if (Object.keys(d.why || {}).length) say(`Why forms were not confirmed (robot's last steps, seen 2+ times): ${Object.entries(d.why).map(([k, v]) => `${k} ×${v}`).join(' | ')}`);
 say(`Reasons: ${Object.entries(d.reason).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${v}`).join(', ') || '-'}`);
 say(`By form tool: ${Object.entries(d.tools).sort((a, b) => b[1].n - a[1].n).map(([t, g]) => `${t} ${g.n} (ok ${(g.confirmed || 0) + (g.ready || 0)})`).join(', ') || '-'}`);
 say(`Runner time: ${d.runner_minutes} min${d.minutes_per_1000_forms != null ? `, about ${d.minutes_per_1000_forms} min per 1,000 forms` : ''}.`);

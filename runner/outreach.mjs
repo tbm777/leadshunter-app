@@ -71,6 +71,7 @@ export async function attempt(ctx, item, profile, dryRun, stat = {}, deadline = 
   return last;
 }
 
+export const maskNote = n => String(n).replace(/→.*$/, '→ …').replace(/“[^”]*”|"[^"]*"/g, '"…"').replace(/\S+@\S+|https?:\/\/\S+/g, '…').replace(/\d+(\.\d+)?/g, '#').slice(0, 100);
 /** One form's timings and outcome, aggregated only. */
 function record(M, r, stat, totalMs) {
   M.time('total', totalMs);
@@ -82,6 +83,8 @@ function record(M, r, stat, totalMs) {
   if (k.filled && k.end) M.time('submit', k.end - k.filled);
   M.count('outcome', r.status);
   if (r.reason) M.count('reason', r.reason);
+  // Why a form wasn't confirmed: the robot's last steps, masked (no values, digits, quotes or addresses), for the scorecard.
+  if (r.status !== 'confirmed' && r.status !== 'ready' && Array.isArray(r.log)) for (const n of new Set(r.log.slice(-4).map(maskNote))) M.count('why', `${r.reason || r.status} · ${n}`);
   M.count('pages', String(Math.min(stat.pages || 0, 5)));
   const tool = k.tool || 'unknown';
   M.group('tool', tool, 'n');
