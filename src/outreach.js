@@ -215,6 +215,33 @@ export async function editBusinessProfiles(env, id, b) {
   const r = await env.DB.prepare(`UPDATE senders SET ${sets.join(', ')} WHERE business_id = ? AND archived = 0 RETURNING id`).bind(...vals, id).all();
   return json({ ok: true, updated: r.results.length });
 }
+/** Many profiles at once: set their daily limit, or remove them. Profiles an active campaign sends as are kept (and counted). */
+export async function bulkSenders(env, b) {
+  const ids = [...new Set((b.ids || []).map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, 1000), list = JSON.stringify(ids);
+  if (!ids.length) throw new HttpError(400, 'Select profiles first.');
+  if (b.action === 'limit') {
+    const n = +b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT;
+    const r = await env.DB.prepare('UPDATE senders SET daily_max = ? WHERE archived = 0 AND id IN (SELECT value FROM json_each(?)) RETURNING id').bind(n, list).all();
+    return json({ ok: true, updated: r.results.length });
+  }
+  if (b.action === 'remove') {
+    const act = (await env.DB.prepare("SELECT id, sender_id, extra_senders FROM campaigns WHERE status = 'active'").all()).results;
+    const vs = (await env.DB.prepare("SELECT sender_id FROM campaign_variants WHERE campaign_id IN (SELECT id FROM campaigns WHERE status = 'active')").all()).results;
+    const busy = new Set([...act.flatMap(c => campSenders(c)), ...vs.map(v => v.sender_id)]);
+    const go = ids.filter(id => !busy.has(id));
+    if (go.length) {
+      const gl = JSON.stringify(go);
+      await env.DB.prepare('UPDATE senders SET archived = 1 WHERE id IN (SELECT value FROM json_each(?))').bind(gl).run();
+      // Paused and draft campaigns stop sending as them too (their main profile stays for history, like a single delete).
+      for (const c of (await env.DB.prepare("SELECT id, sender_id, extra_senders FROM campaigns WHERE status != 'active' AND extra_senders IS NOT NULL").all()).results) {
+        const keep = (c.extra_senders || '').split(',').filter(x => x && !go.includes(+x)).join(',') || null;
+        if (keep !== c.extra_senders) await env.DB.prepare('UPDATE campaigns SET extra_senders = ? WHERE id = ?').bind(keep, c.id).run();
+      }
+    }
+    return json({ ok: true, removed: go.length, kept: ids.length - go.length });
+  }
+  throw new HttpError(400, 'Unknown action.');
+}
 /** Delete a business that has no sender profiles left. Its Playbook notes stay, without a business. */
 export async function deleteBusiness(env, id) {
   if (await env.DB.prepare('SELECT 1 FROM senders WHERE business_id = ? AND archived = 0').bind(id).first()) throw new HttpError(409, 'Move or delete its sender profiles first.');
@@ -271,10 +298,10 @@ export async function saveCampaign(env, b, id) {
   };
   // senders: every profile the campaign sends as, the first one first (sender_id alone still sets just the first).
   if (Array.isArray(b.senders)) {
-    const ss = [...new Set(b.senders.map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, 10);
+    const ss = [...new Set(b.senders.map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, 200);
     v.sender_id = ss[0] || null; v.extra_senders = ss.slice(1).join(',') || null;
     if (ss.length) {
-      const ok = (await env.DB.prepare(`SELECT id FROM senders WHERE archived = 0 AND id IN (${inList(ss.length)})`).bind(...ss).all()).results.map(r => r.id);
+      const ok = (await env.DB.prepare('SELECT id FROM senders WHERE archived = 0 AND id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ss)).all()).results.map(r => r.id);
       if (ss.some(x => !ok.includes(x))) throw new HttpError(400, 'One of the sender profiles no longer exists.');
     }
   } else if (v.extra_senders && v.sender_id) v.extra_senders = campSenders(v).filter(x => x !== v.sender_id).join(',') || null;
@@ -348,7 +375,7 @@ export async function saveVariants(env, id, b) {
   if (new Set(next.map(v => v.variant)).size !== next.length) throw new HttpError(400, 'Two variants share a letter.');
   const sids = [...new Set(next.map(v => v.sender_id).filter(Boolean))];
   if (sids.length) {
-    const ok = (await env.DB.prepare(`SELECT id FROM senders WHERE archived = 0 AND id IN (${inList(sids.length)})`).bind(...sids).all()).results.map(r => r.id);
+    const ok = (await env.DB.prepare('SELECT id FROM senders WHERE archived = 0 AND id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(sids)).all()).results.map(r => r.id);
     if (sids.some(x => !ok.includes(x))) throw new HttpError(400, 'One of the sender profiles no longer exists.');
   }
   if (c.status === 'active') checkReady(c, next);
@@ -523,7 +550,7 @@ export async function duplicateCampaign(env, id, b) {
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
   const t = now(), name = str(b.name, 80) || `${c.name} (copy)`.slice(0, 80);
-  const cs = campSenders(c), live = cs.length ? (await env.DB.prepare(`SELECT id FROM senders WHERE archived = 0 AND id IN (${inList(cs.length)})`).bind(...cs).all()).results.map(r => r.id) : [];
+  const cs = campSenders(c), live = cs.length ? (await env.DB.prepare('SELECT id FROM senders WHERE archived = 0 AND id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(cs)).all()).results.map(r => r.id) : [];
   const ss = cs.filter(x => live.includes(x));   // archived profiles aren't copied
   const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, extra_senders, subject, message, file_template, mode, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, ss[0] ?? null, ss.slice(1).join(',') || null, c.subject, c.message, c.file_template, c.mode || 'auto', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
@@ -936,6 +963,16 @@ function ptNow() {
   return { hour: +p.hour, minute: +p.minute, day: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday) };
 }
 // Forms sent today plus forms in flight, as two index-friendly counts (an OR here would read the whole table on every tick).
+/** Forms each sender profile has sent today, plus any being sent right now: one pass over today's sends (the sent-time
+ *  index), not one query per profile, so it costs the same with 3 profiles or 300. */
+async function sentTodayBySender(env, day) {
+  const [a, b] = await env.DB.batch([
+    env.DB.prepare("SELECT sender_id AS id, COUNT(*) AS n FROM outreach INDEXED BY outreach_sent WHERE sent_at >= ? AND status IN ('sent','submitted','sent_manual') GROUP BY sender_id").bind(day),
+    env.DB.prepare("SELECT sender_id AS id, COUNT(*) AS n FROM outreach WHERE status = 'sending' GROUP BY sender_id"),
+  ]);
+  const by = {}; for (const r of [...a.results, ...b.results]) if (r.id != null) by[r.id] = (by[r.id] || 0) + r.n;
+  return by;
+}
 const sentSince = (filter = '') => `((SELECT COUNT(*) FROM outreach o WHERE o.sent_at >= ? AND o.status IN ('sent','submitted','sent_manual')${filter}) + (SELECT COUNT(*) FROM outreach o WHERE o.status = 'sending'${filter}))`;
 /** Tool-wide sending settings: the daily cap across all campaigns. */
 export async function outreachSettings(env) {
@@ -952,17 +989,17 @@ export async function saveOutreachSettings(env, b) {
 async function limitsFor(env, c) {
   const day = ptMidnight(), set = await outreachSettings(env);
   const sids = [...new Set(variantGroups(c, await variantsOf(env, c.id)).map(g => g.sender_id).filter(Boolean))];
-  const [camp, tool, prof, ...snd] = await env.DB.batch([
+  const [camp, tool, prof] = await env.DB.batch([
     env.DB.prepare(`SELECT ${sentSince(' AND o.campaign_id = ?')} AS n`).bind(day, c.id, c.id),
     env.DB.prepare(`SELECT ${sentSince()} AS n`).bind(day),
-    env.DB.prepare(`SELECT id, label, first_name, last_name, daily_max FROM senders WHERE id IN (${sids.length ? inList(sids.length) : 'NULL'})`).bind(...sids),
-    ...sids.map(id => env.DB.prepare(`SELECT ${sentSince(' AND o.sender_id = ?')} AS n`).bind(day, id, id)),
+    env.DB.prepare('SELECT id, label, first_name, last_name, daily_max FROM senders WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(sids)),
   ]);
+  const today = sids.length ? await sentTodayBySender(env, day) : {};
   const campSent = camp.results[0].n, toolSent = tool.results[0].n, P = Object.fromEntries(prof.results.map(r => [r.id, r]));
   // Each profile sends up to its own daily limit, counted across every campaign that uses it.
   const perSender = {}, detail = []; let senderCap = 0, senderLeft = 0;
   sids.forEach((id, i) => {
-    const sent = snd[i].results[0].n, p = P[id] || {}, cap = profileCap(p.daily_max), left = Math.max(0, cap - sent);
+    const sent = today[id] || 0, p = P[id] || {}, cap = profileCap(p.daily_max), left = Math.max(0, cap - sent);
     perSender[id] = left; senderCap += cap; senderLeft += left;
     detail.push({ id, name: p.label || `${p.first_name || ''} ${p.last_name || ''}`.trim(), sent, cap, left });
   });
@@ -993,9 +1030,9 @@ export async function campaignToday(env, id) {
 }
 export async function limitsSummary(env) {
   const day = ptMidnight(), set = await outreachSettings(env);
-  const sd = (await env.DB.prepare('SELECT id, daily_max FROM senders WHERE archived = 0').all()).results;
-  const [tool, ...per] = await env.DB.batch([env.DB.prepare(`SELECT ${sentSince()} AS n`).bind(day), ...sd.map(x => env.DB.prepare(`SELECT ${sentSince(' AND o.sender_id = ?')} AS n`).bind(day, x.id, x.id))]);
-  return { tool: { cap: set.daily_cap, today: tool.results[0].n }, senders: sd.map((x, i) => ({ id: x.id, today: per[i].results[0].n, cap: profileCap(x.daily_max) })) };
+  const [tool, sd] = await env.DB.batch([env.DB.prepare(`SELECT ${sentSince()} AS n`).bind(day), env.DB.prepare('SELECT id, daily_max FROM senders WHERE archived = 0')]);
+  const today = sd.results.length ? await sentTodayBySender(env, day) : {};
+  return { tool: { cap: set.daily_cap, today: tool.results[0].n }, senders: sd.results.map(x => ({ id: x.id, today: today[x.id] || 0, cap: profileCap(x.daily_max) })) };
 }
 export function inWindow(c) { const { hour, day } = ptNow(); return c.weekdays.includes(String(day)) && hour >= c.window_start && hour < c.window_end; }
 async function tickCampaign(env, c) {
@@ -1077,7 +1114,7 @@ export async function runnerItems(env, s, params) {
   };
   // Every sender profile in this batch (a lead keeps the profile of its variant, follow-ups included).
   const sids = [...new Set([c.sender_id, ...r.results.map(x => x.sender_id).filter(Boolean)])];
-  const senders = {}; for (const x of (await env.DB.prepare(`SELECT * FROM senders WHERE id IN (${inList(sids.length)})`).bind(...sids).all()).results) senders[x.id] = senderOut(x);
+  const senders = {}; for (const x of (await env.DB.prepare('SELECT * FROM senders WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(sids)).all()).results) senders[x.id] = senderOut(x);
   return json({
     mode: params.mode, campaign: { id: c.id, subject: c.subject, message: c.message, file_template: c.file_template,
       steps: Object.fromEntries((await stepsOf(env, c.id)).map(x => [x.step, { subject: x.subject || c.subject, message: x.message }])) },

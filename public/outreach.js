@@ -1271,7 +1271,7 @@ async function ntPointerUp() {
 
 /* ------------------------------------------------------------------ sender profiles */
 // Sender profiles page state: search, and which business sections are folded (kept for this browser session).
-const SP = { q: '', folded: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-fold') || '[]')); } catch { return new Set(); } })() };
+const SP = { q: '', show: 'all', sel: new Set(), open: new Set(), folded: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-fold') || '[]')); } catch { return new Set(); } })() };
 const spFold = k => { SP.folded.has(k) ? SP.folded.delete(k) : SP.folded.add(k); try { sessionStorage.setItem('lh-sp-fold', JSON.stringify([...SP.folded])); } catch { /* fine */ } };
 // 555-0100 to 555-0199 are reserved fictional numbers: a profile with one still needs its real phone.
 const fakePhone = ph => /555[\s.-]?01\d\d\b/.test(String(ph || '').replace(/\D/g, '').replace(/^1?(\d{3})(\d{3})(\d{4})$/, '$1 $2-$3'));
@@ -1280,31 +1280,47 @@ function sendersView() {
   const total = OS.senders.length;
   return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>The name, email and phone the robot types into each contact form. Each business has its own.</p></div>
     <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div>
-  ${total > 6 ? `<div class="sp-bar"><div class="lsearch">${A.ic('find', 15)}<input id="sp-q" placeholder="Search ${total} profiles by name or email" value="${A.esc(SP.q)}" autocomplete="off"></div>${OS.senders.some(s => fakePhone(s.phone)) ? `<span class="sp-warnsum">${A.ic('alert', 13)}${OS.senders.filter(s => fakePhone(s.phone)).length} with a placeholder phone</span>` : ''}</div>` : ''}
-  <div id="sp-list">${spList()}</div>`;
+  ${total > 6 ? `<div class="sp-bar"><div class="lsearch">${A.ic('find', 15)}<input id="sp-q" placeholder="Search ${total} profiles by name or email" value="${A.esc(SP.q)}" autocomplete="off"></div><div class="tabs" id="sp-show">${spShowTabs()}</div></div>` : ''}
+  <div id="sp-list">${spList()}</div><div id="sp-bulk">${spBulk()}</div>`;
 }
+const spUsedIds = () => new Set(OS.campaigns.filter(c => c.status !== 'archived').flatMap(c => [...campSenderIds(c), ...(c.variants || []).map(v => v.sender_id)]));
+const SP_SHOW = [['all', 'All'], ['used', 'In campaigns'], ['unused', 'Not used'], ['fake', 'Placeholder phone']];
+function spShowTabs() {
+  const u = spUsedIds(), n = { all: OS.senders.length, used: OS.senders.filter(s => u.has(s.id)).length, unused: OS.senders.filter(s => !u.has(s.id)).length, fake: OS.senders.filter(s => fakePhone(s.phone)).length };
+  return SP_SHOW.filter(([k]) => k === 'all' || n[k]).map(([k, l]) => `<button class="${SP.show === k ? 'on' : ''}" data-spshow="${k}">${l}<span class="n">${A.fmt(n[k])}</span></button>`).join('');
+}
+/** Selected profiles: set one daily limit on all of them, or remove them. */
+function spBulk() {
+  const n = SP.sel.size; if (!n) return '';
+  return `<div class="sp-bulkbar"><b class="num">${A.fmt(n)} selected</b><span class="sp-bulk-lim"><span>Daily limit</span><input class="input" id="sp-blim" type="number" min="1" max="1000" placeholder="40"><button class="btn sm" data-o="spbulklim">Set</button></span><button class="btn sm ghost danger-out" data-o="spbulkdel">${A.ic('trash', 13)}Remove</button><button class="linkbtn muted" data-o="spbulknone">Clear</button></div>`;
+}
+const SP_PAGE = 20;
 function spList() {
   const used = id => OS.campaigns.filter(c => c.status !== 'archived' && (campSenderIds(c).includes(id) || (c.variants || []).some(v => v.sender_id === id)));
-  const q = SP.q.trim().toLowerCase(), match = s => !q || `${s.label} ${s.first_name} ${s.last_name} ${s.email}`.toLowerCase().includes(q);
+  const q = SP.q.trim().toLowerCase(), u = spUsedIds();
+  const match = s => (!q || `${s.label} ${s.first_name} ${s.last_name} ${s.email}`.toLowerCase().includes(q)) && (SP.show === 'all' || (SP.show === 'used' ? u.has(s.id) : SP.show === 'unused' ? !u.has(s.id) : fakePhone(s.phone)));
   const row = s => {
     const cs = used(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' '), L = (OS.limits?.senders || []).find(x => x.id === s.id);
-    return `<button class="sprow" data-o="editsender" data-sid="${s.id}" title="Edit this profile">
+    return `<div class="sprow ${SP.sel.has(s.id) ? 'sel' : ''}" data-o="editsender" data-sid="${s.id}" title="Edit this profile" role="button" tabindex="0">
+      <span class="cb ${SP.sel.has(s.id) ? 'on' : ''}" data-spsel="${s.id}" role="checkbox" aria-checked="${SP.sel.has(s.id)}" aria-label="Select"></span>
       <span class="spc-av">${A.esc(initials(s))}</span>
       <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc(s.email)}</small></span>
       <span class="sprow-c">${fakePhone(s.phone) ? `<span class="sp-fake" title="555-01xx numbers are placeholders. Set the real phone (Edit all sets it on every profile of this business)">${A.ic('alert', 12)}Placeholder phone</span>` : `<span>${A.ic('phone', 13)}${A.esc(s.phone)}</span>`}</span>
       <span class="sprow-l">${A.fmt(L ? L.today : 0)} of ${A.fmt(profCap(s))} today</span>
       <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
-      <span class="sprow-e">${A.ic('edit', 13)}Edit</span></button>`;
+      <span class="sprow-e">${A.ic('edit', 13)}Edit</span></div>`;
   };
   const groups = byBusiness(OS.senders, 'Other profiles');
   if (!groups.length) return `<div class="card"><div class="empty"><b>Start with your business</b>Add the business you do outreach for, then the people who send for it.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div></div>`;
   const out = groups.map(g => {
-    const k = String(g.id ?? 'none'), shown = g.items.filter(match), folded = !q && SP.folded.has(k);
-    if (q && !shown.length) return '';
+    const k = String(g.id ?? 'none'), shown = g.items.filter(match), folded = !q && SP.show === 'all' && SP.folded.has(k);
+    if ((q || SP.show !== 'all') && !shown.length) return '';
+    const all = SP.open.has(k) || q, vis = all ? shown : shown.slice(0, SP_PAGE), allSel = shown.length && shown.every(s => SP.sel.has(s.id));
     return `<section class="bizsec ${folded ? 'folded' : ''}">
-    <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}${q ? ` · ${shown.length} match${shown.length === 1 ? '' : 'es'}` : ''}` : 'No profiles yet'}</span></span></button>
+    <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}${q || SP.show !== 'all' ? ` · ${shown.length} shown` : ''}` : 'No profiles yet'}</span></span></button>
+      ${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}
       <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button>${g.items.length ? '' : `<button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button>`}<button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
-    ${folded ? '' : shown.length ? `<div class="card sprows">${shown.map(row).join('')}</div>` : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`;
+    ${folded ? '' : shown.length ? `<div class="card sprows">${vis.map(row).join('')}${vis.length < shown.length ? `<button class="sp-more" data-spopen="${k}">Show all ${A.fmt(shown.length)} profiles</button>` : ''}</div>` : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`;
   }).join('');
   return out || `<div class="card"><div class="empty"><b>No profile matches “${A.esc(SP.q)}”</b>Try a name or an email.</div></div>`;
 }
@@ -1473,6 +1489,19 @@ async function onClick(e) {
   if (mqa) { MQ.more = false; mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
   const nrow = t.closest('[data-note]');
   if (nrow) { if (ntDrag.justDropped) return; await ntFlush(); openNote(+nrow.dataset.note); return; }
+  const sps = t.closest('[data-spsel]');
+  if (sps) { const id = +sps.dataset.spsel; SP.sel.has(id) ? SP.sel.delete(id) : SP.sel.add(id); A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return; }
+  const spa2 = t.closest('[data-spselall]');
+  if (spa2) {
+    const k = spa2.dataset.spselall, q = SP.q.trim().toLowerCase(), u = spUsedIds();
+    const ss = OS.senders.filter(s => String(s.business_id && bizName(s.business_id) ? s.business_id : 'none') === k && (!q || `${s.label} ${s.email}`.toLowerCase().includes(q)) && (SP.show === 'all' || (SP.show === 'used' ? u.has(s.id) : SP.show === 'unused' ? !u.has(s.id) : fakePhone(s.phone))));
+    const on = ss.every(s => SP.sel.has(s.id)); ss.forEach(s => on ? SP.sel.delete(s.id) : SP.sel.add(s.id));
+    A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return;
+  }
+  const spo = t.closest('[data-spopen]');
+  if (spo) { SP.open.add(spo.dataset.spopen); A.$('#sp-list').innerHTML = spList(); return; }
+  const spw = t.closest('[data-spshow]');
+  if (spw) { SP.show = spw.dataset.spshow; A.$('#sp-show').innerHTML = spShowTabs(); A.$('#sp-list').innerHTML = spList(); return; }
   const spf = t.closest('[data-spfold]');
   if (spf) { spFold(spf.dataset.spfold); A.$('#sp-list').innerHTML = spList(); return; }
   const ntb = t.closest('[data-ntbiz]');
@@ -1503,6 +1532,17 @@ async function onClick(e) {
     case 'addvariant': await variantOp(c, 'add'); break;
     case 'limitsinfo': limitsInfoModal(); break;
     case 'editallbiz': editAllModal(+b.dataset.bid); break;
+    case 'spbulknone': SP.sel.clear(); A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); break;
+    case 'spbulklim': {
+      const n = +A.$('#sp-blim').value; if (!(n >= 1)) { A.toast('Type a daily limit first.', 'alert'); break; }
+      try { const r = await A.api('POST', '/api/senders/bulk', { ids: [...SP.sel], action: 'limit', daily_max: n }); SP.sel.clear(); await loadOutreach(); A.render(); A.toast(`${A.fmt(r.updated)} profiles now send up to ${A.fmt(n)} a day`); } catch (err) { A.toast(err.message, 'alert'); }
+      break;
+    }
+    case 'spbulkdel': {
+      if (!b.dataset.sure) { b.dataset.sure = '1'; b.innerHTML = `${A.ic('trash', 13)}Remove ${A.fmt(SP.sel.size)}? Click again`; break; }
+      try { const r = await A.api('POST', '/api/senders/bulk', { ids: [...SP.sel], action: 'remove' }); SP.sel.clear(); await loadOutreach(); A.render(); A.toast(`${A.fmt(r.removed)} profile${r.removed === 1 ? '' : 's'} removed${r.kept ? `. ${A.fmt(r.kept)} kept: an active campaign sends as them` : ''}`); } catch (err) { A.toast(err.message, 'alert'); }
+      break;
+    }
     case 'editallok': await editAllSave(+b.dataset.bid); break;
     case 'newbiz': NC.resume = A.$('#nc-name') ? { st: ncState(), then: newCampaignModal.then } : null; bizModal(); break;
     case 'renamebiz': bizModal(OS.businesses.find(x => x.id === +b.dataset.bid)); break;
