@@ -505,7 +505,6 @@ function renderPanel() {
       <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
     <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
     <div class="fp-sec"><h5>Signals</h5>${dd('chat', 'Chat widget', 'Any')}${dd('ads', 'Ad tags', 'Any', 'Google Ads, Meta or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}${rngYears()}</div>
-      ${segF('yrs', 'Years in business', [[0, 'Any'], [1, 'Stated', 1], [10, '10+', 2], [20, '20+', 3]], C[17])}<span class="fhint">${fmt(C[17][1])} of ${fmt(C[17][0])} lead${C[17][0] === 1 ? '' : 's'} say this on their website</span></div>
     <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${segF('em', 'Email address', [['any', 'Any'], ['yes', 'Found', 1], ['no', 'None', 0]], C[9])}</div>
     <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
   });
