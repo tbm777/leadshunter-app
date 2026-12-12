@@ -1,0 +1,46 @@
+name: Why forms fail
+
+# The robot visits real leads with open forms per website platform in test mode (fills, NEVER submits) and reports why
+# forms are not ready, using its own masked step notes. Counts only in the logs, never lead data.
+on:
+  workflow_dispatch:
+    inputs:
+      per:
+        description: Leads per platform (max 40)
+        required: false
+        default: '15'
+      platforms:
+        description: Platforms, comma separated (blank = the main ones)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  precision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Restore browser
+        uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/.cache/ms-playwright
+          key: playwright-1.48.2-v1
+      - name: Install browser
+        run: |
+          npm install --no-save --silent playwright@1.48.2
+          npx playwright install --with-deps chromium
+      - name: Check
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PER: ${{ inputs.per }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: node scripts/probe.mjs

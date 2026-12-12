@@ -13,7 +13,7 @@ const ITEM_BUDGET = 80000;     // the robot plans its work to finish within this
 const ITEM_TIMEOUT = 110000;   // hard stop for a page that hangs the browser
 // Failures where nothing was sent and the site may simply have been busy: tried once more at the end of the run.
 const RETRYABLE = new Set(['site-unreachable', 'site-too-slow', 'page-error', 'submit-not-clickable', 'browser-crashed']);
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+export const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
 function withTimeout(p, ms) { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); })]).finally(() => clearTimeout(t)); }
 const norm = u => { try { const x = new URL(u); x.hash = ''; return x.href.replace(/\/$/, ''); } catch { return null; } };
@@ -31,7 +31,7 @@ async function snapshot(page) {
   } catch { return null; }
 }
 
-async function attempt(ctx, item, profile, dryRun, stat = {}, deadline = Date.now() + ITEM_BUDGET) {
+export async function attempt(ctx, item, profile, dryRun, stat = {}, deadline = Date.now() + ITEM_BUDGET) {
   const lead = item.lead;
   const tried = new Set();
   // Directory and social profile pages (Houzz, Yelp…) only have the platform's own forms, like signups: never fill those.
