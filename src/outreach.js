@@ -212,8 +212,8 @@ export async function editBusinessProfiles(env, id, b) {
   if (b.company !== undefined) { sets.push('company = ?'); vals.push(str(b.company, 120)); }
   if (b.website !== undefined) { sets.push('website = ?'); vals.push(str(b.website, 200)); }
   if (!sets.length) throw new HttpError(400, 'Nothing to change.');
-  const r = await env.DB.prepare(`UPDATE senders SET ${sets.join(', ')} WHERE business_id = ? AND archived = 0`).bind(...vals, id).run();
-  return json({ ok: true, updated: r.meta.changes });
+  const r = await env.DB.prepare(`UPDATE senders SET ${sets.join(', ')} WHERE business_id = ? AND archived = 0 RETURNING id`).bind(...vals, id).all();
+  return json({ ok: true, updated: r.results.length });
 }
 /** Delete a business that has no sender profiles left. Its Playbook notes stay, without a business. */
 export async function deleteBusiness(env, id) {
