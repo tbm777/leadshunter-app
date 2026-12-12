@@ -290,7 +290,7 @@ export async function saveCampaign(env, b, id) {
     subject: b.subject !== undefined ? str(b.subject, 200) : cur?.subject ?? '', message: b.message !== undefined ? String(b.message ?? '').slice(0, 5000) : cur?.message ?? '',
     file_template: TEMPLATES.includes(b.file_template) ? b.file_template : cur?.file_template || 'bat-marketing',
     mode: ['auto', 'manual'].includes(b.mode) ? b.mode : cur?.mode || 'auto',
-    daily_limit: b.daily_limit !== undefined ? (+b.daily_limit > 0 ? Math.min(5000, Math.floor(+b.daily_limit)) : 0) : cur?.daily_limit ?? 0,   // 0 = automatic (its profiles' total)
+    daily_limit: b.daily_limit !== undefined ? (+b.daily_limit > 0 ? Math.min(10000, Math.floor(+b.daily_limit)) : 0) : cur?.daily_limit ?? 0,   // 0 = automatic (its profiles' total)
     window_start: b.window_start !== undefined ? Math.max(0, Math.min(23, Math.floor(+b.window_start))) : cur?.window_start ?? 8,
     window_end: b.window_end !== undefined ? Math.max(1, Math.min(24, Math.floor(+b.window_end))) : cur?.window_end ?? 18,
     weekdays: b.weekdays !== undefined ? [...new Set(String(b.weekdays).replace(/[^0-6]/g, ''))].sort().join('') : cur?.weekdays ?? '12345',
@@ -977,11 +977,11 @@ const sentSince = (filter = '') => `((SELECT COUNT(*) FROM outreach o WHERE o.se
 /** Tool-wide sending settings: the daily cap across all campaigns. */
 export async function outreachSettings(env) {
   let v = {}; try { v = JSON.parse((await env.DB.prepare("SELECT v FROM meta WHERE k = 'outreach_settings'").first())?.v || '{}'); } catch { /* defaults */ }
-  return { daily_cap: Number.isFinite(+v.daily_cap) && +v.daily_cap > 0 ? Math.min(5000, Math.floor(+v.daily_cap)) : TOOL_CAP };
+  return { daily_cap: Number.isFinite(+v.daily_cap) && +v.daily_cap > 0 ? Math.min(10000, Math.floor(+v.daily_cap)) : TOOL_CAP };
 }
 export async function saveOutreachSettings(env, b) {
   const cur = await outreachSettings(env);
-  const next = { daily_cap: b.daily_cap !== undefined ? Math.max(1, Math.min(5000, Math.floor(+b.daily_cap || 0))) : cur.daily_cap };
+  const next = { daily_cap: b.daily_cap !== undefined ? Math.max(1, Math.min(10000, Math.floor(+b.daily_cap || 0))) : cur.daily_cap };
   await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('outreach_settings', ?)").bind(JSON.stringify(next)).run();
   return json({ settings: next, ...(await limitsSummary(env)) });
 }

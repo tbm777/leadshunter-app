@@ -3,7 +3,7 @@
 
 export const BATCH = 40;        // most forms in one runner job
 export const MIN_BATCH = 5;     // wait to gather at least this many, so small limits don't start a job every 10 minutes
-export const TOOL_CAP = 1000;   // default forms per day across the whole tool
+export const TOOL_CAP = 2000;   // default forms per day across the whole tool
 
 /** Forms a day a sender profile sends unless you change it. */
 export const PROFILE_LIMIT = 40;

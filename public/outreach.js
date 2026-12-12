@@ -71,7 +71,7 @@ function limitPick(key, ids, val) {
   const auto = !(+val > 0), a = autoCap(ids);
   return `<div class="dlpick" data-dl="${key}">
     <label class="dlopt ${auto ? 'on' : ''}"><input type="radio" name="dl-${key}" value="auto" ${auto ? 'checked' : ''}><span><b>Automatic · <span class="num" data-dlauto="${key}">${A.fmt(a)}</span> a day</b><small data-dlwhy="${key}">${A.esc(capLbl(ids))}</small></span></label>
-    <label class="dlopt ${auto ? '' : 'on'}"><input type="radio" name="dl-${key}" value="custom" ${auto ? '' : 'checked'}><span><b>Custom</b><span class="dlin"><input class="input" type="number" min="1" max="5000" id="dl-${key}-n" value="${auto ? a : +val}" ${auto ? 'disabled' : ''}><small>a day</small></span></span></label></div>`;
+    <label class="dlopt ${auto ? '' : 'on'}"><input type="radio" name="dl-${key}" value="custom" ${auto ? '' : 'checked'}><span><b>Custom</b><span class="dlin"><input class="input" type="number" min="1" max="10000" id="dl-${key}-n" value="${auto ? a : +val}" ${auto ? 'disabled' : ''}><small>a day</small></span></span></label></div>`;
 }
 const limitVal = key => (A.$(`[name="dl-${key}"][value="custom"]`)?.checked ? Math.max(1, +A.$(`#dl-${key}-n`).value || 1) : 0);
 function limitRefresh(key, ids) { const a = A.$(`[data-dlauto="${key}"]`), w = A.$(`[data-dlwhy="${key}"]`); if (a) a.textContent = A.fmt(autoCap(ids)); if (w) w.textContent = capLbl(ids); }
@@ -131,7 +131,7 @@ function limitsModal() {
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Daily limit for all campaigns" style="max-width:480px">
     <div class="card-h"><div><h2>Daily limit for all campaigns</h2><p>A safety net on top of each campaign’s and each profile’s own limit.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
-      <div class="field"><label for="lim-cap">Most forms a day, all campaigns together</label><div class="sset-suffix"><input class="input big" id="lim-cap" type="number" min="1" max="5000" value="${L.tool.cap}"><span>a day</span></div><span class="help">Resets at midnight Pacific. ${A.fmt(L.tool.today)} sent so far today.</span></div>
+      <div class="field"><label for="lim-cap">Most forms a day, all campaigns together</label><div class="sset-suffix"><input class="input big" id="lim-cap" type="number" min="1" max="10000" value="${L.tool.cap}"><span>a day</span></div><span class="help">Resets at midnight Pacific. ${A.fmt(L.tool.today)} sent so far today.</span></div>
       <div class="help" id="lim-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="limitssave">Save</button></div></div></div>`;
 }
