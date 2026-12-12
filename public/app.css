@@ -1911,3 +1911,7 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .nt-sec-h small{font-size:12px;color:var(--faint)}
 @media (max-width:760px){.pb-tools{width:100%}.pb-tools .lsearch{flex:1;width:auto}}
 .nt-add{margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:600}
+.biztab.add,.bizopt.add{border-style:dashed;color:var(--muted);background:transparent;padding-left:12px}
+.biztab.add{gap:6px;font-weight:550}
+.biztab.add:hover,.bizopt.add:hover{color:var(--ink)}
+.bizopt.add{justify-content:center}

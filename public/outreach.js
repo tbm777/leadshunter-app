@@ -166,7 +166,7 @@ function pickerBiz(sel, chosen) {
 function senderPicker(sel, key, chosenBiz) {
   const groups = byBusiness(OS.senders).filter(g => g.items.length || g.id != null);
   const biz = pickerBiz(sel, chosenBiz), g = groups.find(x => String(x.id) === String(biz)) || { id: null, items: [] };
-  const bizRow = groups.length > 1 || !groups.length ? `<div class="bizpick" role="radiogroup" aria-label="Business">${groups.map(x => { const on = String(x.id) === String(biz); return `<button type="button" role="radio" aria-checked="${on}" class="bizopt ${on ? 'on' : ''}" data-pickbiz="${key}:${x.id ?? ''}"><i class="bizav">${A.esc(x.id == null ? '–' : bizInitials(x.name))}</i><span><b>${A.esc(x.name)}</b><small>${x.items.length ? `${x.items.length} profile${x.items.length === 1 ? '' : 's'}` : 'No profiles yet'}</small></span></button>`; }).join('')}</div>` : '';
+  const bizRow = groups.length > 1 || !groups.length ? `<div class="bizpick" role="radiogroup" aria-label="Business">${groups.map(x => { const on = String(x.id) === String(biz); return `<button type="button" role="radio" aria-checked="${on}" class="bizopt ${on ? 'on' : ''}" data-pickbiz="${key}:${x.id ?? ''}"><i class="bizav">${A.esc(x.id == null ? '–' : bizInitials(x.name))}</i><span><b>${A.esc(x.name)}</b><small>${x.items.length ? `${x.items.length} profile${x.items.length === 1 ? '' : 's'}` : 'No profiles yet'}</small></span></button>`; }).join('')}<button type="button" class="bizopt add" data-o="newbiz">${A.ic('plus', 14)}<span><b>Add business</b></span></button></div>` : '';
   const chips = g.items.map(s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}><span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span><i class="spck">${A.ic('check', 11)}</i></label>`; }).join('');
   return `${bizRow}<div class="spick" data-spick="${key}" data-spbiz="${g.id ?? ''}" role="group" aria-label="Sender profiles">${chips}<button type="button" class="spchip spadd" data-o="newsender" ${g.id ? `data-bid="${g.id}"` : ''}>${A.ic('plus', 14)}<span class="sptx"><b>New ${g.id ? A.esc(bizName(g.id)) + ' ' : ''}profile</b></span></button></div>
     <span class="help" data-spickhelp="${key}">${g.items.length ? spickHelp(sel.filter(id => g.items.some(s => s.id === id)).length) : 'This business has no sender profile yet. Forms need a name, email and phone.'}</span>`;
@@ -1090,7 +1090,8 @@ const ntTabs = () => { const pool = NT.notes.filter(inBiz); return [['all', 'All
 function ntBizTabs() {
   const groups = byBusiness(NT.notes);
   return [`<button class="biztab ${NT.biz === 'all' ? 'on' : ''}" data-ntbiz="all"><b>All</b><span class="n">${NT.notes.length}</span></button>`,
-    ...groups.map(g => { const k = g.id == null ? 'none' : String(g.id); return `<button class="biztab ${String(NT.biz) === k ? 'on' : ''}" data-ntbiz="${k}"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><b>${A.esc(g.name)}</b><span class="n">${g.items.length}</span></button>`; })].join('');
+    ...groups.map(g => { const k = g.id == null ? 'none' : String(g.id); return `<button class="biztab ${String(NT.biz) === k ? 'on' : ''}" data-ntbiz="${k}"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><b>${A.esc(g.name)}</b><span class="n">${g.items.length}</span></button>`; }),
+    `<button class="biztab add" data-o="newbiz" title="Add a business">${A.ic('plus', 13)}Add business</button>`].join('');
 }
 function ntList() {
   setTimeout(() => { const t = A.$('#nt-stage'); if (t) t.innerHTML = ntTabs(); const bt = A.$('#nt-biz-tabs'); if (bt) bt.innerHTML = ntBizTabs(); }, 0);   // counts follow every change
@@ -1235,7 +1236,11 @@ async function saveBiz(id) {
   try {
     const r = await A.api(id ? 'PUT' : 'POST', id ? `/api/businesses/${id}` : '/api/businesses', { name });
     const i = OS.businesses.findIndex(x => x.id === r.business.id); if (i >= 0) OS.businesses[i] = r.business; else OS.businesses.push(r.business);
-    A.closeOverlay(); A.toast(id ? 'Business renamed' : 'Business added'); A.render();
+    A.toast(id ? 'Business renamed' : 'Business added');
+    // Added from the New campaign form: back to the form, with the new business picked.
+    if (!id && NC.resume) { const { st, then } = NC.resume; NC.resume = null; newCampaignModal(then, { ...st, biz: r.business.id, senders: undefined }); return; }
+    if (!id && A.currentView() === 'playbook') NT.biz = String(r.business.id);
+    A.closeOverlay(); A.render();
   } catch (e) { A.$('#bz-err').textContent = e.message; btn.disabled = false; }
 }
 const fbHint = (k, s) => SENDER_FALLBACKS[k] ? SENDER_FALLBACKS[k].hint(s) : '';
@@ -1373,7 +1378,7 @@ async function onClick(e) {
       senderDrawer(nb, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { senders: [...campSenderIds(c), s.id] }).then(() => A.render())) : null); break;
     }
     case 'addvariant': await variantOp(c, 'add'); break;
-    case 'newbiz': bizModal(); break;
+    case 'newbiz': NC.resume = A.$('#nc-name') ? { st: ncState(), then: newCampaignModal.then } : null; bizModal(); break;
     case 'renamebiz': bizModal(OS.businesses.find(x => x.id === +b.dataset.bid)); break;
     case 'savebiz': await saveBiz(+b.dataset.bid || null); break;
     case 'delbiz': try { await A.api('DELETE', `/api/businesses/${+b.dataset.bid}`); OS.businesses = OS.businesses.filter(x => x.id !== +b.dataset.bid); A.render(); A.toast('Business deleted'); } catch (err) { A.toast(err.message, 'alert'); } break;
