@@ -165,6 +165,11 @@ function emptyCampaigns() {
     <div class="osteps">${step(1, 'Sender profile', 'Your name, email and phone for the forms.', !OS.senders.length)}${step(2, 'Write the message', 'Subject and message, with the company name filled in.', OS.senders.length)}${step(3, 'Add leads and start', 'Pick leads on the Leads page, test, then start.', false)}</div>
     <div class="row" style="justify-content:center;padding:0 0 28px">${OS.senders.length ? `<button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button>` : `<button class="btn primary" data-o="newsender">${A.ic('plus')}Create sender profile</button>`}</div></div>`;
 }
+/** Fast: everything the limits allow goes out as soon as it can. Spread: evenly through the sending hours. */
+function paceOpts(cur) {
+  const o = (v, t, d) => `<label class="dlopt ${cur === v ? 'on' : ''}"><input type="radio" name="pace" value="${v}" ${cur === v ? 'checked' : ''}><span><b>${t}</b><small>${d}</small></span></label>`;
+  return `<div class="dlpick">${o('fast', 'As fast as possible', 'Within the sending hours, today’s forms go out right away, several robots at once.')}${o('spread', 'Spread through the day', 'The same number, evenly across the sending hours.')}</div>`;
+}
 function modeOpts(cur, name) {
   return `<div class="modeopts">${[['auto', 'Automatic', 'The robot sends each form. CAPTCHAs come to you.'], ['manual', 'Manual', 'You send each one from the Manual queue.']].map(([v, t, d]) => `<label class="opt sm ${cur === v ? 'on' : ''}"><input type="radio" name="${name}" value="${v}" ${cur === v ? 'checked' : ''}><div><b>${t}</b><span>${d}</span></div></label>`).join('')}</div>`;
 }
@@ -213,7 +218,7 @@ function newCampaignModal(then, st = {}) {
     <div class="card-b ncm-b">
       <section class="ncm-sec">${step(1, 'Name it')}<input class="input big" id="nc-name" placeholder="e.g. Painters in Texas, missed calls" autocomplete="off" value="${A.esc(st.name || '')}" aria-label="Campaign name"></section>
       <section class="ncm-sec">${step(2, 'Who it’s from', 'Pick the business, then one or more of its profiles')}<div id="nc-who">${senderPicker(sel, 'nc', NC.biz)}</div></section>
-      <section class="ncm-sec">${step(3, 'When it sends', 'Pacific time. Sends are spread across these hours.')}
+      <section class="ncm-sec">${step(3, 'When it sends', 'Pacific time. It sends as soon as its limits allow within these hours.')}
         <div class="ncm-when">
           <div class="field ncm-lim"><label>Daily limit</label>${limitPick('nc', sel, st.daily_limit ?? 0)}</div>
           <div class="field"><label>Hours</label><div class="sset-inline"><select class="input" id="nc-from" aria-label="From">${hourOpts(st.window_start ?? 8, 0, 23)}</select><span class="help">to</span><select class="input" id="nc-until" aria-label="Until">${hourOpts(st.window_end ?? 17, 1, 24)}</select></div></div>
@@ -287,7 +292,7 @@ function actionsHTML(c) {
   // Only show what can be used right now: no greyed-out buttons.
   if (c.status === 'active') {
     if (scheduled(c)) return `<button class="btn" data-o="pause">Cancel schedule</button>`;
-    const items = [canTest && left ? ['sendnow', A.ic('campaigns', 14), 'Send next batch now', `Up to ${Math.min(40, left, c.counts.queued)} forms, outside the schedule`] : null,
+    const items = [canTest && left ? ['sendnow', A.ic('campaigns', 14), 'Send now', `Up to ${A.fmt(Math.min(left, c.counts.queued))} forms, even outside the sending hours`] : null,
       canTest ? ['test', A.ic('check', 14), 'Test run', 'Fills up to 10 forms without sending'] : null].filter(Boolean);
     return `${items.length ? `<div class="kebab cmenu"><button class="iconbtn" data-o="cmenu" aria-label="More actions" aria-haspopup="menu">⋯</button>${CMENU.open ? `<div class="menu" role="menu">${items.map(([a, ic, t, d]) => `<button role="menuitem" data-o="${a}">${ic}<span><b>${t}</b><small>${d}</small></span></button>`).join('')}</div>` : ''}</div>` : ''}<button class="btn" data-o="pause">Pause</button>`;
   }
@@ -353,7 +358,7 @@ function limitsInfoModal() {
       <div><b>1. Each sender profile</b><span>Sends up to its own daily limit, 40 by default, counted across every campaign it’s in. Change it on Sender profiles.</span></div>
       <div><b>2. The campaign</b><span>Automatic by default: the total of its profiles’ limits, so adding a profile raises it. Set your own number in the campaign’s Settings.</span></div>
       <div><b>3. All campaigns together</b><span>A safety net for the whole tool. Change it on the Campaigns page.</span></div>
-      <div><b>Timing</b><span>Sends are spread evenly across the sending hours, a small batch every 10 minutes, so nothing goes out in a burst.</span></div>
+      <div><b>Timing</b><span>Fast (the default): within the sending hours, everything today's limits allow goes out right away, split across several robots working at once. About 400 forms take 10 minutes. Spread: the same number, evenly through the sending hours. Change it in the campaign’s Settings.</span></div>
     </div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn primary" data-act="close">Got it</button></div></div></div>`;
 }
@@ -370,9 +375,9 @@ function readyHTML(c) {
 function bannerHTML(c) {
   const j = c.job; if (!j) return '';
   const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
-  if (jobActive(j)) return `<div class="jbanner live"><span class="spin"></span><div><b>${j.mode === 'test' ? 'Test run' : 'Sending'}: ${j.done} of ${j.total}</b><span>${j.status === 'queued' ? 'Starting on GitHub, usually within a minute.' : j.mode === 'test' ? 'Filling forms without sending.' : 'Results appear below as each form is sent.'}</span><div class="bar"><i style="width:${pct}%"></i></div></div>${j.run_url ? `<a class="btn ghost sm" href="${A.esc(j.run_url)}" target="_blank" rel="noopener">Run log ${A.ic('ext', 12)}</a>` : ''}</div>`;
+  if (jobActive(j)) return `<div class="jbanner live"><span class="spin"></span><div><b>${j.mode === 'test' ? 'Test run' : 'Sending'}: ${A.fmt(j.done)} of ${A.fmt(j.total)}${j.runners > 1 ? ` · ${j.runners} robots at once` : ''}</b><span>${j.status === 'queued' ? 'Starting on GitHub, usually within a minute.' : j.mode === 'test' ? 'Filling forms without sending.' : 'Results appear below as each form is sent.'}</span><div class="bar"><i style="width:${pct}%"></i></div></div>${j.run_url ? `<a class="btn ghost sm" href="${A.esc(j.run_url)}" target="_blank" rel="noopener">Run log ${A.ic('ext', 12)}</a>` : ''}</div>`;
   if (Date.now() - (j.finished_at || 0) > 6 * 3600e3) return '';
-  if (j.status === 'failed') return `<div class="jbanner bad">${A.ic('alert', 16)}<div><b>The last run stopped early</b><span>${/stopped responding|did not start|crashed/i.test(j.error || '') ? "Nothing is lost: leads it hadn't reached went back to the queue, and a form that was mid-send is in the Manual queue so you can check it. The next batch starts on schedule." : A.esc(j.error || 'Unknown error')}</span></div><button class="btn ghost sm" data-o="dismissbanner">Dismiss</button></div>`;
+  if (j.status === 'failed') return `<div class="jbanner bad">${A.ic('alert', 16)}<div><b>The last run stopped early</b><span>${/stopped responding|did not start|crashed/i.test(j.error || '') ? "Nothing is lost: leads it hadn't reached went back to the queue, and a form that was mid-send is in the Manual queue so you can check it. The rest go out on the next check, within 10 minutes." : A.esc(j.error || 'Unknown error')}</span></div><button class="btn ghost sm" data-o="dismissbanner">Dismiss</button></div>`;
   if (j.mode === 'test' && j.status === 'done') {
     const its = (cp(c.id).items || []).filter(i => i.test_status);
     const ready = its.filter(i => i.test_status === 'ready').length, man = its.filter(i => i.test_status === 'manual').length, bad = its.filter(i => i.test_status === 'failed').length;
@@ -392,7 +397,7 @@ const FILTERS = [['all', 'All', null], ['queued', 'Queued', 'queued,sending'], [
 function leadsTab(c) {
   const P = cp(c.id), n = c.counts;
   const cnt = { all: n.total, queued: n.queued + n.sending, sent: contacted(c), noconf: n.submitted, manual: n.manual, failed: n.failed, skipped: n.skipped };
-  if (!n.total) return `<div class="card"><div class="empty"><b>No leads in this campaign yet</b>Add leads from one of your searches or lists. You can add more batches later, each with its own start.<div style="margin-top:14px"><button class="btn primary" data-o="addleads">${A.ic('plus', 14)}Add leads</button></div></div></div>`;
+  if (!n.total) return `<div class="card"><div class="empty"><b>No leads in this campaign yet</b>Add leads from one of your searches or lists. You can add more later, each time choosing when they start.<div style="margin-top:14px"><button class="btn primary" data-o="addleads">${A.ic('plus', 14)}Add leads</button></div></div></div>`;
   return `<div class="card">
     <div class="card-h ofilters"><div class="tabs">${FILTERS.filter(([k]) => k !== 'noconf' || cnt.noconf).map(([k, l]) => `<button class="${P.filter === k ? 'on' : ''}" data-ofilter="${k}">${l}<span class="n">${A.fmt(cnt[k])}</span></button>`).join('')}</div><button class="btn ghost sm" data-o="addleads">${A.ic('plus', 13)}Add leads</button></div>
     <div id="c-items">${itemsHTML(c)}</div></div>
@@ -650,7 +655,8 @@ function settingsTab(c) {
       <div class="field"><label for="s-name">Campaign name</label><input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80"></div>
       <div class="field"><span class="flabel">Business and sender profiles</span><div id="set-who">${senderPicker(campSenderIds(c), 'settings', cp(c.id).biz)}</div></div>`)}
     ${sec('How it sends', 'The robot, or you from the Manual queue.', modeOpts(c.mode || 'auto', 'smode'))}
-    ${c.mode === 'manual' ? '' : sec('Schedule', 'Pacific time. Sends are spread across these hours.', `
+    ${c.mode === 'manual' ? '' : sec('Schedule', 'Pacific time. Limits reset at midnight.', `
+      <div class="field"><label>Pace</label>${paceOpts(c.pace)}</div>
       <div class="sset-sched">
         <div class="field"><label>Daily limit</label>${limitPick('settings', campSenderIds(c), c.daily_limit)}<span class="help">Automatic adds up its profiles' daily limits. Change a profile's limit on Sender profiles.</span></div>
         <div class="field"><label>Sending hours</label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
@@ -759,7 +765,7 @@ function acSumHTML() {
   const sk = Object.entries({ already: 'already in this campaign', contacted: 'already contacted', dnc: 'do not contact', noWebsite: 'no website' }).filter(([k]) => skipped[k]).map(([k, l]) => `${A.fmt(skipped[k])} ${l}`);
   return `${s.mode === 'manual' ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to your Manual queue to send yourself (manual campaign)</div>` : `<div class="acline ok"><b class="num">${A.fmt(s.add)}</b> will be queued for sending</div>
     ${s.manual ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to the Manual queue for your team: ${Object.entries({ captcha: 'CAPTCHA', noForm: 'no contact form found', profile: 'directory or social page instead of a website' }).filter(([k]) => s.why?.[k]).map(([k, l]) => `${A.fmt(s.why[k])} ${l}`).join(', ') || 'their form has a CAPTCHA'}</div>` : ''}`}
-    ${s.limited ? `<div class="acline skip"><b class="num">${A.fmt(s.limited)}</b> more stay out of this batch. Leads with a contact form the robot can fill come first.</div>` : ''}
+    ${s.limited ? `<div class="acline skip"><b class="num">${A.fmt(s.limited)}</b> more aren’t added. Leads with a contact form the robot can fill come first.</div>` : ''}
     ${sk.length ? `<div class="acline skip"><b class="num">${A.fmt(Object.values(skipped).reduce((a, b) => a + b, 0))}</b> skipped: ${sk.join(', ')}</div>` : ''}
     ${skipped.contacted || AC.includeContacted ? `<label class="ck"><input type="checkbox" id="ac-inc" ${AC.includeContacted ? 'checked' : ''}> Include leads I've already contacted</label>` : ''}`;
 }
@@ -779,7 +785,7 @@ function acModal() {
   const whenOpt = (v, t, d, extra = '') => `<label class="opt sm ${AC.when === v ? 'on' : ''}"><input type="radio" name="acwhen" value="${v}" ${AC.when === v ? 'checked' : ''}><div style="flex:1"><b>${t}</b><span>${d}</span>${extra}</div></label>`;
   const n = AC.ids.length;
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Add to campaign">
-    <div class="card-h"><div><h2>${AC.fixed ? `Add leads to “${A.esc(c?.name || 'campaign')}”` : `Add ${A.fmt(n)} lead${n === 1 ? '' : 's'} to a campaign`}</h2><p>They form a new batch. Nothing is sent until the campaign is started.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-h"><div><h2>${AC.fixed ? `Add leads to “${A.esc(c?.name || 'campaign')}”` : `Add ${A.fmt(n)} lead${n === 1 ? '' : 's'} to a campaign`}</h2><p>Nothing is sent until the campaign is started.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:12px">
       ${AC.fixed ? (srcs.length ? `<div class="field"><label for="ac-src">Leads from</label><select class="input" id="ac-src">${srcs.map(x => `<option value="${A.esc(String(x.v))}" ${String(x.v) === String(AC.src) ? 'selected' : ''}>${x.kind ? `${x.kind}: ` : ''}${A.esc(x.name)} · ${A.fmt(x.n)} lead${x.n === 1 ? '' : 's'}</option>`).join('')}</select><span class="help">Or select leads on the <a href="#leads" data-act="close">Leads page</a>, then come back here.</span></div>`
         : `<p style="margin:0;color:var(--muted)">No leads yet. Run a search on the Leads page first.</p>`)
@@ -789,11 +795,10 @@ function acModal() {
       <div class="field"><span class="flabel">How many</span><div class="acmany">
         <label class="ck"><input type="radio" name="aclim" value="all" ${AC.limitOn ? '' : 'checked'}> All of them</label>
         <label class="ck"><input type="radio" name="aclim" value="some" ${AC.limitOn ? 'checked' : ''}> Only <input class="input acn" id="ac-limit" type="number" min="1" max="20000" value="${AC.limit}" aria-label="How many leads"> leads</label></div></div>
-      <div class="field"><label for="ac-name">Batch name</label><input class="input" id="ac-name" maxlength="80" placeholder="e.g. Dallas roofers, week 1" value="${A.esc(AC.name)}"></div>
-      ${c && c.mode !== 'manual' ? `<div class="field"><span class="flabel">When this batch sends</span><div class="acwhen">
-        ${whenOpt('now', 'With the campaign', c.status === 'active' ? 'Joins the queue now, at the campaign’s pace.' : 'Sends once you start the campaign.')}
-        ${whenOpt('later', 'Start on a date', 'Nothing in this batch goes out before then.', `<div class="st-pick"><input class="input" type="date" id="ac-date" min="${today}" value="${AC.date}" aria-label="Batch start date"><select class="input" id="ac-time" aria-label="Batch start time">${timeOpts(AC.time)}</select><span class="st-tz">Los Angeles time</span></div>`)}
-        ${whenOpt('hold', 'Hold it', 'Waits until you press Start on the batch.')}</div></div>` : ''}
+      ${c && c.mode !== 'manual' ? `<div class="field"><span class="flabel">Start sending</span><div class="acwhen">
+        ${whenOpt('now', 'Now', c.status === 'active' ? 'They go out with the campaign right away.' : 'They go out once you start the campaign.')}
+        ${whenOpt('later', 'On a date', 'None of these leads go out before then.', `<div class="st-pick"><input class="input" type="date" id="ac-date" min="${today}" value="${AC.date}" aria-label="Start date"><select class="input" id="ac-time" aria-label="Start time">${timeOpts(AC.time)}</select><span class="st-tz">Los Angeles time</span></div>`)}
+        ${whenOpt('hold', 'Hold', 'They wait until you press Start now on the campaign page.')}</div></div>` : ''}
       <div class="acsum" id="ac-sum">${acSumHTML()}</div>` : ''}
       <div class="help" id="ac-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="acgo" ${capped(AC.summary) && capped(AC.summary).add + capped(AC.summary).manual ? '' : 'disabled'}>${acGoLabel()}</button></div></div></div>`;
@@ -816,13 +821,13 @@ async function acSummary() {
 }
 async function acGo() {
   const btn = document.querySelector('[data-o="acgo"]'); btn.disabled = true;
-  let batch = { name: AC.name.trim(), when: AC.when };
-  if (AC.when === 'later') { batch.start_at = ptToMs(AC.date, AC.time); if (!batch.start_at || batch.start_at < Date.now()) { A.$('#ac-err').textContent = 'Pick a date and time in the future for this batch.'; btn.disabled = false; return; } }
+  let batch = { name: AC.name.trim(), when: AC.when };   // named after where the leads came from
+  if (AC.when === 'later') { batch.start_at = ptToMs(AC.date, AC.time); if (!batch.start_at || batch.start_at < Date.now()) { A.$('#ac-err').textContent = 'Pick a date and time in the future.'; btn.disabled = false; return; } }
   try {
     const r = await A.api('POST', `/api/campaigns/${AC.cid}/leads`, { ids: AC.ids, includeContacted: AC.includeContacted, limit: AC.limitOn ? AC.limit : null, batch });
     A.closeOverlay(); if (AC.src === 'sel') A.clearSelection(); A.sync(); await loadOutreach();
     const c = OS.campaigns.find(x => x.id === AC.cid);
-    A.toast(`${A.fmt(r.add + r.manual)} leads added to ${c?.name || 'the campaign'}${AC.when === 'hold' ? ' as a held batch' : AC.when === 'later' ? `, starting ${fmtWhen(batch.start_at)}` : ''}`);
+    A.toast(`${A.fmt(r.add + r.manual)} leads added to ${c?.name || 'the campaign'}${AC.when === 'hold' ? ', on hold' : AC.when === 'later' ? `, starting ${fmtWhen(batch.start_at)}` : ''}`);
     if (AC.fixed && curCampaign()?.id === AC.cid) { const P = cp(AC.cid); P.items = null; A.render(); loadBatches(AC.cid); }
     else showOpenLink(AC.cid);
   } catch (e) { A.$('#ac-err').textContent = e.message; btn.disabled = false; }
@@ -840,26 +845,22 @@ function batchState(c, bt) {
   const n = bt.counts, waiting = bWaiting(n);
   if (c.mode === 'manual') return ['In your Manual queue', 'var(--manual)'];
   if (!waiting) return [bSent(n) ? 'Done' : 'Nothing waiting', 'var(--ok)'];
-  if (bt.held) return ['On hold', 'var(--warn)'];
+  if (bt.held) return ['On hold', 'var(--idle)'];
   if (bt.start_at && bt.start_at > Date.now()) return [`Starts ${fmtWhen(bt.start_at)}`, 'var(--info)'];
   return c.status === 'active' ? ['Sending', 'var(--ok)'] : ['Ready', 'var(--idle)'];
 }
+/** Leads on hold or starting on a later date. Leads that go out with the campaign need no card of their own. */
 function batchesHTML(c) {
-  const P = cp(c.id), bs = P.batches || [];
+  const P = cp(c.id), now = Date.now();
+  const bs = (P.batches || []).filter(bt => c.mode !== 'manual' && bWaiting(bt.counts) && (bt.held || (bt.start_at && bt.start_at > now)));
   if (!bs.length) return '';
-  const inBatches = bs.reduce((a, bt) => a + Object.values(bt.counts).reduce((x, y) => x + y, 0), 0), earlier = Math.max(0, c.counts.total - inBatches);
   const row = bt => {
-    const n = bt.counts, tot = Object.values(n).reduce((a, b) => a + b, 0), [st, col] = batchState(c, bt), waiting = bWaiting(n);
-    const parts = [bSent(n) && `${A.fmt(bSent(n))} sent`, waiting && `${A.fmt(waiting)} waiting`, n.manual && `${A.fmt(n.manual)} need you`, (n.failed || 0) + (n.skipped || 0) && `${A.fmt((n.failed || 0) + (n.skipped || 0))} failed or skipped`].filter(Boolean);
-    const paused = bt.held || (bt.start_at && bt.start_at > Date.now());
-    const main = c.mode === 'manual' || !waiting ? '' : paused ? `<button class="btn sm" data-o="btstart" data-bid="${bt.id}">${A.ic('play', 12)}Start now</button>` : `<button class="btn sm ghost" data-o="bthold" data-bid="${bt.id}">Hold</button>`;
-    const menu = P.btMenu === bt.id ? `<div class="menu" role="menu">${c.mode !== 'manual' && waiting ? `<button role="menuitem" data-o="btsched" data-bid="${bt.id}">Schedule a start</button>` : ''}<button role="menuitem" data-o="btrename" data-bid="${bt.id}">${A.ic('edit', 14)}Rename</button>${tot - bSent(n) ? `<button role="menuitem" class="danger" data-o="btremove" data-bid="${bt.id}">${A.ic('trash', 14)}Remove unsent leads</button>` : ''}</div>` : '';
-    return `<div class="btrow"><div class="bt-main"><b>${A.esc(bt.name)}</b><span class="help">Added ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric' }).format(new Date(bt.created_at))} · ${A.fmt(tot)} lead${tot === 1 ? '' : 's'}${parts.length ? ' · ' + parts.join(' · ') : ''}</span></div>
-      <div class="bt-bar seg">${tot ? `<i style="width:${(bSent(n) / tot * 100).toFixed(1)}%;background:var(--ok)"></i><i style="width:${((n.manual || 0) / tot * 100).toFixed(1)}%;background:var(--manual)"></i>` : ''}</div>
-      <span class="pill" style="--c:${col}">${st}</span><div class="bt-acts">${main}<div class="kebab"><button class="iconbtn sm" data-o="btmenu" data-bid="${bt.id}" aria-label="More batch actions" aria-haspopup="menu">⋯</button>${menu}</div></div></div>`;
+    const n = bt.counts, waiting = bWaiting(n), [st, col] = batchState(c, bt), left = Object.values(n).reduce((a, b) => a + b, 0) - bSent(n);
+    const menu = P.btMenu === bt.id ? `<div class="menu" role="menu"><button role="menuitem" data-o="btsched" data-bid="${bt.id}">${bt.held ? 'Start on a date' : 'Change the date'}</button>${bt.held ? '' : `<button role="menuitem" data-o="bthold" data-bid="${bt.id}">Hold</button>`}${left ? `<button role="menuitem" class="danger" data-o="btremove" data-bid="${bt.id}">${A.ic('trash', 14)}Remove these leads</button>` : ''}</div>` : '';
+    return `<div class="btrow"><div class="bt-main"><b>${A.fmt(waiting)} lead${waiting === 1 ? '' : 's'}</b><span class="help">${A.esc(bt.name)} · added ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric' }).format(new Date(bt.created_at))}</span></div>
+      <span class="pill" style="--c:${col}">${st}</span><div class="bt-acts"><button class="btn sm" data-o="btstart" data-bid="${bt.id}">${A.ic('play', 12)}Start now</button><div class="kebab"><button class="iconbtn sm" data-o="btmenu" data-bid="${bt.id}" aria-label="More actions" aria-haspopup="menu">⋯</button>${menu}</div></div></div>`;
   };
-  return `<div class="card btcard"><div class="card-h"><div><h3>Batches</h3><p class="help" style="margin:2px 0 0">Each time you add leads they form a batch. Hold one or give it its own start date. Forms that need you go to the Manual queue right away.</p></div></div>
-    ${bs.map(row).join('')}${earlier ? `<div class="btrow earlier"><div class="bt-main"><b>Added earlier</b><span class="help">${A.fmt(earlier)} lead${earlier === 1 ? '' : 's'} from before batches. They send first.</span></div></div>` : ''}</div>`;
+  return `<div class="card btcard"><div class="card-h"><div><h3>Waiting to start</h3><p class="help" style="margin:2px 0 0">Leads you added on hold or for a later date. Everything else goes out with the campaign.</p></div></div>${bs.map(row).join('')}</div>`;
 }
 async function batchOp(c, bid, payload, msg) {
   try { const r = await A.api('PUT', `/api/campaigns/${c.id}/batches/${bid}`, payload), P = cp(c.id); P.batches = (P.batches || []).map(x => x.id === r.batch.id ? { ...r.batch, counts: x.counts } : x); P.btMenu = null; A.$('#c-batches').innerHTML = batchesHTML(c); if (msg) A.toast(msg); return true; }
@@ -1574,13 +1575,13 @@ async function onClick(e) {
     case 'delsender': try { await A.api('DELETE', `/api/senders/${+b.dataset.sid}`); OS.senders = OS.senders.filter(s => s.id !== +b.dataset.sid); A.closeOverlay(); A.render(); A.toast('Profile deleted'); } catch (err) { A.$('#sp-err').textContent = err.message; } break;
     case 'addleads': if (c) addLeadsFor(c); else location.hash = '#leads'; break;
     case 'btmenu': { const P = cp(c.id), id = +b.dataset.bid; P.btMenu = P.btMenu === id ? null : id; A.$('#c-batches').innerHTML = batchesHTML(c); break; }
-    case 'btstart': await batchOp(c, +b.dataset.bid, { when: 'now' }, c.status === 'active' ? 'Batch started. It joins the queue now.' : 'Batch released. It sends once the campaign is started.'); break;
+    case 'btstart': await batchOp(c, +b.dataset.bid, { when: 'now' }, c.status === 'active' ? 'Started. They go out now.' : 'Released. They go out once the campaign is started.'); break;
     case 'bthold': await batchOp(c, +b.dataset.bid, { when: 'hold' }, 'Batch on hold. Nothing more from it goes out until you start it.'); break;
     case 'btsched': { const bt = cp(c.id).batches?.find(x => x.id === +b.dataset.bid); if (bt) batchSchedModal(c, bt); break; }
     case 'btschedok': {
       const at = ptToMs(A.$('#bs-date').value, A.$('#bs-time').value);
       if (!at || at < Date.now()) { A.$('#bs-err').textContent = 'Pick a date and time in the future.'; break; }
-      b.disabled = true; if (await batchOp(c, +b.dataset.bid, { when: 'later', start_at: at }, `Batch starts ${fmtWhen(at)}.`)) A.closeOverlay(); else b.disabled = false; break;
+      b.disabled = true; if (await batchOp(c, +b.dataset.bid, { when: 'later', start_at: at }, `They start ${fmtWhen(at)}.`)) A.closeOverlay(); else b.disabled = false; break;
     }
     case 'btrename': { const bt = cp(c.id).batches?.find(x => x.id === +b.dataset.bid); if (bt) batchRenameModal(bt); break; }
     case 'btrenameok': { const name = A.$('#br-name').value.trim(); if (!name) break; b.disabled = true; if (await batchOp(c, +b.dataset.bid, { name }, 'Batch renamed')) A.closeOverlay(); else b.disabled = false; break; }
@@ -1599,7 +1600,7 @@ async function onClick(e) {
       if (later) { start_at = ptToMs(A.$('#st-date').value, A.$('#st-time').value); if (!start_at || start_at < Date.now()) { A.$('#st-err').textContent = 'Pick a date and time in the future.'; return; } }
       b.disabled = true;
       try { const r = await A.api('POST', `/api/campaigns/${c.id}/status`, { status: 'active', start_at }); upsertCampaign(r.campaign); A.closeOverlay(); A.render();
-        A.toast(scheduled(r.campaign) ? `Scheduled. ${startLbl(r.campaign)}.` : inWindowNow(r.campaign) ? 'Campaign started. The first batch is on its way.' : `Campaign started. Sending begins ${nextWindowLbl(r.campaign)}.`); refreshCampaign(c.id).catch(() => {}); }
+        A.toast(scheduled(r.campaign) ? `Scheduled. ${startLbl(r.campaign)}.` : inWindowNow(r.campaign) ? 'Campaign started. Sending now.' : `Campaign started. Sending begins ${nextWindowLbl(r.campaign)}.`); refreshCampaign(c.id).catch(() => {}); }
       catch (err) { A.$('#st-err').textContent = err.message; b.disabled = false; }
       break;
     }
@@ -1642,7 +1643,7 @@ async function onClick(e) {
         <div class="card-h"><div><h2>Delete “${A.esc(c.name)}”?</h2><p>This can't be undone.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
         <div class="card-b" style="display:flex;flex-direction:column;gap:12px">
           <ul class="delsum">
-            <li>The campaign, its message and its results are removed${jobActive(c.job) ? ', and the queued batch is cancelled' : ''}.</li>
+            <li>The campaign, its message and its results are removed${jobActive(c.job) ? ', and the run in progress is stopped' : ''}.</li>
             ${sent ? `<li><b>${A.fmt(sent)}</b> lead${sent === 1 ? '' : 's'} already contacted stay marked <b>Contacted</b>, so they won't be messaged twice.</li>` : ''}
             ${waiting ? `<li><b>${A.fmt(waiting)}</b> lead${waiting === 1 ? '' : 's'} not contacted go back to <b>New</b> (unless another campaign has them).</li>` : ''}
             <li>Your leads themselves are not deleted.</li></ul>
@@ -1755,7 +1756,7 @@ function startModal(c) {
   const tile = (ic, label, value, sub) => `<div class="stm-t"><span class="stm-ic">${A.ic(ic, 15)}</span><div><span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal stm" data-stop role="dialog" aria-label="Start campaign">
     <div class="stm-hero"><button class="btn ghost sm stm-x" data-act="close" aria-label="Close">${A.ic('x')}</button><span class="stm-badge">${A.ic('play', 16)}</span><h2>Ready to start “${A.esc(c.name)}”</h2>
-      <p>${queued ? `${A.fmt(queued)} lead${queued === 1 ? '' : 's'} will get your message, spread across your sending hours.` : 'No leads are waiting yet. Leads you add later go out on this schedule.'}</p></div>
+      <p>${queued ? `${A.fmt(queued)} lead${queued === 1 ? '' : 's'} will get your message${c.pace === 'spread' ? ', spread across your sending hours' : ', as fast as your daily limits allow'}.` : 'No leads are waiting yet. Leads you add later go out on this schedule.'}</p></div>
     <div class="stm-b">
       <div class="stm-grid">
         ${tile('campaigns', 'Leads waiting', A.fmt(queued), (c.variants || []).length ? `${1 + c.variants.length} message variants` : '')}
@@ -1773,11 +1774,11 @@ function startModal(c) {
     <div class="stm-f"><button class="btn" data-act="close">Cancel</button><button class="btn primary big" data-o="startok">${A.ic('play', 13)}<span id="st-go">Start campaign</span></button></div></div></div>`;
 }
 function sendNowModal(c) {
-  const left = Math.max(0, campCap(c) - c.today), n = Math.min(5, left, c.counts.queued);
+  const left = Math.max(0, campCap(c) - c.today), n = Math.min(left, c.counts.queued);
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Send now">
-    <div class="card-h"><div><h2>Send now</h2><p>Sends to the next queued leads right away, even outside the schedule. Today's limit still applies.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <div class="card-b" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="sn-n">How many</label><input class="input big" id="sn-n" type="number" min="1" max="${Math.min(left, 200)}" value="${n}"></div>
-      <span class="help">${A.fmt(c.counts.queued)} queued · ${A.fmt(left)} left today. Starting with a few lets you check the results before the schedule takes over.</span><div class="help" id="sn-err" style="color:var(--bad)"></div></div>
+    <div class="card-h"><div><h2>Send now</h2><p>Sends to the next queued leads right away, even outside the sending hours, using several robots at once. Today's limits still apply.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="sn-n">How many</label><input class="input big" id="sn-n" type="number" min="1" max="${left}" value="${n}"></div>
+      <span class="help">${A.fmt(c.counts.queued)} queued · ${A.fmt(left)} left today. About 400 forms take 10 minutes.</span><div class="help" id="sn-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="sendnowok">${A.ic('campaigns', 14)}Send</button></div></div></div>`;
   setTimeout(() => A.$('#sn-n')?.select(), 0);
 }
@@ -1839,6 +1840,7 @@ function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (['nc-from', 'nc-until'].includes(t.id)) { ncSum(); return; }
+  if (t.name === 'pace' && c) { t.closest('.dlpick').querySelectorAll('.dlopt').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); saveSetting(c, { pace: t.value }); return; }
   const dl = t.closest && t.closest('[data-dl]');
   if (dl) {
     const key = dl.dataset.dl, custom = A.$(`[name="dl-${key}"][value="custom"]`).checked, n = A.$(`#dl-${key}-n`);

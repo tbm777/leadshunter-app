@@ -3,7 +3,7 @@ import { isSocialHost } from '../public/shared/normalize.js';
 import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_COLS } from './worker.js';
 
 const now = () => Date.now();
-import { BATCH, TOOL_CAP, PROFILE_LIMIT, profileCap, campaignCap, paceAllowance, allowedNow } from './pacing.js';
+import { TOOL_CAP, PROFILE_LIMIT, MAX_RUNNERS, profileCap, campaignCap, paceAllowance, allowedNow, runnerSplit } from './pacing.js';
 const TEST_MAX = 25;
 const SENT = ['sent', 'submitted', 'sent_manual'];
 const STATUSES = ['queued', 'sending', 'sent', 'submitted', 'manual', 'sent_manual', 'failed', 'skipped'];
@@ -101,7 +101,7 @@ export async function stopSequences(env, leadIds, why) {
 /* ------------------------------------------------------------------ overview */
 export async function outreachOverview(env) {
   const today = ptMidnight();
-  const [biz, snd, cmp, cnt, todayQ, jobs, stp, sq, vr] = await env.DB.batch([
+  const [biz, snd, cmp, cnt, todayQ, jobs, live, stp, sq, vr] = await env.DB.batch([
     env.DB.prepare('SELECT id, name, position FROM businesses ORDER BY position, id'),
     env.DB.prepare('SELECT * FROM senders WHERE archived = 0 ORDER BY id'),
     env.DB.prepare("SELECT * FROM campaigns WHERE status != 'archived' ORDER BY id DESC"),
@@ -110,6 +110,7 @@ export async function outreachOverview(env) {
     env.DB.prepare(`SELECT c.id AS campaign_id, (SELECT COUNT(*) FROM outreach o WHERE o.campaign_id = c.id AND o.sent_at >= ? AND o.status IN ('sent','submitted','sent_manual')) AS n FROM campaigns c WHERE c.status != 'archived'`).bind(today),
     // The latest run of each campaign: one index lookup per campaign, not a pass over every run ever.
     env.DB.prepare("SELECT s.id, s.campaign_id, s.status, s.params, s.to_check, s.checked, s.created_at, s.started_at, s.finished_at, s.error, s.run_url FROM campaigns c JOIN searches s ON s.id = (SELECT MAX(x.id) FROM searches x WHERE x.campaign_id = c.id AND x.kind = 'outreach') WHERE c.status != 'archived'"),
+    env.DB.prepare(LIVE_SQL()),
     env.DB.prepare('SELECT * FROM campaign_steps ORDER BY campaign_id, step'),
     env.DB.prepare(SEQ_SQL('')),
     env.DB.prepare('SELECT * FROM campaign_variants ORDER BY campaign_id, variant'),
@@ -119,7 +120,8 @@ export async function outreachOverview(env) {
   const seqBy = Object.fromEntries(sq.results.map(r => [r.campaign_id, r]));
   const by = countsBy(cnt.results, seqBy);
   const td = Object.fromEntries(todayQ.results.map(r => [r.campaign_id, r.n]));
-  const jb = Object.fromEntries(jobs.results.map(j => [j.campaign_id, jobOut(j)]));
+  const lvBy = Object.fromEntries(live.results.map(r => [r.campaign_id, r]));
+  const jb = Object.fromEntries(jobs.results.map(j => [j.campaign_id, liveJob(jobOut(j), lvBy[j.campaign_id])]));
   // The Manual queue count comes from the per-status counts above (launched campaigns only), not a second pass over outreach.
   const manual = cmp.results.reduce((n, c) => n + (c.status === 'active' ? by[c.id]?.manual || 0 : 0), 0);
   return json({
@@ -145,6 +147,16 @@ function jobOut(j) {
   let mode = 'send'; try { mode = JSON.parse(j.params).mode || 'send'; } catch { /* default */ }
   return { id: j.id, status: j.status, mode, total: j.to_check, done: j.checked, created_at: j.created_at, started_at: j.started_at, finished_at: j.finished_at, error: j.error, run_url: j.run_url };
 }
+// Runners sending for a campaign right now, counted from its oldest unfinished run on (so runners that finish early still count
+// toward the total). Reads only unfinished runs through the status index, then that campaign's runs since.
+const LIVE_SQL = (w = '') => `SELECT s.campaign_id, COUNT(*) AS runners, SUM(s.to_check) AS total, SUM(s.checked) AS done, SUM(s.status = 'running') AS running, SUM(s.status IN ('queued','running')) AS active
+  FROM (SELECT campaign_id, MIN(id) AS lo FROM searches WHERE status IN ('queued','running') AND kind = 'outreach'${w} GROUP BY campaign_id) a
+  JOIN searches s ON s.campaign_id = a.campaign_id AND s.kind = 'outreach' AND s.id >= a.lo GROUP BY s.campaign_id`;
+/** The campaign's latest run, or while several runners send together, all of them as one. */
+function liveJob(j, lv) {
+  if (!j || !lv || !lv.active) return j;
+  return { ...j, status: lv.running ? 'running' : 'queued', total: lv.total, done: lv.done, runners: lv.runners, finished_at: null };
+}
 // Step types: the robot sends 'form'; the others become tasks in your Manual queue.
 const CHANNELS = ['form', 'email', 'call', 'voicedrop', 'sms'];
 const stepOut = s => ({ step: s.step, channel: s.channel, delay_days: s.delay_days, subject: s.subject, message: s.message });
@@ -154,7 +166,7 @@ function campaignOut(c, counts = {}, today = 0, job = null, steps = [], seq = {}
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   return {
     id: c.id, name: c.name, sender_id: c.sender_id, senders: campSenders(c), subject: c.subject, message: c.message, file_template: c.file_template,
-    daily_limit: c.daily_limit, window_start: c.window_start, window_end: c.window_end, weekdays: c.weekdays, status: c.status, mode: c.mode || 'auto', start_at: c.start_at || null, msg_version: c.msg_version || 1,
+    daily_limit: c.daily_limit, window_start: c.window_start, window_end: c.window_end, weekdays: c.weekdays, status: c.status, mode: c.mode || 'auto', pace: c.pace === 'spread' ? 'spread' : 'fast', start_at: c.start_at || null, msg_version: c.msg_version || 1,
     created_at: c.created_at, updated_at: c.updated_at, today, job,
     counts: { total, queued: n('queued'), sending: n('sending'), sent: n('sent'), submitted: n('submitted'), sent_manual: n('sent_manual'), manual: n('manual'), failed: n('failed'), skipped: n('skipped'), scheduled: seq.sched || 0, replied: seq.replied || 0, to_review: seq.to_review || 0 },
     steps: steps.map(stepOut),
@@ -171,12 +183,13 @@ const SEQ_SQL = (w) => `SELECT campaign_id, SUM(k = 'r') AS replied, SUM(k = 'v'
     UNION ALL SELECT campaign_id, 'v' FROM outreach WHERE shot_at IS NOT NULL AND review IS NULL${w}) GROUP BY campaign_id`;
 async function campaignById(env, id) {
   const today = ptMidnight();
-  const [c, st, td, jb, stp, sq, vr, vs] = await env.DB.batch([
+  const [c, st, td, jb, stp, lv, sq, vr, vs] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id),
     env.DB.prepare('SELECT campaign_id, k, n FROM outreach_counts WHERE campaign_id = ? AND n != 0').bind(id),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach WHERE campaign_id = ? AND sent_at >= ? AND status IN ('sent','submitted','sent_manual')`).bind(id, today),
     env.DB.prepare("SELECT id, campaign_id, status, params, to_check, checked, created_at, started_at, finished_at, error, run_url FROM searches WHERE kind = 'outreach' AND campaign_id = ? ORDER BY id DESC LIMIT 1").bind(id),
     env.DB.prepare('SELECT * FROM campaign_steps WHERE campaign_id = ? ORDER BY step').bind(id),
+    env.DB.prepare(LIVE_SQL(' AND campaign_id = ?')).bind(id),
     env.DB.prepare(SEQ_SQL(' AND campaign_id = ?')).bind(id, id),
     env.DB.prepare('SELECT * FROM campaign_variants WHERE campaign_id = ? ORDER BY variant').bind(id),
     // Only A/B campaigns: without variants the subquery is NULL and no outreach row matches, so none is read.
@@ -185,7 +198,7 @@ async function campaignById(env, id) {
   const row = c.results[0];
   if (!row) throw new HttpError(404, 'Campaign not found.');
   const seq = { [id]: sq.results[0] || {} }, counts = countsBy(st.results, seq)[id] || {};
-  const out = campaignOut(row, counts, td.results[0].n, jb.results[0] ? jobOut(jb.results[0]) : null, stp.results, seq[id], vr.results, vs.results);
+  const out = campaignOut(row, counts, td.results[0].n, liveJob(jb.results[0] ? jobOut(jb.results[0]) : null, lv.results[0]), stp.results, seq[id], vr.results, vs.results);
   return out;
 }
 export async function getCampaign(env, id) { return json({ campaign: await campaignById(env, id) }); }
@@ -290,6 +303,7 @@ export async function saveCampaign(env, b, id) {
     subject: b.subject !== undefined ? str(b.subject, 200) : cur?.subject ?? '', message: b.message !== undefined ? String(b.message ?? '').slice(0, 5000) : cur?.message ?? '',
     file_template: TEMPLATES.includes(b.file_template) ? b.file_template : cur?.file_template || 'bat-marketing',
     mode: ['auto', 'manual'].includes(b.mode) ? b.mode : cur?.mode || 'auto',
+    pace: ['fast', 'spread'].includes(b.pace) ? b.pace : cur?.pace || 'fast',   // fast: as soon as the limits allow; spread: evenly through the sending hours
     daily_limit: b.daily_limit !== undefined ? (+b.daily_limit > 0 ? Math.min(10000, Math.floor(+b.daily_limit)) : 0) : cur?.daily_limit ?? 0,   // 0 = automatic (its profiles' total)
     window_start: b.window_start !== undefined ? Math.max(0, Math.min(23, Math.floor(+b.window_start))) : cur?.window_start ?? 8,
     window_end: b.window_end !== undefined ? Math.max(1, Math.min(24, Math.floor(+b.window_end))) : cur?.window_end ?? 18,
@@ -552,8 +566,8 @@ export async function duplicateCampaign(env, id, b) {
   const t = now(), name = str(b.name, 80) || `${c.name} (copy)`.slice(0, 80);
   const cs = campSenders(c), live = cs.length ? (await env.DB.prepare('SELECT id FROM senders WHERE archived = 0 AND id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(cs)).all()).results.map(r => r.id) : [];
   const ss = cs.filter(x => live.includes(x));   // archived profiles aren't copied
-  const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, extra_senders, subject, message, file_template, mode, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, ss[0] ?? null, ss.slice(1).join(',') || null, c.subject, c.message, c.file_template, c.mode || 'auto', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
+  const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, extra_senders, subject, message, file_template, mode, pace, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, ss[0] ?? null, ss.slice(1).join(',') || null, c.subject, c.message, c.file_template, c.mode || 'auto', c.pace || 'fast', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
   await env.DB.batch([
     env.DB.prepare('INSERT INTO campaign_steps (campaign_id, step, channel, delay_days, subject, message) SELECT ?, step, channel, delay_days, subject, message FROM campaign_steps WHERE campaign_id = ?').bind(nc.id, id),
     env.DB.prepare('INSERT INTO campaign_variants (campaign_id, variant, subject, message, sender_id, msg_version) SELECT ?, variant, subject, message, sender_id, 1 FROM campaign_variants WHERE campaign_id = ?').bind(nc.id, id),
@@ -878,8 +892,8 @@ async function activeJob(env, cid) {
   return env.DB.prepare("SELECT id, status FROM searches WHERE kind = 'outreach' AND campaign_id = ? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1").bind(cid).first();
 }
 /** Create an outreach job. Send: claims queued rows. Test: marks rows to try without sending. Returns an error string or null. */
-async function startJob(env, c, mode, count, perSender = null) {
-  if (await activeJob(env, c.id)) return { error: 'A run is already in progress for this campaign.' };
+async function startJob(env, c, mode, count, perSender = null, parallel = false) {
+  if (!parallel && await activeJob(env, c.id)) return { error: 'A run is already in progress for this campaign.' };
   const t = now();
   const job = await env.DB.prepare("INSERT INTO searches (kind, name, params, status, to_check, created_at, campaign_id) VALUES ('outreach', ?, ?, 'queued', 0, ?, ?) RETURNING id")
     .bind(`${mode === 'test' ? 'Test' : 'Send'}: ${c.name}`.slice(0, 80), JSON.stringify({ mode, campaign_id: c.id }), t, c.id).first();
@@ -900,7 +914,7 @@ async function startJob(env, c, mode, count, perSender = null) {
     let fu = 0;
     if (formSteps.length) fu = (await env.DB.prepare(`UPDATE outreach SET prev_status = status, status = 'sending', job_id = ?, next_at = NULL, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND next_at IS NOT NULL AND next_at <= ? AND status IN ('sent','submitted','sent_manual') AND step IN (${formSteps.join(',')}) AND lead_id NOT IN ${STOP} ORDER BY next_at LIMIT ?) RETURNING id`).bind(job.id, t, c.id, t, count).all()).results.length;   // RETURNING, not meta.changes: that also counts trigger writes
     // New leads: an even share per variant, each within its sender profile's room today; then fill any space left.
-    const groups = variantGroups(c, vs), room = { ...(perSender || {}) };
+    const groups = variantGroups(c, vs), room = perSender || {};   // shared by runners started together, so together they stay within each profile's limit
     let left = count - fu; n = fu;
     // Queued leads in open batches only (oldest first); each part reads just its own id range.
     const plan = claimPlan(await batchesOf(env, c.id), t);
@@ -932,6 +946,19 @@ async function startJob(env, c, mode, count, perSender = null) {
   }
   return { error: null, id: job.id, n };
 }
+/** Start sending n forms now, split across GitHub runners that work at the same time (about 100 forms, 7 minutes, each). */
+async function startRunners(env, c, n, perSender) {
+  const busy = (await env.DB.prepare("SELECT COUNT(*) AS n FROM searches WHERE status IN ('queued','running') AND kind = 'outreach'").first()).n;
+  const room = { ...(perSender || {}) }, out = { error: null, empty: false, runners: 0, n: 0 };
+  for (const k of runnerSplit(n, Math.max(1, MAX_RUNNERS - busy))) {
+    const r = await startJob(env, c, 'send', k, perSender ? room : null, true);
+    if (r.error) { out.error = r.error; break; }
+    if (r.empty) { out.empty = !out.runners; break; }
+    out.runners++; out.n += r.n;
+    if (r.n < k) break;   // nothing more is ready to send
+  }
+  return out;
+}
 export async function runCampaign(env, id, b) {
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
@@ -939,16 +966,18 @@ export async function runCampaign(env, id, b) {
   await assertSender(env, c);
   if (c.mode === 'manual' && b.mode !== 'test') throw new HttpError(409, 'This is a manual campaign: its forms are sent from your Manual queue.');
   const mode = b.mode === 'test' ? 'test' : 'send';
-  let count = Math.max(1, Math.floor(+b.count || 0));
+  let count = Math.max(0, Math.floor(+b.count || 0));
   if (mode === 'test') count = Math.min(TEST_MAX, count || 10);
   else {
+    if (await activeJob(env, c.id)) throw new HttpError(409, 'A run is already in progress for this campaign.');
     const L = await limitsFor(env, c);
     if (L.campaignLeft <= 0) throw new HttpError(409, `Today's limit of ${L.campaignCap} is reached. Raise the daily limit in Settings to send more today.`);
     if (L.toolLeft <= 0) throw new HttpError(409, `The tool-wide limit of ${L.toolCap} forms a day is reached. It resets at midnight Pacific.`);
     if (L.senderLeft <= 0) throw new HttpError(409, `Its sender profiles have sent their daily limit (${L.senderCap} a day together). Raise a profile's limit or add a profile to send more today.`);
-    count = Math.min(count || 5, L.campaignLeft, L.senderLeft, L.toolLeft, BATCH * 5);
+    // Send now: everything today's limits still allow (or the number asked for), across parallel runners.
+    count = Math.min(count || Infinity, L.campaignLeft, L.senderLeft, L.toolLeft);
   }
-  const r = await startJob(env, c, mode, count, mode === 'send' ? (await limitsFor(env, c)).perSender : null);
+  const r = mode === 'test' ? await startJob(env, c, mode, count) : await startRunners(env, c, count, (await limitsFor(env, c)).perSender);
   if (r.empty) {
     const waiting = mode === 'send' && (await batchesOf(env, id)).some(bt => !batchOpen(bt, now()));
     throw new HttpError(409, waiting ? 'Nothing is ready to send: the leads still queued are in a batch on hold or scheduled for later. Start that batch first.' : 'Nothing queued. Add leads to this campaign first.');
@@ -1040,11 +1069,13 @@ async function tickCampaign(env, c) {
   if (await activeJob(env, c.id)) return null;
   if (!(await env.DB.prepare('SELECT 1 FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) return null;   // its profile was removed: pick another in Settings
   const L = await limitsFor(env, c), t = ptNow();
-  // Spread the day's limit evenly across the sending window, within its profiles' daily limits and the tool-wide cap.
-  const pace = paceAllowance({ limit: Math.min(L.campaignCap, L.campSent + Math.max(0, Math.min(L.senderLeft, L.toolLeft))), sent: L.campSent, startH: c.window_start, endH: c.window_end, nowH: t.hour + t.minute / 60 });
-  const n = allowedNow({ pace, campaignLeft: L.campaignLeft, senderLeft: L.senderLeft, toolLeft: L.toolLeft });
+  const room = Math.max(0, Math.min(L.campaignLeft, L.senderLeft, L.toolLeft));
+  // Fast (default): send everything the limits allow today, right away. Spread: evenly across the sending hours.
+  const n = c.pace === 'spread'
+    ? allowedNow({ pace: paceAllowance({ limit: Math.min(L.campaignCap, L.campSent + room), sent: L.campSent, startH: c.window_start, endH: c.window_end, nowH: t.hour + t.minute / 60 }), campaignLeft: L.campaignLeft, senderLeft: L.senderLeft, toolLeft: L.toolLeft })
+    : room;
   if (n <= 0) return null;
-  const r = await startJob(env, c, 'send', n, L.perSender);
+  const r = await startRunners(env, c, n, L.perSender);
   return r.error && !r.error.startsWith('A run') ? r.error : null;
 }
 /** Due steps that need a person: calls (any campaign) and every step of a manual campaign go to the Manual queue. */

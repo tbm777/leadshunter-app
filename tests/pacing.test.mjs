@@ -1,7 +1,7 @@
 // Simulated days: the scheduler ticks every 10 minutes and each batch is sent at once.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { paceAllowance, allowedNow, BATCH, profileCap, campaignCap, PROFILE_LIMIT } from '../src/pacing.js';
+import { paceAllowance, allowedNow, runnerSplit, PER_RUNNER, MAX_RUNNERS, profileCap, campaignCap, PROFILE_LIMIT } from '../src/pacing.js';
 
 function simulateDay({ limit, startH, endH, pauseFrom = null, pauseTo = null }) {
   let sent = 0;
@@ -38,10 +38,19 @@ test('nothing outside the window', () => {
   for (const nowH of [0, 8.9, 17, 23.5]) assert.equal(paceAllowance({ limit: 1000, sent: 0, startH: 9, endH: 17, nowH }), 0);
 });
 
-test('after a 2-hour pause it catches up in capped batches, not one burst', () => {
-  const { sent, byHour } = simulateDay({ limit: 1000, startH: 9, endH: 17, pauseFrom: 11, pauseTo: 13 });
+test('spread pace: after a 2-hour pause it catches up and still finishes', () => {
+  const { sent } = simulateDay({ limit: 1000, startH: 9, endH: 17, pauseFrom: 11, pauseTo: 13 });
   assert.equal(sent, 1000);
-  assert.ok(byHour[13] <= 6 * BATCH, `hour 13: ${byHour[13]}`);
+});
+
+test('fast pace: the work is split across runners that send at the same time', () => {
+  assert.deepEqual(runnerSplit(0), []);
+  assert.deepEqual(runnerSplit(40), [40]);
+  assert.deepEqual(runnerSplit(250), [100, 100, 50]);
+  assert.equal(runnerSplit(400).length, 4);                       // 400 forms: 4 runners, about 7 minutes
+  assert.equal(runnerSplit(5000).length, MAX_RUNNERS);            // never more runners than allowed at once
+  assert.equal(runnerSplit(5000, 3).length, 3);                   // only the runners still free
+  assert.ok(runnerSplit(2000).every(n => n <= PER_RUNNER));
 });
 
 test('a short window still finishes', () => {
