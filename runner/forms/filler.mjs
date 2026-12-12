@@ -648,7 +648,11 @@ export async function submitForm(page, url, profile, opts = {}) {
     const btn = pickSubmit(scan.buttons), bad = await invalidFields().catch(() => []);
     const count = [...filled.keys()].filter(k => !String(k).startsWith('tried:')).length;
     if (!btn) return { status: 'failed', reason: 'no-submit-button', log };
-    if (bad.length) return { status: 'failed', reason: 'fields-still-invalid', log };
+    if (bad.length) {
+      // Which fields and what the site said about them (the field's kind and the browser's message, never the value).
+      for (const b of bad.slice(0, 3)) { const f = scan.fields.find(x => x.id === b.id); note(`still invalid: ${f ? classify(f) : '?'} type=${f?.type || '?'}${f?.pattern ? ' pattern' : ''}${f?.maxLength ? ' maxlength=' + f.maxLength : ''} [${b.flags.join(',')}] ${String(b.msg || '').slice(0, 80)}`); }
+      return { status: 'failed', reason: 'fields-still-invalid', log };
+    }
     await dwell();
     if (await captchaNow()) return { status: 'manual', reason: 'captcha', captcha: captchaNow.type, answers: answersText(), log };
     return { status: 'ready', evidence: `Filled ${count} field${count === 1 ? '' : 's'}, ready to send with “${btn.text || 'Submit'}”`, answers: answersText(), log };
