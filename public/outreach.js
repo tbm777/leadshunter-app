@@ -1,8 +1,11 @@
 // LeadsHunter outreach pages: campaigns, manual queue, messages, sender profiles. Plugs into app.js through install().
-import { personalize, cleanCompanyName, MERGE_TAGS, unknownTags } from './shared/personalize.js';
+import { personalize, cleanCompanyName, MERGE_TAGS, SIGNAL_TAGS, signalTags, hasTag, unknownTags } from './shared/personalize.js';
 import './shared/taghl.js';
 import { checkMessage } from './shared/msgcheck.js';
 // A merge tag button: friendly label, inserts the bracketed tag at the cursor.
+const schip = (label, ins, attr) => `<button type="button" class="vchip sig" data-${attr}="${ins}" title="Insert ${ins}"><span class="vchip-plus">+</span>${label}</button>`;
+// Signals row: what the Google listing and website check know. The word after | is used when a business doesn't have it.
+const sigbar = attr => `<div class="tagbar"><span class="tagbar-l" title="From the Google listing and the website check. The word after | is used when a business doesn't have it, for example [Reviews|many].">Signals</span>${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, attr)).join('')}</div>`;
 const vchip = (t, attr) => `<button type="button" class="vchip" data-${attr}="[${t}]" title="Insert [${t}]"><span class="vchip-plus">+</span>${t.charAt(0) + t.slice(1).toLowerCase()}</button>`;
 import { render as renderFile, ASSETS } from './shared/templates/bat-marketing.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
@@ -88,9 +91,10 @@ const initials = s => ((s.first_name || '?')[0] + (s.last_name || '')[0]).toUppe
 function leadFor(it) {
   const L = A.ST.byId.get(it.lead_id);
   const ind = A.ST.industries.find(d => d.id === (L?.industry_id ?? it.industry_id));
-  return { name: it.name || L?.name, city: it.city || L?.city, state: it.region || L?.region, industry: ind?.name || '', website: it.website || L?.website };
+  return { name: it.name || L?.name, city: it.city || L?.city, state: it.region || L?.region, industry: ind?.name || '', website: it.website || L?.website,
+    rating: L?.rating ?? it.rating, reviews: L?.reviews ?? it.reviews, founded: L?.founded ?? it.founded, hours: L?.hours ?? it.hours, chat: L?.chat ?? it.chat, ads: L?.ads ?? it.ads };
 }
-const SAMPLE = { name: 'Summit Roofing Co. - #1 Roofer in Austin', city: 'Austin', state: 'TX', industry: 'Roofing' };
+const SAMPLE = { name: 'Summit Roofing Co. - #1 Roofer in Austin', city: 'Austin', state: 'TX', industry: 'Roofing', rating: 4.8, reviews: 212, founded: 2009, hours: 'Mon–Fri 7 AM–6 PM, Sat 8 AM–2 PM, Sun closed', chat: '', ads: 'Google Ads' };
 
 /* ------------------------------------------------------------------ data */
 export async function loadOutreach() {
@@ -468,10 +472,23 @@ async function loadItems(id, append = false) {
 }
 
 /** Spam-risk advice for a subject and message (shown under the editor; never blocks sending). */
-function checkHTML(subject, message) {
+/** For each signal tag in the text: how many of the campaign's leads have it, and what the rest get instead. */
+function coverage(c, text) {
+  const tags = signalTags(text); if (!tags.length) return [];
+  const P = c ? cp(c.id) : {}, its = P.items || [], leads = its.map(leadFor), of = P.more ? `the first ${A.fmt(leads.length)}` : A.fmt(leads.length);
+  return tags.map(t => {
+    const n = leads.filter(l => hasTag(t.key, l)).length, miss = leads.length - n;
+    const only = ['Chat tool', 'Ad platforms', 'Years in business'].includes(t.label) ? ', or add only leads that have it (Signals filters in Leads)' : '';
+    const rest = t.fallback ? `get “${t.fallback}” instead` : `get nothing there. Check the sentence still reads well, add a fallback like [${t.label}|…]${only}`;
+    return { level: miss || !leads.length ? 'info' : 'ok', text: leads.length ? (miss ? `${t.label} is known for ${A.fmt(n)} of ${of} leads. The other ${A.fmt(miss)} ${rest}.` : `${t.label} is known for ${P.more ? of : `all ${of}`} leads.`)
+      : `${t.label}: leads without it ${rest}.` };
+  });
+}
+function checkHTML(subject, message, c) {
   const r = checkMessage({ subject, message }).filter(x => x.level === 'warn');   // only real problems; tips stay out of the way
+  r.push(...coverage(c, `${subject || ''}\n${message || ''}`));
   if (!r.length) return '';
-  return `<div class="mcheck">${r.map(x => `<div class="mc-row ${x.level}">${A.ic(x.level === 'warn' ? 'alert' : 'messages', 14)}<span>${A.esc(x.text)}</span></div>`).join('')}</div>`;
+  return `<div class="mcheck">${r.map(x => `<div class="mc-row ${x.level}">${A.ic(x.level === 'warn' ? 'alert' : x.level === 'ok' ? 'check' : 'messages', 14)}<span>${A.esc(x.text)}</span></div>`).join('')}</div>`;
 }
 /* message tab */
 function variantTabs(c) {
@@ -498,8 +515,8 @@ function messageTab(c) {
         <div class="field"><label for="m-subj">Subject</label><input class="input big" id="m-subj" data-msave value="${A.esc(v.subject)}" maxlength="200" placeholder="${isA ? 'Quick question about [Company Name]' : A.esc(c.subject ? `Same as A: ${c.subject}` : 'Same as variant A')}"></div>
         <div class="field"><div class="row" style="justify-content:space-between"><label for="m-body">Message</label><span class="help num" id="m-count">${v.message.length} characters</span></div>
           <textarea class="input mbody" id="m-body" data-msave maxlength="5000" placeholder="Hi [Company Name] team,&#10;&#10;…&#10;&#10;Best,&#10;Your name&#10;Your company">${A.esc(v.message)}</textarea></div>
-        <div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>
-        <div id="m-warn">${checkHTML(v.subject || c.subject, v.message)}</div>
+        <div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}
+        <div id="m-warn">${checkHTML(v.subject || c.subject, v.message, c)}</div>
       </div></div>
     <div class="card pvcard"><div class="card-h"><div class="seg-c"><button class="${P.previewMode === 'text' ? 'on' : ''}" data-pvmode="text">Form text</button><button class="${P.previewMode === 'file' ? 'on' : ''}" data-pvmode="file">File</button></div>
       <div class="row pvnav"><button class="iconbtn sm" data-pvnav="-1" aria-label="Previous lead">${A.ic('back', 14)}</button><span id="pv-who" class="help"></span><button class="iconbtn sm" data-pvnav="1" aria-label="Next lead">${A.ic('arrow', 14)}</button></div></div>
@@ -618,8 +635,8 @@ function stepEditor(c, st) {
         <div class="field"><div class="row" style="justify-content:space-between"><label for="st-body">${ch.body}</label><button class="linkbtn muted" data-o="frombook">${A.ic('playbook', 13)} Use from Playbook</button></div>
           <textarea class="input mbody${st.channel === 'sms' ? ' sms' : ''}" id="st-body" maxlength="${st.channel === 'sms' ? 480 : 5000}" placeholder="${ch.ph}">${A.esc(st.message)}</textarea>
           ${st.channel === 'sms' ? `<span class="help num" id="st-count">${(st.message || '').length} / 160 characters (one text)</span>` : ''}</div>
-        <div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>
-        ${showSubj ? `<div id="st-warn">${checkHTML(st.subject || c.subject, st.message)}</div>` : ''}
+        <div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}
+        ${showSubj ? `<div id="st-warn">${checkHTML(st.subject || c.subject, st.message, c)}</div>` : ''}
       </div></div>
     ${task ? `<div class="card pvcard"><div class="card-h"><h3>How it looks in your queue</h3></div><div class="card-b"><div class="callprev"><span class="pill" style="--c:var(--info)">${ch.label}</span><b>${A.esc(cleanCompanyName(lead.name))}</b><a class="callnum">${contact}</a>${st.channel === 'email' ? `<p><b>${A.esc(personalize(st.subject || c.subject, lead))}</b></p>` : ''}<p>${A.esc(personalize(st.message || 'Your text appears here.', lead))}</p><div class="row" style="gap:6px">${st.channel === 'call' ? '<span class="btn sm">Talked</span><span class="btn sm">Voicemail</span><span class="btn sm">No answer</span>' : `<span class="btn sm">${st.channel === 'email' ? 'Mark sent' : st.channel === 'sms' ? 'Mark texted' : 'Mark dropped'}</span>`}<span class="btn sm">They replied</span></div></div></div></div>`
       : `<div class="card pvcard"><div class="card-h"><div class="seg-c"><button class="${cp(c.id).previewMode === 'text' ? 'on' : ''}" data-pvmode="text">Form text</button><button class="${cp(c.id).previewMode === 'file' ? 'on' : ''}" data-pvmode="file">File</button></div>
@@ -1192,7 +1209,7 @@ function ntEditor() {
       <input class="sheet-subj" id="nt-subj" value="${A.esc(n.subject)}" placeholder="Quick question about [Company Name]" maxlength="200">
       <label class="sheet-lbl" for="nt-body">Message</label>
       <textarea class="sheet-body" id="nt-body" placeholder="Hi [Company Name] team,&#10;&#10;…">${A.esc(n.body)}</textarea>
-      <div class="sheet-tags">${MERGE_TAGS.map(t => vchip(t, 'ntag')).join('')}<span class="help num" id="nt-count">${n.body.length} characters</span></div>
+      <div class="sheet-tags">${MERGE_TAGS.map(t => vchip(t, 'ntag')).join('')}${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, 'ntag')).join('')}<span class="help num" id="nt-count">${n.body.length} characters</span></div>
       ${warn.length ? `<div class="note" style="margin-top:8px">${A.ic('alert')}<div>${warn.map(w => `<b>${A.esc(w)}</b>`).join(', ')} ${warn.length === 1 ? "isn't a merge tag" : "aren't merge tags"} and would be sent exactly as written.</div></div>` : ''}
     </div>
     <div class="sticky" style="--tilt:${tilt(n.id + 3) + 2}deg"><span class="sticky-h hand">Notes</span><textarea id="nt-memo" class="hand" placeholder="The angle, who it's for, what worked…">${A.esc(n.memo || '')}</textarea></div>
@@ -1811,7 +1828,7 @@ function onInput(e) {
   const t = e.target, c = curCampaign();
   if (c && t.id === 'st-ch') { const st = c.steps.find(x => x.step === cp(c.id).step); queueSteps(c, true); st.channel = t.value; A.$('#c-tab').innerHTML = tabHTML(c); try { renderPreview(c); } catch { /* task preview */ } return; }
   if (c && t.id === 'st-body' && A.$('#st-count')) A.$('#st-count').textContent = `${t.value.length} / 160 characters${t.value.length > 160 ? ` (${Math.ceil(t.value.length / 153)} texts)` : ' (one text)'}`;
-  if (c && ['st-subj', 'st-body', 'st-delay'].includes(t.id)) { lastField = t.id; const sw = A.$('#st-warn'); if (sw) sw.innerHTML = checkHTML(A.$('#st-subj')?.value || c.subject, A.$('#st-body').value); queueSteps(c); try { renderPreview(c); } catch { /* preview optional */ } return; }
+  if (c && ['st-subj', 'st-body', 'st-delay'].includes(t.id)) { lastField = t.id; const sw = A.$('#st-warn'); if (sw) sw.innerHTML = checkHTML(A.$('#st-subj')?.value || c.subject, A.$('#st-body').value, c); queueSteps(c); try { renderPreview(c); } catch { /* preview optional */ } return; }
   if (t.id === 'ac-name') { AC.name = t.value; return; }
   if (t.id === 'ac-limit') { const v = Math.round(+t.value); if (v >= 1) { AC.limit = Math.min(20000, v); AC.limitOn = true; const r = document.querySelector('[name="aclim"][value="some"]'); if (r) r.checked = true; acRefreshSum(); } return; }
   if (t.id === 'mq-q') { MQ.q = t.value; mqRender(['list', 'detail']); return; }
@@ -1822,7 +1839,7 @@ function onInput(e) {
   if (t.dataset.msave !== undefined && c) {
     lastField = t.id;
     if (t.id === 'm-body') A.$('#m-count').textContent = `${t.value.length} characters`;
-    A.$('#m-warn').innerHTML = checkHTML(A.$('#m-subj').value, A.$('#m-body').value);
+    A.$('#m-warn').innerHTML = checkHTML(A.$('#m-subj').value, A.$('#m-body').value, c);
     queueSave(c);
     try { renderPreview(c); } catch (err) { console.warn('preview', err); }
   }

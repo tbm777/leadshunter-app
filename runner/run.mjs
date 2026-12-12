@@ -1,5 +1,6 @@
 // LeadsHunter runner. Runs inside GitHub Actions for one job (a search or a website check).
 // Env: LH_API (https://…workers.dev), RUNNER_SECRET, JOB_ID, GMAPS_BIN (path to the gosom binary), RUN_URL.
+import { hoursSummary } from './lib/signals.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -98,7 +99,7 @@ function toPlace(o) {
     city: pick(ca, 'city', 'locality'), region: pick(ca, 'state', 'region'), postal: pick(ca, 'postal_code', 'postalCode', 'zip'), country: pick(ca, 'country'),
     lat: pick(o, 'latitude', 'lat'), lon: pick(o, 'longitude', 'longtitude', 'lng'),
     phone: pick(o, 'phone'), website: pick(o, 'web_site', 'website'), rating: pick(o, 'review_rating', 'rating'), reviews: pick(o, 'review_count', 'reviews_count'),
-    maps_url: pick(o, 'link'), closed: /permanently closed|closed permanently/i.test(status),
+    hours: hoursSummary(o.open_hours), maps_url: pick(o, 'link'), closed: /permanently closed|closed permanently/i.test(status),
   };
 }
 

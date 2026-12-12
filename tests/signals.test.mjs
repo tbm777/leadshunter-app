@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { foundedYear, detectSignals, hoursSummary } from '../runner/lib/signals.mjs';
+import { personalize, signalTags, unknownTags } from '../public/shared/personalize.js';
+
+const NOW = new Date('2026-06-01');
+test('years in business: explicit statements only', () => {
+  assert.equal(foundedYear('Family owned and operated since 1985. We fix roofs.', NOW), 1985);
+  assert.equal(foundedYear('Established in 2009 in Austin', NOW), 2009);
+  assert.equal(foundedYear('Est. 1998', NOW), 1998);
+  assert.equal(foundedYear('Serving the Phoenix area since 2001!', NOW), 2001);
+  assert.equal(foundedYear('With over 25 years of experience in HVAC', NOW), 2001);
+  assert.equal(foundedYear('BBB accredited since 2015. Call us today.', NOW), null);
+  assert.equal(foundedYear('Angi member since 2019', NOW), null);
+  assert.equal(foundedYear('© 2008-2026 Summit Roofing. All rights reserved.', NOW), null);
+  assert.equal(foundedYear('Prices have not changed since 2015 for our tune-up special', NOW), null);
+  assert.equal(foundedYear('Our team has 60 years of combined experience', NOW), null);
+  assert.equal(foundedYear('Founded in 2026', NOW), null);   // this year: not a year in business yet
+});
+test('chat widgets and ad tags from page code', () => {
+  const page = { html: `<html><body><h2>About us</h2><p>Proudly serving Mesa since 1999, we</p>
+    <script src="https://connect.podium.com/widget.js" id="podium-widget"></script>
+    <script>gtag('config', 'AW-123456789');</script><script>fbq('init', '1234');</script></body></html>` };
+  assert.deepEqual(detectSignals([page], NOW), { founded: 1999, chat: 'Podium', ads: 'Google Ads, Meta', tagmgr: 0 });
+  const plain = { html: '<html><script async src="https://www.googletagmanager.com/gtm.js?id=GTM-ABC123"></script><p>Welcome</p></html>' };
+  assert.deepEqual(detectSignals([plain], NOW), { founded: null, chat: '', ads: '', tagmgr: 1 });
+  const ga = { html: "<script>gtag('config', 'G-ABCDEF123');</script>" };   // analytics only is not ads
+  assert.equal(detectSignals([ga], NOW).ads, '');
+  assert.equal(detectSignals([], NOW), null);
+});
+test('opening hours summary', () => {
+  const wk = { Monday: ['8 AM–5 PM'], Tuesday: ['8 AM–5 PM'], Wednesday: ['8 AM–5 PM'], Thursday: ['8 AM–5 PM'], Friday: ['8 AM–5 PM'], Saturday: ['9 AM–1 PM'], Sunday: ['Closed'] };
+  assert.equal(hoursSummary(wk), 'Mon–Fri 8 AM–5 PM, Sat 9 AM–1 PM, Sun closed');
+  assert.equal(hoursSummary(Object.fromEntries(Object.keys(wk).map(d => [d, ['Open 24 hours']]))), 'Open 24 hours');
+  assert.equal(hoursSummary({ Saturday: ['10 AM–2 PM'], Sunday: ['10 AM–2 PM'] }), 'Sat, Sun 10 AM–2 PM');
+  assert.equal(hoursSummary({}), null);
+  assert.equal(hoursSummary(null), null);
+});
+test('signal tags with fallbacks', () => {
+  const L = { name: 'Summit Roofing LLC', rating: 4.83, reviews: 1270, founded: 2009, chat: 'Podium', ads: 'Google Ads, Meta' };
+  assert.equal(personalize('Your [Rating]-star rating and [Reviews|many] reviews', L), 'Your 4.8-star rating and 1,270 reviews');
+  assert.equal(personalize('Your [Rating|great] rating and [Reviews|many] reviews', { name: 'X' }), 'Your great rating and many reviews');
+  assert.equal(personalize('You run [Ad platforms] ads', L), 'You run Google Ads and Meta ads');
+  assert.equal(personalize('I saw [Chat tool] on your site, nice.', { name: 'X' }), 'I saw on your site, nice.');
+  assert.equal(personalize('Hi {{company|there}}', L), 'Hi Summit Roofing');
+  assert.equal(personalize('Zero [Reviews|no] reviews', { reviews: 0 }), 'Zero no reviews');
+  assert.ok(personalize('for [Years in business] years', L).startsWith('for 1'));
+  assert.deepEqual(unknownTags('[Reviews|many] [Foo|bar] {Hours}'), ['[Foo|bar]']);
+  assert.deepEqual(signalTags('[Reviews|many] {rating} [Company Name]').map(t => [t.label, t.fallback]), [['Reviews', 'many'], ['Rating', '']]);
+});

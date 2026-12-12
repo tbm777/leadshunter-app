@@ -299,18 +299,18 @@ function onLeadsChanged() {
 }
 
 /* ================================================================ leads page */
-const defaultF = () => ({ ind: new Set(), loc: new Set(), rMin: 1, rMax: 5, noRating: true, vMin: 0, vMax: Infinity, web: 'any', site: new Set(), form: new Set(), pf: new Set(), ph: 'any', em: 'any', st: new Set(), add: 0, src: new Set(), hideClosed: true, q: '' });
+const defaultF = () => ({ ind: new Set(), loc: new Set(), rMin: 1, rMax: 5, noRating: true, vMin: 0, vMax: Infinity, web: 'any', site: new Set(), form: new Set(), pf: new Set(), ph: 'any', em: 'any', st: new Set(), add: 0, src: new Set(), hideClosed: true, chat: 'any', ads: 'any', yrs: 0, q: '' });
 const L$ = { F: defaultF(), view: null, openDD: null, ddq: '', sort: 'reviews', sel: new Set(), res: [], C: null, ms: 0, fopen: false };
 const RV_STOPS = [0, 1, 10, 25, 50, 100, 250, 500, 1000, Infinity];
 const ROWH = 54;
 
 function facetArrays() {
-  return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(2), 10: new Int32Array(5), 12: new Map() };
+  return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(2), 10: new Int32Array(5), 12: new Map(), 15: new Int32Array(2), 16: new Int32Array(2) };
 }
 function runFilter() {
   const t0 = performance.now(), F = L$.F, q = F.q.trim().toLowerCase();
   const C = facetArrays(), res = [], now = Date.now();
-  const addMs = F.add ? F.add * 864e5 : 0;
+  const addMs = F.add ? F.add * 864e5 : 0, yearNow = new Date().getFullYear();
   for (const L of ST.leads) {
     let n = 0, g = -1;
     if (F.ind.size && !F.ind.has(L.industry_id)) { n++; g = 0; }
@@ -328,6 +328,10 @@ function runFilter() {
     if (F.src.size && !inLists(L, F.src)) { n++; g = 12; }
     if (F.hideClosed && L.closed) { n++; g = 13; }
     if (q && !L.k.includes(q)) { n++; g = 14; }
+    // Signals: "None" means the website check looked and found none ('' ), not that it hasn't looked yet (null).
+    if (F.chat !== 'any' && (F.chat === 'yes' ? !L.chat : L.chat !== '')) { n++; g = 15; }
+    if (F.ads !== 'any' && (F.ads === 'yes' ? !L.ads : L.ads !== '')) { n++; g = 16; }
+    if (F.yrs && !(L.founded && yearNow - L.founded >= F.yrs)) { n++; g = 17; }
     if (n > 1) continue;
     const all = n === 0;
     if (all) res.push(L);
@@ -342,6 +346,8 @@ function runFilter() {
     if (all || g === 8) C[8][L.phone ? 1 : 0]++;
     if (all || g === 9) C[9][L.email ? 1 : 0]++;
     if (all || g === 10) C[10][L.status]++;
+    if ((all || g === 15) && L.chat != null) C[15][L.chat ? 1 : 0]++;
+    if ((all || g === 16) && L.ads != null) C[16][L.ads ? 1 : 0]++;
     if (all || g === 12) { C[12].set(L.search_id, (C[12].get(L.search_id) || 0) + 1); const ls = ST.leadLists.get(L.id); if (ls) for (const id of ls) C[12].set('l' + id, (C[12].get('l' + id) || 0) + 1); }
   }
   const s = L$.sort;
@@ -470,6 +476,7 @@ function renderPanel() {
       ${segF('ph', 'Phone number', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[8])}
       <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
     <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
+    <div class="fp-sec"><h5>Signals</h5>${segF('chat', 'Chat widget', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[15])}${segF('ads', 'Ads', [['any', 'Any'], ['yes', 'Running', 1], ['no', 'None seen', 0]], C[16])}${segF('yrs', 'Years in business', [[0, 'Any'], [5, '5+'], [10, '10+'], [20, '20+']])}</div>
     <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${segF('em', 'Email address', [['any', 'Any'], ['yes', 'Found', 1], ['no', 'None', 0]], C[9])}</div>
     <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
   });
@@ -487,6 +494,9 @@ function summaryParts() {
   if (F.form.size) p.push(names(F.form, i => FM[i].toLowerCase()));
   if (F.em !== 'any') p.push(F.em === 'yes' ? 'email found' : 'no email');
   if (F.ph !== 'any') p.push(F.ph === 'yes' ? 'has phone' : 'no phone');
+  if (F.chat !== 'any') p.push(F.chat === 'yes' ? 'has a chat widget' : 'no chat widget');
+  if (F.ads !== 'any') p.push(F.ads === 'yes' ? 'running ads' : 'no ads seen');
+  if (F.yrs) p.push(`${F.yrs}+ years in business`);
   if (F.st.size) p.push('status ' + names(F.st, i => LS[i].toLowerCase()));
   if (F.src.size) p.push(F.src.size === 1 ? `in “${listName([...F.src][0])}”` : `in ${F.src.size} lists`);
   if (F.add) p.push(F.add === 1 ? 'added in the last 24 hours' : `added in the last ${F.add} days`);
@@ -544,6 +554,18 @@ function checksHTML(L, running) {
     + row(L.platform ? 'ok' : 'idle', 'Platform', L.platform || 'Not checked yet')
     + row(L.email ? 'ok' : 'idle', 'Email', L.email || (L.checked_at ? 'None found' : 'Not checked yet'));
 }
+/** Signals for messages: Google listing (rating, reviews, hours) and the website check (years, chat, ads). */
+function signalsHTML(L) {
+  const row = (k, v) => `<div class="dk"><dt>${k}</dt><dd>${v}</dd></div>`, muted = t => `<span class="ld-muted">${t}</span>`;
+  const notYet = L.website ? (L.chat == null ? muted(L.checked_at ? 'Check again to look' : 'Not checked yet') : null) : muted('No website');
+  const yrs = L.founded ? new Date().getFullYear() - L.founded : 0;
+  return `<section class="ld-sec"><h5>Signals</h5><dl class="ld-dl">
+      ${row('Google rating', L.rating ? `<span class="num">${L.rating.toFixed(1)}</span> ★ · <span class="num">${fmt(L.reviews)}</span> review${L.reviews === 1 ? '' : 's'}` : muted(L.reviews ? `${fmt(L.reviews)} reviews, no rating` : 'No reviews yet'))}
+      ${row('Hours', L.hours ? esc(L.hours) : muted('Not listed on Google'))}
+      ${row('In business', notYet || (yrs >= 1 ? `<span class="num">${yrs}</span> year${yrs === 1 ? '' : 's'} · since ${L.founded}` : muted('Not stated on the site')))}
+      ${row('Chat widget', notYet || (L.chat ? esc(L.chat) : muted('None found')))}
+      ${row('Ads', notYet || (L.ads ? esc(L.ads) : muted(L.tagmgr ? 'None seen. The site uses Google Tag Manager, which can hide ad tags.' : 'None seen')))}</dl></section>`;
+}
 const pathOf = u => { try { const x = new URL(u); return x.pathname === '/' ? 'Home page' : decodeURIComponent(x.pathname).replace(/\/$/, ''); } catch { return u; } };
 const hostOf = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return u; } };
 let DRAWER_ID = null;
@@ -578,6 +600,7 @@ function leadDrawer(id) {
       <dl class="ld-dl">${row('Website', L.website ? `<span class="st-${SS_C[ss]}"><i class="sdot"></i>${esc(siteTxt)}</span>` : '<span class="ld-muted">No website</span>')}${row('Platform', esc(L.platform || '—'))}${row('Email', L.email ? `${esc(L.email)} ${copyBtn(L.email, '')}` : `<span class="ld-muted">${L.checked_at ? 'None found' : 'Not checked'}</span>`)}</dl>
       <div class="ld-foot"><span class="ld-muted">${L.checked_at ? `Checked ${whenPT(L.checked_at)}` : 'Not checked yet'}</span><button class="btn sm ghost" data-act="checkone" data-id="${L.id}" ${L.website ? '' : 'disabled'}>${ic('retry', 13)}Check again</button></div>
     </section>
+    ${signalsHTML(L)}
     <section class="ld-sec"><h5>Business</h5><dl class="ld-dl">
       ${row('Phone', L.phone ? `${esc(L.phone)} ${copyBtn(L.phone, '')}` : '<span class="ld-muted">Not listed</span>')}
       ${row('Website', L.website ? `<a href="${esc(L.website)}" target="_blank" rel="noopener noreferrer">${esc(L.dom)}</a>` : '<span class="ld-muted">Not listed</span>')}
@@ -608,6 +631,7 @@ const XCOLS = [
   ['city', 'City', 'Business', L => L.city || ''], ['region', 'State / province', 'Business', L => L.region || ''], ['postal', 'Postal code', 'Business', L => L.postal || ''], ['country', 'Country', 'Business', L => L.country || ''],
   ['rating', 'Rating', 'Business', L => L.rating ?? ''], ['reviews', 'Reviews', 'Business', L => L.reviews], ['maps', 'Maps link', 'Business', L => L.maps_url || ''],
   ['site', 'Site status', 'Website check', L => L.website ? SS[L.site_status] : 'No website'], ['platform', 'Platform', 'Website check', L => L.platform || ''],
+  ['hours', 'Opening hours', 'Signals', L => L.hours || ''], ['founded', 'Year founded', 'Signals', L => L.founded || ''], ['chat', 'Chat widget', 'Signals', L => L.chat || ''], ['ads', 'Ad platforms', 'Signals', L => L.ads || ''],
   ['form', 'Contact form', 'Contact', L => FM[L.form_status]], ['formurl', 'Form page', 'Contact', L => L.form_url || ''], ['captcha', 'CAPTCHA type', 'Contact', L => L.form_status === 1 ? (L.captcha || '') : ''], ['email', 'Email', 'Contact', L => L.email || ''],
   ['status', 'Lead status', 'Pipeline', L => LS[L.status]], ['search', 'Found by search', 'Pipeline', L => searchName(L.search_id)], ['added', 'Date added', 'Pipeline', L => dayKey.format(new Date(L.created_at))], ['notes', 'Notes', 'Pipeline', L => L.notes || ''],
 ];
@@ -1315,7 +1339,7 @@ document.addEventListener('click', async (e) => {
   if ((v = ds('depthb')) !== undefined) { FS.depth = +v; if (FS.depth === 0) FS.emails = false; $('#fs-collect').innerHTML = collectHTML(); const em = $('#fs-emails'); if (em) em.checked = FS.emails; refreshFind([]); return; }
   if ((v = ds('copy')) !== undefined) { try { await navigator.clipboard.writeText(v); toast('Copied'); } catch { toast('Copy blocked by the browser', 'alert'); } return; }
   if ((v = ds('sortcol')) !== undefined) { L$.sort = L$.sort === v ? 'reviews' : v; fxsRerender('sort'); leadsUpdate(false); $('#vt').scrollTop = 0; return; }
-  if ((v = ds('fseg')) !== undefined) { const i = v.indexOf(':'), k = v.slice(0, i), val = v.slice(i + 1); L$.F[k] = k === 'add' ? +val : val; changed(); return; }
+  if ((v = ds('fseg')) !== undefined) { const i = v.indexOf(':'), k = v.slice(0, i), val = v.slice(i + 1); L$.F[k] = k === 'add' || k === 'yrs' ? +val : val; changed(); return; }
   if ((v = ds('dd')) !== undefined) { L$.openDD = L$.openDD === v ? null : v; L$.ddq = ''; renderPanel(); setTimeout(() => $('#ddq-' + v)?.focus(), 0); return; }
   if ((v = ds('ddonly')) !== undefined) { e.stopPropagation(); const [k, val] = v.split(':'); L$.F[k] = new Set([+val]); changed(); return; }
   if ((v = ds('ddopt')) !== undefined) { const [k, raw] = v.split(':'); const val = /^l\d+$/.test(raw) ? raw : +raw; const s = L$.F[k]; s.has(val) ? s.delete(val) : s.add(val); changed(); return; }

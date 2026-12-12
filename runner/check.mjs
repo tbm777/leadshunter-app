@@ -1,4 +1,5 @@
 // Website checks: does it load, how fast, platform, contact form, CAPTCHA, email.
+import { detectSignals } from './lib/signals.mjs';
 import { captchaFromHtml, isBlocking } from './forms/captcha-probe.mjs';
 // Plain HTTP first. Sites that need JavaScript to show a form are flagged for a browser check.
 import { isSocialHost } from '../public/shared/normalize.js';
@@ -119,7 +120,7 @@ export function findEmail(html, domain) {
 
 /**
  * Check one website. opts: { form: boolean, email: boolean }.
- * Returns { site, ms, platform, form, form_url, captcha, email, final_url }.
+ * Returns { site, ms, platform, form, form_url, captcha, email, final_url, signals }.
  */
 export async function checkSite(url, opts = {}) {
   try { if (isSocialHost(new URL(url).hostname)) return { site: SITE.SOCIAL, ms: null, final_url: url, form: opts.form ? FORM.NONE : null }; } catch { return { site: SITE.DOWN, ms: null, form: opts.form ? FORM.NOT_CHECKED : null }; }
@@ -168,5 +169,6 @@ export async function checkSite(url, opts = {}) {
     }
     if (opts.email) { for (const p of pages) { out.email = findEmail(p.html, domain); if (out.email) break; } }
   }
+  out.signals = detectSignals(pages);   // years in business, chat widget, ad tags: from the pages already downloaded
   return out;
 }

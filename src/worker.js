@@ -9,7 +9,7 @@ const STALE_MS = 15 * 60 * 1000;     // a running job with no heartbeat for this
 const SESSION_DAYS = 30;
 export const LEAD_COLS = ['id', 'seq', 'name', 'industry_id', 'city', 'region', 'country', 'rating', 'reviews', 'phone', 'website',
   'site_status', 'form_status', 'captcha', 'platform', 'email', 'status', 'closed', 'created_at', 'search_id', 'category', 'address',
-  'postal', 'maps_url', 'notes', 'deleted', 'checked_at', 'form_url', 'site_ms', 'lat', 'lon'];
+  'postal', 'maps_url', 'notes', 'deleted', 'checked_at', 'form_url', 'site_ms', 'lat', 'lon', 'hours', 'founded', 'chat', 'ads', 'tagmgr'];
 const COLS_SQL = LEAD_COLS.join(', ');
 
 export const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {
@@ -611,7 +611,7 @@ async function ingestCell(env, s, params, b) {
       sharedPhone: isTollFree(phoneE164(p.phone, country)),
       website, domain: domain && !isSharedDomain(domain) ? domain : null,
       rating: Number.isFinite(+p.rating) && +p.rating > 0 ? Math.round(+p.rating * 10) / 10 : null,
-      reviews: Math.max(0, Math.floor(+p.reviews || 0)), maps_url: p.maps_url && /^https:\/\//i.test(String(p.maps_url)) ? String(p.maps_url).slice(0, 500) : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + (p.address ? ', ' + p.address : ''))}`, closed: p.closed ? 1 : 0,
+      reviews: Math.max(0, Math.floor(+p.reviews || 0)), hours: p.hours ? String(p.hours).slice(0, 160) : null, maps_url: p.maps_url && /^https:\/\//i.test(String(p.maps_url)) ? String(p.maps_url).slice(0, 500) : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + (p.address ? ', ' + p.address : ''))}`, closed: p.closed ? 1 : 0,
     };
     if (!categoryAccepted(accepted, p.category, p.categories, name, params.terms, ind && ind.name)) excluded.push(lead);
     else if (lead.reviews < (params.minReviews || 0) || (params.maxReviews != null && lead.reviews > params.maxReviews)) filtered++;
@@ -658,18 +658,18 @@ async function ingestCell(env, s, params, b) {
   const depth = params.depth || 0;
   for (const l of inserts) {
     const site = l.website ? 3 : 4;
-    stmts.push(env.DB.prepare(`INSERT INTO leads (seq, place_id, name, category, industry_id, address, city, region, postal, country, lat, lon, phone, phone_e164, website, domain, rating, reviews, maps_url, closed, site_status, form_status, search_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(place_id) DO NOTHING RETURNING id, website`)
-      .bind(seq++, l.place_id, l.name, l.category, s.industry_id, l.address, l.city, l.region, l.postal, l.country, l.lat, l.lon, l.phone, l.phone_e164, l.website, l.domain, l.rating, l.reviews, l.maps_url, l.closed, site, l.website ? 3 : 2, s.id, t, t));
+    stmts.push(env.DB.prepare(`INSERT INTO leads (seq, place_id, name, category, industry_id, address, city, region, postal, country, lat, lon, phone, phone_e164, website, domain, rating, reviews, hours, maps_url, closed, site_status, form_status, search_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(place_id) DO NOTHING RETURNING id, website`)
+      .bind(seq++, l.place_id, l.name, l.category, s.industry_id, l.address, l.city, l.region, l.postal, l.country, l.lat, l.lon, l.phone, l.phone_e164, l.website, l.domain, l.rating, l.reviews, l.hours, l.maps_url, l.closed, site, l.website ? 3 : 2, s.id, t, t));
   }
   // Leads hidden by an earlier search's form filter come back as new for this search and get checked again.
   for (const l of revives) {
-    stmts.push(env.DB.prepare('UPDATE leads SET deleted = 0, search_id = ?, industry_id = ?, rating = COALESCE(?, rating), reviews = MAX(reviews, ?), checked_at = NULL, seq = ?, updated_at = ? WHERE place_id = ? RETURNING id, website')
-      .bind(s.id, s.industry_id, l.rating, l.reviews, seq++, t, l.place_id));
+    stmts.push(env.DB.prepare('UPDATE leads SET deleted = 0, search_id = ?, industry_id = ?, rating = COALESCE(?, rating), reviews = MAX(reviews, ?), hours = COALESCE(?, hours), checked_at = NULL, seq = ?, updated_at = ? WHERE place_id = ? RETURNING id, website')
+      .bind(s.id, s.industry_id, l.rating, l.reviews, l.hours, seq++, t, l.place_id));
   }
   for (const l of updates) {
-    stmts.push(env.DB.prepare('UPDATE leads SET rating = COALESCE(?, rating), reviews = MAX(reviews, ?), closed = ?, phone = COALESCE(phone, ?), phone_e164 = COALESCE(phone_e164, ?), seq = ?, updated_at = ? WHERE place_id = ?')
-      .bind(l.rating, l.reviews, l.closed, l.phone, l.phone_e164, seq++, t, l.place_id));
+    stmts.push(env.DB.prepare('UPDATE leads SET rating = COALESCE(?, rating), reviews = MAX(reviews, ?), hours = COALESCE(?, hours), closed = ?, phone = COALESCE(phone, ?), phone_e164 = COALESCE(phone_e164, ?), seq = ?, updated_at = ? WHERE place_id = ?')
+      .bind(l.rating, l.reviews, l.hours, l.closed, l.phone, l.phone_e164, seq++, t, l.place_id));
   }
   for (const l of excluded.slice(0, 200)) {
     stmts.push(env.DB.prepare('INSERT OR IGNORE INTO excluded (search_id, place_id, name, category, address) VALUES (?, ?, ?, ?, ?)').bind(s.id, l.place_id, l.name, l.category, l.address));
@@ -694,6 +694,11 @@ async function ingestCell(env, s, params, b) {
 }
 
 const SITE = [0, 1, 2, 3, 4, 5, 6, 7], FORM = [0, 1, 2, 3, 4];
+/** Website signals from a check: written only when the pages were read (a down site keeps what an earlier check found). */
+function sigBind(g) {
+  const on = g && typeof g === 'object' ? 1 : 0, yr = on && Number.isInteger(+g.founded) && +g.founded >= 1850 && +g.founded <= new Date().getFullYear() ? +g.founded : null;
+  return [on, yr, on, on ? String(g.chat || '').slice(0, 40) : null, on, on ? String(g.ads || '').slice(0, 120) : null, on, on && g.tagmgr ? 1 : 0];
+}
 async function ingestChecks(env, s, params, b) {
   const items = (Array.isArray(b.results) ? b.results : []).filter(r => Number.isInteger(+r.id)).slice(0, 200);
   if (!items.length) return json({ ok: true });
@@ -709,10 +714,11 @@ async function ingestChecks(env, s, params, b) {
     let ok = !filter || (filter === 'form' && (form === 0 || form === 1)) || (filter === 'open' && form === 0) || (filter === 'captcha' && form === 1);
     if (filter && ok) { if (room > 0) { room--; qualified++; } else ok = false; }
     return env.DB.prepare(`UPDATE leads SET site_status = ?, site_ms = ?, form_status = COALESCE(?, form_status), form_url = COALESCE(?, form_url), captcha = ?,
-        platform = COALESCE(?, platform), email = COALESCE(?, email), checked_at = ?, deleted = ?, seq = ?, updated_at = ? WHERE id = ?`)
+        platform = COALESCE(?, platform), email = COALESCE(?, email), checked_at = ?, deleted = ?, seq = ?, updated_at = ?,
+        founded = CASE WHEN ? THEN ? ELSE founded END, chat = CASE WHEN ? THEN ? ELSE chat END, ads = CASE WHEN ? THEN ? ELSE ads END, tagmgr = CASE WHEN ? THEN ? ELSE tagmgr END WHERE id = ?`)
       .bind(site, Number.isFinite(+r.ms) ? Math.round(+r.ms) : null, form, r.form_url ? String(r.form_url).slice(0, 500) : null,
         r.captcha ? String(r.captcha).slice(0, 40) : null, r.platform ? String(r.platform).slice(0, 40) : null,
-        r.email ? String(r.email).slice(0, 200) : null, t, ok ? 0 : 1, seq++, t, +r.id);
+        r.email ? String(r.email).slice(0, 200) : null, t, ok ? 0 : 1, seq++, t, ...sigBind(r.signals), +r.id);
   });
   stmts.push(env.DB.prepare('UPDATE searches SET checked = checked + ?, qualified = qualified + ?, heartbeat_at = ? WHERE id = ?').bind(items.length, qualified, t, s.id));
   await env.DB.batch(stmts);

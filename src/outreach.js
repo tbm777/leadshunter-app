@@ -1133,7 +1133,7 @@ export async function runnerItems(env, s, params) {
   const sender = c && c.sender_id ? await env.DB.prepare('SELECT * FROM senders WHERE id = ?').bind(c.sender_id).first() : null;
   if (!c || !sender) throw new HttpError(409, 'The campaign or its sender profile is missing.');
   const where = params.mode === 'test' ? 'o.test_job = ?' : "o.job_id = ? AND o.status = 'sending'";
-  const r = await env.DB.prepare(`SELECT o.id AS oid, o.step, o.variant, o.msg_version, o.sender_id, l.name, l.city, l.region, l.postal, l.country, l.website, COALESCE(o.form_url, l.form_url) AS form_url, l.category, i.name AS industry
+  const r = await env.DB.prepare(`SELECT o.id AS oid, o.step, o.variant, o.msg_version, o.sender_id, l.name, l.city, l.region, l.postal, l.country, l.website, COALESCE(o.form_url, l.form_url) AS form_url, l.category, l.rating, l.reviews, l.founded, l.hours, l.chat, l.ads, i.name AS industry
     FROM outreach o JOIN leads l ON l.id = o.lead_id LEFT JOIN industries i ON i.id = l.industry_id WHERE ${where} ORDER BY o.id`).bind(s.id).all();
   // Variant texts: the version each lead was claimed with (a later edit doesn't change a batch already on its way).
   const vs = Object.fromEntries((await variantsOf(env, c.id)).map(v => [v.variant, v]));
@@ -1151,7 +1151,8 @@ export async function runnerItems(env, s, params) {
       steps: Object.fromEntries((await stepsOf(env, c.id)).map(x => [x.step, { subject: x.subject || c.subject, message: x.message }])) },
     sender: senderOut(sender), senders,
     items: r.results.map(x => ({ oid: x.oid, step: params.mode === 'test' ? 1 : x.step || 1, variant: x.variant || 'A', sender_id: senders[x.sender_id] ? x.sender_id : c.sender_id, text: textFor(x),
-      lead: { name: x.name, city: x.city, state: x.region, zip: x.postal, country: x.country, website: x.website, form_url: x.form_url, category: x.category, industry: x.industry } })),
+      lead: { name: x.name, city: x.city, state: x.region, zip: x.postal, country: x.country, website: x.website, form_url: x.form_url, category: x.category, industry: x.industry,
+        rating: x.rating, reviews: x.reviews, founded: x.founded, hours: x.hours, chat: x.chat, ads: x.ads } })),
   });
 }
 // Skips that are a decision, not a problem: these stay skipped. Every other robot failure or skip goes to the Manual queue.

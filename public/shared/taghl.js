@@ -1,9 +1,9 @@
 // Merge tags highlighted inside message boxes: a mirror layer behind a transparent textarea paints a soft pill under each
 // tag (unknown bracketed words get a warning tint). The textarea keeps its own text, caret and selection.
-import { isMergeTag } from './personalize.js';
+import { isMergeTag, TAG_RE, tagParts } from './personalize.js';
 
 const SEL = 'textarea.mbody, textarea.sheet-body';
-const RE = /\{\{\s*([\w -]+?)\s*\}\}|\[([\w -]+?)\]|\{([\w -]+?)\}/g;
+const RE = TAG_RE;
 const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const COPY = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'textIndent', 'textTransform', 'wordSpacing', 'tabSize',
   'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'boxSizing', 'borderRadius'];
@@ -13,7 +13,7 @@ function paint(ta) {
   let html = '', last = 0;
   for (const m of ta.value.matchAll(RE)) {
     html += esc(ta.value.slice(last, m.index));
-    html += `<mark class="${isMergeTag(m[1] || m[2] || m[3]) ? 'hl-tag' : 'hl-bad'}">${esc(m[0])}</mark>`;
+    html += `<mark class="${isMergeTag(tagParts(m).name) ? 'hl-tag' : 'hl-bad'}">${esc(m[0])}</mark>`;
     last = m.index + m[0].length;
   }
   back.innerHTML = html + esc(ta.value.slice(last)) + '\n';
