@@ -1923,3 +1923,30 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .sptools .linkbtn{font-size:12.5px;font-weight:600}
 .spick.many{max-height:236px;overflow-y:auto;padding:2px;margin:-2px;overscroll-behavior:contain}
 .rdy2-s em{color:var(--ink)}
+/* ---------- Today card (campaign page) ---------- */
+.tdcard{padding:16px 18px;display:flex;flex-direction:column;gap:12px;margin-bottom:-6px}
+.td-h{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.td-h h3{margin:0;font-size:15px;font-weight:650}
+.td-h p{margin:3px 0 0;font-size:13px;color:var(--muted)}
+.td-h p b{color:var(--ink)}
+.td-rows{display:flex;flex-direction:column;gap:8px}
+.td-row{display:grid;grid-template-columns:minmax(120px,190px) minmax(80px,1fr) 110px minmax(0,170px);gap:12px;align-items:center;font-size:13px}
+.td-n{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.td-m{height:6px;border-radius:99px;background:var(--line);overflow:hidden}
+.td-m i{display:block;height:100%;background:color-mix(in srgb,var(--ink) 55%,transparent);border-radius:inherit}
+.td-row.lim .td-m i{background:var(--warn)}
+.td-v{text-align:right;color:var(--muted)}
+.td-t{font-size:12px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.td-f{font-size:13px;color:var(--muted);padding-top:10px;border-top:1px solid var(--line)}
+.td-f b{color:var(--ink);font-weight:600}
+.limits-info{display:flex;flex-direction:column;gap:14px}
+.limits-info div{display:flex;flex-direction:column;gap:3px}
+.limits-info b{font-size:14px}
+.limits-info span{font-size:13px;color:var(--muted);line-height:1.5}
+.sp-warm{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.sp-warm input{margin-top:3px}
+.sp-warm b{display:block;font-size:13.5px}
+.sp-warm small{display:block;font-size:12.5px;color:var(--muted)}
+.sprow-l{font-size:12px;color:var(--muted);white-space:nowrap}
+.sprow{grid-template-columns:auto minmax(0,1.1fr) minmax(0,1.3fr) auto auto auto}
+@media (max-width:760px){.td-row{grid-template-columns:1fr auto}.td-m,.td-t{display:none}.sprow-l{display:none}}

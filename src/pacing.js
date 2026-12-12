@@ -19,6 +19,16 @@ export function rampCap(daysSinceFirst) {
 }
 
 /**
+ * A sender profile's limit today: its warm-up (unless warm-up is off or the profile is already warmed up), capped by the
+ * daily maximum you set on it. Infinity = no limit of its own.
+ */
+export function senderCap({ ramp = true, days = null, daily_max = null, warmed = false } = {}) {
+  let cap = ramp && !warmed ? rampCap(days) : Infinity;
+  if (+daily_max > 0) cap = Math.min(cap, Math.floor(+daily_max));
+  return cap;
+}
+
+/**
  * Forms a campaign may start now so that its daily limit is spread evenly across the sending window.
  * nowH, startH and endH are hours of the day in Pacific time (nowH with a fraction, e.g. 9.5 = 9:30).
  * The allowance includes the current 10-minute slot; it catches up after a pause but never bursts.

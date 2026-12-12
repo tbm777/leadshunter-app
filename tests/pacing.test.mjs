@@ -62,3 +62,15 @@ test('the tightest limit wins', () => {
   assert.equal(allowedNow({ pace: 21, campaignLeft: 500, senderLeft: 8, toolLeft: 900 }), 8);
   assert.equal(allowedNow({ pace: 21, campaignLeft: 500, senderLeft: 100, toolLeft: 0 }), 0);
 });
+
+import { senderCap } from '../src/pacing.js';
+test('sender cap: warm-up, your own max, already warmed up', () => {
+  assert.equal(senderCap({ days: null }), 100);                                  // new profile: warm-up day 1
+  assert.equal(senderCap({ days: 10 }), 250);
+  assert.equal(senderCap({ days: 40 }), Infinity);                               // warmed up by time
+  assert.equal(senderCap({ days: 2, daily_max: 50 }), 50);                       // your max is lower than the warm-up
+  assert.equal(senderCap({ days: 2, daily_max: 400 }), 100);                     // warm-up still wins while it's lower
+  assert.equal(senderCap({ days: 2, warmed: true }), Infinity);                  // established email: no warm-up
+  assert.equal(senderCap({ days: 2, warmed: true, daily_max: 300 }), 300);
+  assert.equal(senderCap({ ramp: false, days: 2 }), Infinity);                   // warm-up switched off for the tool
+});

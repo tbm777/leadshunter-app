@@ -256,6 +256,7 @@ function campaignView(arg) {
     ${senderGone(c) ? `<div class="jbanner bad">${A.ic('alert', 16)}<div><b>This campaign’s sender profile was removed</b><span>It won’t send until you pick a profile. Choose a business and profile in Settings.</span></div><button class="btn sm" data-ctab="settings">Open Settings</button></div>` : ''}
     ${c.status === 'draft' ? `<div id="c-ready">${readyHTML(c)}</div>` : ''}
     <div class="card cprog" id="c-prog" ${c.counts.total ? '' : 'hidden'}>${progHTML(c)}</div>
+    <div id="c-today">${todayHTML(c)}</div>
     <div class="card ministats ostats" id="c-stats">${statsHTML(c)}</div>
     <div class="ctabs" role="tablist">${[['message', c.steps && c.steps.length ? `Message <span class="n num">${c.steps.length + 1} steps</span>` : 'Message'], ['leads', 'Leads', c.counts.total], ['settings', 'Settings']].map(([k, l, n]) => `<button role="tab" aria-selected="${P.tab === k}" class="${P.tab === k ? 'on' : ''}" data-ctab="${k}">${l}${n != null ? ` <span class="n num">${A.fmt(n)}</span>` : ''}</button>`).join('')}</div>
     <div id="c-tab">${tabHTML(c)}</div>`;
@@ -280,6 +281,41 @@ function actionsHTML(c) {
   return `${canTest ? `<button class="btn" data-o="test" title="Fills up to 10 forms and stops before pressing send">${A.ic('check', 14)}Test run</button>` : ''}<button class="btn primary" data-o="start">${A.ic('play', 13)}${c.status === 'paused' ? 'Resume' : 'Start campaign'}</button>`;
 }
 const CMENU = { open: false };
+/** Today's sending for an automatic campaign: loaded once when the page opens (and after a run or a settings change). */
+async function loadToday(id) {
+  try { cp(id).today = await A.api('GET', `/api/campaigns/${id}/today`); } catch { return; }
+  const c = OS.campaigns.find(x => x.id === id), el = A.$('#c-today');
+  if (c && el && +A.currentArg() === id) el.innerHTML = todayHTML(c);
+}
+function todayHTML(c) {
+  const T = cp(c.id).today;
+  if ((c.mode || 'auto') === 'manual' || c.status === 'archived' || !T) return '';
+  const f = A.fmt, row = (name, sent, cap, tag, warn) => { const pct = cap ? Math.min(100, sent / cap * 100) : 0;
+    return `<div class="td-row ${warn ? 'lim' : ''}"><span class="td-n">${name}</span><span class="td-m">${cap ? `<i style="width:${pct.toFixed(1)}%"></i>` : ''}</span><span class="td-v num">${f(sent)}${cap ? ` of ${f(cap)}` : ' sent'}</span><span class="td-t">${tag || ''}</span></div>`; };
+  const tag = s => s.why === 'max' ? `Your limit: ${f(s.max)} a day` : s.why === 'warmup' ? `Warm-up, day ${s.warmup_day}` : s.warmed ? 'Already warmed up' : 'No limit';
+  const lim = T.limit_by, bySender = lim === 'senders' && T.can_today === 0;
+  const lead = c.status !== 'active' ? 'Starts sending when you start the campaign.'
+    : !c.weekdays.includes(String(new Date().getDay())) && !T.in_window && T.can_today ? 'Not a sending day. It continues on the next one.'
+    : T.can_today === 0 ? (lim === 'campaign' ? 'This campaign has reached today’s limit.' : lim === 'tool' ? 'The daily limit for all campaigns is reached.' : 'Its sender profiles have reached today’s limits.')
+    : `Can send <b>${f(T.can_today)}</b> more today${lim === 'senders' ? ', limited by its sender profiles' : lim === 'tool' ? ', limited by the daily limit for all campaigns' : ''}.`;
+  const finish = T.queued && c.status !== 'active' ? `<b>${f(T.queued)}</b> lead${T.queued === 1 ? '' : 's'} waiting · about <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> once started` : T.queued ? (T.finish ? `<b>${f(T.queued)}</b> lead${T.queued === 1 ? '' : 's'} waiting · done around <b>${new Date(T.finish + 12 * 36e5).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/Los_Angeles' })}</b> (${T.send_days} sending day${T.send_days === 1 ? '' : 's'})` : `<b>${f(T.queued)}</b> leads waiting`) : 'No leads waiting to send.';
+  return `<div class="card tdcard"><div class="td-h"><div><h3>Today</h3><p>${lead}</p></div><button class="linkbtn muted" data-o="limitsinfo">How limits work</button></div>
+    <div class="td-rows">${row('This campaign', T.campaign_sent, T.daily_limit, `Campaign limit`, lim === 'campaign' && T.can_today === 0)}
+      ${T.senders.map(s => row(A.esc(s.name), s.sent, s.cap, tag(s), bySender && s.left === 0)).join('')}
+      ${row('All campaigns', T.tool.sent, T.tool.cap, 'Daily limit for the tool', lim === 'tool' && T.can_today === 0)}</div>
+    <div class="td-f">${finish}</div></div>`;
+}
+function limitsInfoModal() {
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="How limits work" style="max-width:560px">
+    <div class="card-h"><div><h2>How sending limits work</h2><p>Three limits apply at once. The lowest one wins.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b limits-info">
+      <div><b>1. Campaign limit</b><span>The most this campaign sends in a day, all its profiles together. Set it in the campaign’s Settings.</span></div>
+      <div><b>2. Each sender profile</b><span>New emails start low so they don’t look like spam: 100 a day in week 1, 250 in week 2, 500 in week 3, 750 in week 4, then no limit. It counts from the profile’s first send, across every campaign it’s in. On a profile you can also set your own daily maximum, or mark it “Already warmed up” to skip the warm-up.</span></div>
+      <div><b>3. All campaigns together</b><span>A daily total for the whole tool. Change it, or turn warm-up off for everything, under Campaigns → Daily sending limit.</span></div>
+      <div><b>Timing</b><span>Sends are spread evenly across the sending hours. Every 10 minutes the app sends the next small batch (at most 40), so it never bursts.</span></div>
+    </div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn primary" data-act="close">Got it</button></div></div></div>`;
+}
 /** One bar for the whole campaign: contacted, waiting for you, couldn't send, still queued. */
 function progHTML(c) {
   const n = c.counts, tot = n.total || 0, done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending;
@@ -603,7 +639,7 @@ function settingsTab(c) {
 }
 async function saveSetting(c, patch) {
   const sv = A.$('#s-save'); if (sv) sv.textContent = 'Saving…';
-  try { const r = await A.api('PUT', `/api/campaigns/${c.id}`, patch); upsertCampaign(r.campaign); refreshCampaignChrome(r.campaign); const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; }
+  try { const r = await A.api('PUT', `/api/campaigns/${c.id}`, patch); upsertCampaign(r.campaign); refreshCampaignChrome(r.campaign); if ('daily_limit' in patch || 'senders' in patch || 'mode' in patch) loadToday(c.id); const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; }
   catch (e) { const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span style="color:var(--bad)">${A.esc(e.message)}</span>`; }
 }
 function refreshCampaignChrome(c) {
@@ -627,7 +663,7 @@ async function refreshCampaign(id, { items = true } = {}) {
   const changed = !was || !P.prevJob || was.done !== P.prevJob.done || was.status !== P.prevJob.status;
   if (items && changed && P.tab === 'leads') loadItems(id);
   if (was && jobActive(was) && c.job && !jobActive(c.job)) {
-    stopPoll(); loadItems(id); loadBatches(id); A.sync(); loadOutreach();
+    stopPoll(); loadItems(id); loadBatches(id); A.sync(); loadOutreach(); loadToday(id);
     A.toast(c.job.status === 'failed' ? 'The run failed. See the banner for details.' : c.job.mode === 'test' ? 'Test run finished. Nothing was sent.' : `Run finished: ${contacted(c)} sent in total`, c.job.status === 'failed' ? 'alert' : 'check');
   }
   if (jobActive(c.job) && !pollT) pollT = setInterval(() => { if (!document.hidden) refreshCampaign(id).catch(() => {}); }, 8000);   // no polling while the tab is in the background
@@ -642,6 +678,7 @@ function mountCampaign(arg) {
   // Batch counts cost one row read per lead, so they're kept for 10 minutes and reloaded after a change or a finished run.
   if (c.counts.total && !(P.batchesAt > Date.now() - 6e5)) loadBatches(id);
   refreshCampaign(id, { items: false }).catch(() => {});
+  loadToday(id);
 }
 
 /* ------------------------------------------------------------------ add leads (from Leads, or from the campaign page) */
@@ -1218,6 +1255,7 @@ function sendersView() {
       <span class="spc-av">${A.esc(initials(s))}</span>
       <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc(name)}${s.company && s.company !== s.label ? ' · ' + A.esc(s.company) : ''}</small></span>
       <span class="sprow-c"><span>${A.ic('mail', 13)}${A.esc(s.email)}</span><span>${A.ic('phone', 13)}${A.esc(s.phone)}</span></span>
+      <span class="sprow-l">${(() => { const L = (OS.limits?.senders || []).find(x => x.id === s.id); return s.warmed && !s.daily_max ? 'Warmed up · no limit' : L && L.cap ? `${A.fmt(L.today)} of ${A.fmt(L.cap)} today${L.warmup_day && (!L.max || L.max > L.cap) ? ` · warm-up day ${L.warmup_day}` : ' · your limit'}` : 'No daily limit'; })()}</span>
       <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
       <span class="sprow-e">${A.ic('edit', 13)}Edit</span></button>`;
   };
@@ -1260,6 +1298,9 @@ function senderDrawer(s = {}, onSaved) {
   A.$('#overlay').innerHTML = `<div class="scrim" data-act="close"><div class="drawer" data-stop role="dialog" aria-label="Sender profile">
     <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">Other (no business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div></section>
+    <section><h5>Sending limits</h5>
+      <div class="field"><label for="sp-daily_max">Most forms per day <span class="opt-tag">optional</span></label><div class="sset-suffix"><input class="input" id="sp-daily_max" type="number" min="1" max="5000" placeholder="No limit" value="${s.daily_max || ''}"><span>a day</span></div><span class="help">Across every campaign that sends as this profile.</span></div>
+      <label class="sp-warm"><input type="checkbox" id="sp-warmed" ${s.warmed ? 'checked' : ''}><span><b>Already warmed up</b><small>An established email that already sends a lot: skip the 4-week warm-up (100 → 250 → 500 → 750 a day).</small></span></label></section>
     <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
     <section><h5>Your business</h5>${f('company', 'Company')}${f('website', 'Website')}</section>
     <section><h5>Address</h5><span class="help" style="margin-top:-4px">Only typed in when a form asks for an address. Leave it empty and each form gets the city, state and ZIP of the business you're contacting, so you look local. The street is a placeholder.</span>${f('address', 'Street')}<div class="fsrow2">${f('city', 'City')}${f('state', 'State')}</div>${f('zip', 'ZIP code')}</section>
@@ -1274,6 +1315,7 @@ function senderDrawer(s = {}, onSaved) {
 async function saveSender(id) {
   const b = {}; for (const k of ['first_name', 'last_name', 'email', 'phone', 'company', 'website', 'address', 'city', 'state', 'zip', 'label']) b[k] = A.$('#sp-' + k).value;
   b.business_id = +A.$('#sp-business_id').value || null;
+  b.daily_max = +A.$('#sp-daily_max').value || null; b.warmed = A.$('#sp-warmed').checked;
   const btn = document.querySelector('[data-o="savesender"]'); btn.disabled = true;
   try {
     const r = await A.api(id ? 'PUT' : 'POST', id ? `/api/senders/${id}` : '/api/senders', b);
@@ -1398,6 +1440,7 @@ async function onClick(e) {
       senderDrawer(nb, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { senders: [...campSenderIds(c), s.id] }).then(() => A.render())) : null); break;
     }
     case 'addvariant': await variantOp(c, 'add'); break;
+    case 'limitsinfo': limitsInfoModal(); break;
     case 'newbiz': NC.resume = A.$('#nc-name') ? { st: ncState(), then: newCampaignModal.then } : null; bizModal(); break;
     case 'renamebiz': bizModal(OS.businesses.find(x => x.id === +b.dataset.bid)); break;
     case 'savebiz': await saveBiz(+b.dataset.bid || null); break;
