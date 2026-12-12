@@ -305,7 +305,7 @@ const RV_STOPS = [0, 1, 10, 25, 50, 100, 250, 500, 1000, Infinity];
 const ROWH = 54;
 
 function facetArrays() {
-  return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(2), 10: new Int32Array(5), 12: new Map(), 15: new Int32Array(2), 16: new Int32Array(2) };
+  return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(2), 10: new Int32Array(5), 12: new Map(), 15: new Int32Array(2), 16: new Int32Array(2), 17: new Int32Array(4) };
 }
 function runFilter() {
   const t0 = performance.now(), F = L$.F, q = F.q.trim().toLowerCase();
@@ -348,6 +348,7 @@ function runFilter() {
     if (all || g === 10) C[10][L.status]++;
     if ((all || g === 15) && L.chat != null) C[15][L.chat ? 1 : 0]++;
     if ((all || g === 16) && L.ads != null) C[16][L.ads ? 1 : 0]++;
+    if ((all || g === 17) && L.founded) { const y = yearNow - L.founded; if (y >= 5) C[17][1]++; if (y >= 10) C[17][2]++; if (y >= 20) C[17][3]++; }
     if (all || g === 12) { C[12].set(L.search_id, (C[12].get(L.search_id) || 0) + 1); const ls = ST.leadLists.get(L.id); if (ls) for (const id of ls) C[12].set('l' + id, (C[12].get('l' + id) || 0) + 1); }
   }
   const s = L$.sort;
@@ -476,7 +477,7 @@ function renderPanel() {
       ${segF('ph', 'Phone number', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[8])}
       <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
     <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
-    <div class="fp-sec"><h5>Signals</h5>${segF('chat', 'Chat widget', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[15])}${segF('ads', 'Ad tags (Google, Meta…)', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None found', 0]], C[16])}${segF('yrs', 'Years in business', [[0, 'Any'], [5, '5+'], [10, '10+'], [20, '20+']])}</div>
+    <div class="fp-sec"><h5>Signals</h5>${segF('chat', 'Chat widget', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[15])}${segF('ads', 'Ad tags', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[16])}${segF('yrs', 'Years in business', [[0, 'Any'], [5, '5+', 1], [10, '10+', 2], [20, '20+', 3]], C[17])}</div>
     <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${segF('em', 'Email address', [['any', 'Any'], ['yes', 'Found', 1], ['no', 'None', 0]], C[9])}</div>
     <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
   });
