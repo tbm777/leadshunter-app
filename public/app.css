@@ -2077,3 +2077,4 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .jsel input[type=checkbox]:checked{background-color:var(--ink);border-color:var(--ink)}
 .jsel input[type=checkbox]:hover:not(:disabled){border-color:var(--ink)}
 .jselbar .linkbtn:not(.muted){color:var(--ink)}
+.ld-tagnote{margin-left:6px;font-size:12px}

@@ -1,6 +1,7 @@
 // LeadsHunter web app (phase 1: leads). Plain ES modules, no build step.
 import { buildCells, cityRadiusKm } from './shared/grid.js';
 import { parseAddress, prettyPhone } from './shared/normalize.js';
+import { cleanCompanyName } from './shared/personalize.js';
 import { installSelects } from './nselect.js';
 import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto } from './outreach.js';
 
@@ -631,6 +632,7 @@ function leadDrawer(id) {
     </section>
     ${signalsHTML(L)}
     <section class="ld-sec"><h5>Business</h5><dl class="ld-dl">
+      ${row('Clean name', `${esc(cleanCompanyName(L.name))} ${copyBtn(cleanCompanyName(L.name), '')}<span class="ld-muted ld-tagnote">[Company]</span>`)}
       ${row('Phone', L.phone ? `${esc(L.phone)} ${copyBtn(L.phone, '')}` : '<span class="ld-muted">Not listed</span>')}
       ${row('Website', L.website ? `<a href="${esc(L.website)}" target="_blank" rel="noopener noreferrer">${esc(L.dom)}</a>` : '<span class="ld-muted">Not listed</span>')}
       ${row('Address', L.address ? `${esc(L.address)} ${copyBtn(L.address, '')}` : '—')}
