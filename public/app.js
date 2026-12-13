@@ -1118,7 +1118,7 @@ function jobsHTML() {
     const actions = active
       ? `${j.run_url ? `<a class="btn sm ghost" href="${esc(j.run_url)}" target="_blank" rel="noopener">${ic('ext', 13)}Log</a>` : ''}${stuck ? `<button class="btn sm" data-jact="retry" data-id="${j.id}">${ic('retry', 13)}Retry</button>` : ''}<button class="btn sm ghost" data-jact="cancel" data-id="${j.id}">Cancel</button>`
       : `${j.status === 'failed' || j.status === 'cancelled' ? `<button class="btn sm" data-jact="retry" data-id="${j.id}" title="Continue where it stopped">${ic('retry', 13)}${j.done ? 'Resume' : 'Retry'}</button>` : ''}
-         ${!check && j.status === 'done' && j.limit_reached ? `<button class="btn sm" data-jact="more" data-id="${j.id}" title="Raise the limit and continue this search">${ic('plus', 13)}Get more</button>` : ''}
+         ${!check && j.status === 'done' && j.limit_reached ? `<button class="btn sm" data-jact="more" data-id="${j.id}" title="Raise the limit and keep scraping">${ic('plus', 13)}Scrape more</button>` : ''}
          ${!check && viewN(j) ? `<button class="btn sm btn-soft" data-jact="view" data-id="${j.id}">View ${fmt(viewN(j))} lead${viewN(j) === 1 ? '' : 's'} ${ic('arrow', 13)}</button>` : ''}
          <div class="kebab"><button class="iconbtn sm" data-menu="${j.id}" aria-label="More actions" aria-haspopup="true">⋯</button>${OPENMENU === j.id ? `<div class="menu" role="menu">
            ${!check && j.new ? `<button role="menuitem" data-jact="export" data-id="${j.id}">${ic('download', 14)}Export leads</button>` : ''}
@@ -1131,7 +1131,8 @@ function jobsHTML() {
       ${active ? `<div class="job-prog"><div class="seg" style="height:6px"><i style="width:${Math.max(2, Math.min(100, pct * 100))}%;background:var(--info)"></i></div><span class="num">${progressLine}</span></div>` : ''}
       <div class="jstats num">${stats}</div>
       ${j.status === 'failed' && j.error ? `<div class="job-err">${ic('alert', 15)}<span>${esc(j.error)}</span></div>` : ''}
-      ${!check && j.status === 'done' && j.limit && !j.limit_reached ? `<div class="job-note">${ic('alert', 14)}<span>Searched the whole area and found <b>${fmt(j.form && j.form !== 'any' ? j.qualified : j.new)}</b> of the ${fmt(j.limit)} you wanted. Try a larger area or nearby cities.</span></div>` : ''}</div>
+      ${!check && j.status === 'done' && j.mapless && !j.limit_reached ? `<div class="job-note">${ic('alert', 14)}<span>Checked the leads this search had left and found <b>${fmt(j.form && j.form !== 'any' ? j.qualified : j.new)}</b> of the ${fmt(j.limit)} you wanted. It ran before Scrape more existed, so its map areas weren't saved and it couldn't search the map again. To find more, use ⋯ → Run again with a higher limit: leads you already have are skipped.</span></div>` : ''}
+      ${!check && j.status === 'done' && j.limit && !j.limit_reached && !j.mapless ? `<div class="job-note">${ic('alert', 14)}<span>Searched the whole area and found <b>${fmt(j.form && j.form !== 'any' ? j.qualified : j.new)}</b> of the ${fmt(j.limit)} you wanted. Try a larger area or nearby cities.</span></div>` : ''}</div>
       <div class="row job-acts">${actions}</div></div>`;
   }).join('') + (ST.searches.length > 10 ? `<div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:center"><button class="btn ghost sm" data-act="allhist">${FS.allHist ? 'Show fewer' : `Show all ${ST.searches.length} searches`}</button></div>` : '');
 }
@@ -1444,9 +1445,9 @@ document.addEventListener('click', async (e) => {
     else if (v === 'again') loadIntoForm(j);
     else if (v === 'more') {
       const cur = j.limit || 0, sug = cur * 2 || 500;
-      $('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Get more leads"><div class="card-h"><div><h2>Get more leads</h2><p>“${esc(j.name)}” stopped at your limit of ${fmt(cur)}.</p></div></div>
+      $('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Scrape more"><div class="card-h"><div><h2>Scrape more</h2><p>“${esc(j.name)}” stopped at your limit of ${fmt(cur)}.</p></div></div>
         <div class="card-b" style="display:flex;flex-direction:column;gap:10px"><label class="field"><span>New limit</span><input class="input num" id="jmore-n" type="number" min="${cur + 1}" max="100000" step="50" value="${sug}"></label>
-        <p class="help" style="margin:0">It continues where it stopped: matches already found come back first, then it checks the rest and keeps searching the map. Leads you already have aren't added twice.</p></div>
+        <p class="help" style="margin:0">${j.areas ? 'It continues where it stopped: matches already found come back first, then it checks the rest and keeps searching the map. Leads you already have aren’t added twice.' : 'This search ran before Scrape more existed, so its map areas weren’t saved: it can bring back matches it already found and check leads it hadn’t checked, but it can’t search the map again. To search the map for more, use ⋯ → Run again with a higher limit (leads you already have are skipped).'}</p></div>
         <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-jmore="${id}">${ic('play', 13)}Continue search</button></div></div></div>`;
       setTimeout(() => { const n = $('#jmore-n'); if (n) { n.focus(); n.select(); } }, 30);
       return;

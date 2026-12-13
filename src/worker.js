@@ -213,7 +213,7 @@ function searchOut(r) {
     total: r.total_tasks, done: r.done_tasks, found: r.found, new: r.new_count, dup: r.dup, excluded: r.excluded, filtered: r.filtered || 0, qualified: r.qualified || 0,
     to_check: r.to_check, checked: r.checked, limit_reached: !!r.limit_reached, error: r.error, run_url: r.run_url,
     created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at, heartbeat_at: r.heartbeat_at,
-    depth: params.depth ?? 0, emails: !!params.emails, signals: params.signals || ['years', 'chat', 'ads'], minReviews: params.minReviews || 0, maxReviews: params.maxReviews ?? null, website: params.website || 'any', form: params.form || 'any', locations: params.locationLabels || [], terms: params.terms || [],
+    depth: params.depth ?? 0, emails: !!params.emails, signals: params.signals || ['years', 'chat', 'ads'], minReviews: params.minReviews || 0, maxReviews: params.maxReviews ?? null, website: params.website || 'any', form: params.form || 'any', locations: params.locationLabels || [], terms: params.terms || [], mapless: !!params.mapless, areas: Array.isArray(params.circles) && params.circles.length > 0,
   };
 }
 const SEARCH_COLS = 'id, kind, name, industry_id, params, status, limit_n, total_tasks, done_tasks, found, new_count, dup, excluded, filtered, qualified, to_check, checked, limit_reached, error, run_url, created_at, started_at, finished_at, heartbeat_at';
@@ -307,6 +307,8 @@ async function createSearch(env, b) {
   const params = {
     terms, depth: b.website === 'no' ? 0 : depth, emails: b.website === 'no' ? false : !!b.emails, signals: Array.isArray(b.signals) ? ['years', 'chat', 'ads'].filter(k => b.signals.includes(k)) : ['years', 'chat', 'ads'], minReviews, maxReviews, website: ['yes', 'no'].includes(b.website) ? b.website : 'any', form, countries: [...new Set(circles.map(c => c.country))],
     locationLabels: cleanList(b.locationLabels, 50), nCells: 0,
+    // The areas themselves, so Scrape more can search the map again after the search finished.
+    circles: circles.map(c => ({ lat: +c.lat.toFixed(5), lon: +c.lon.toFixed(5), r: c.r, country: c.country })),
   };
   params.nCells = cells.length;
   const name = String(b.name || '').trim().slice(0, 80) || `${ind.name} search`;
@@ -397,8 +399,21 @@ async function continueSearch(env, id, b) {
   }
   const qualified = (row.qualified || 0) + revived;
   const reached = filter ? qualified >= limit : (row.new_count || 0) >= limit;
-  if (!row.ncells && !unchecked.length) {
-    if (!revived) throw new HttpError(409, 'This search has nothing saved to continue from (it finished before this option existed). Use Run again with a higher limit: leads you already have are skipped.');
+  // Map searches to run: the ones left (kept when the search stopped at its limit), or every area again from the saved
+  // locations (places already in Leads are skipped). Searches from before locations were saved can't search the map again.
+  let cellsSet = '', mapless = false, nCells = row.ncells || 0;
+  if (!nCells && !reached) {
+    if (Array.isArray(params.circles) && params.circles.length) {
+      let cells = buildCells(params.circles, (params.terms || []).length || 1);
+      if (cells.length > MAX_TASKS) cells = cells.slice(0, MAX_TASKS);
+      nCells = cells.length;
+      cellsSet = JSON.stringify(cells);
+    } else mapless = true;
+  }
+  if (mapless !== !!params.mapless) { params.mapless = mapless || undefined; await env.DB.prepare('UPDATE searches SET params = ? WHERE id = ?').bind(JSON.stringify(params), id).run(); row.params = JSON.stringify(params); }
+  if (cellsSet) await env.DB.prepare("UPDATE searches SET cells = ?, done_bits = '', total_tasks = ?, done_tasks = 0 WHERE id = ?").bind(cellsSet, nCells, id).run();
+  if (!nCells && !unchecked.length) {
+    if (!revived) throw new HttpError(409, 'This search ran before Scrape more existed, so its map areas weren\'t saved and it has nothing left to check. Use ⋯ → Run again with a higher limit: leads you already have are skipped.');
     const r = await env.DB.prepare(`UPDATE searches SET limit_n = ?, qualified = ?, limit_reached = ? WHERE id = ? RETURNING ${SEARCH_COLS}`).bind(limit, qualified, reached ? 1 : 0, id).first();
     return json({ search: searchOut(r), revived, unchecked: 0 });
   }
