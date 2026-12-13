@@ -1312,7 +1312,8 @@ body.dragging-notes,body.dragging-notes *{user-select:none;cursor:grabbing!impor
 .sset-r{display:flex;flex-direction:column;gap:16px;min-width:0}
 .sset-inline{display:flex;gap:8px;align-items:center}
 .sset-inline .ns-btn,.sset-inline select{flex:1}
-.sset-sched{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:16px}
+.sset-sched{display:flex;flex-direction:column;gap:16px}
+.sset-sched .sset-inline{max-width:380px}
 .sset-suffix{display:flex;align-items:center;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden}
 .sset-suffix:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 .sset-suffix .input{border:0;box-shadow:none!important;width:90px;-moz-appearance:textfield}
@@ -2078,3 +2079,47 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .jsel input[type=checkbox]:hover:not(:disabled){border-color:var(--ink)}
 .jselbar .linkbtn:not(.muted){color:var(--ink)}
 .ld-tagnote{margin-left:6px;font-size:12px}
+
+/* Add to campaign */
+.acm{width:min(520px,100%)}
+.acm-b{display:flex;flex-direction:column;gap:16px}
+.acm-sec{display:flex;flex-direction:column;gap:8px}
+.acpick{display:flex;flex-direction:column;gap:5px;max-height:228px;overflow-y:auto;padding:2px}
+.acc{display:flex;align-items:center;gap:11px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;background:var(--surface);text-align:left;font:inherit;color:inherit;width:100%}
+.acc:hover{border-color:color-mix(in srgb,var(--ink) 25%,var(--line))}
+.acc input{position:absolute;opacity:0;pointer-events:none}
+.acc.on{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.acc-dot{width:8px;height:8px;border-radius:50%;background:var(--c);flex:none}
+.acc-t{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.acc-t b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acc-t small{color:var(--muted);font-size:12px}.acc-t em{font-style:normal;color:var(--warn);font-weight:550}
+.acc-ck{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;flex:none;color:transparent;border:1px solid var(--line)}
+.acc.on .acc-ck{background:var(--ink);border-color:var(--ink);color:var(--surface)}
+.acc-new{border-style:dashed;color:var(--muted)}
+.acc-new .acc-t b{color:var(--ink)}
+.acc-plus{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;background:var(--surface-2);color:var(--ink);flex:none}
+.acnote{display:flex;gap:9px;align-items:flex-start;padding:9px 12px;border-radius:9px;background:var(--surface-2);font-size:12.5px;color:var(--muted)}
+.acnote svg{flex:none;margin-top:1px}.acnote b{color:var(--ink);font-weight:600}
+.acnote.warn{background:color-mix(in srgb,var(--warn) 10%,var(--surface));color:var(--ink)}.acnote.warn svg{color:var(--warn)}
+.acseg{display:inline-flex;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px;align-self:flex-start;max-width:100%}
+.acseg label{position:relative;padding:7px 13px;border-radius:7px;font-size:13px;color:var(--muted);font-weight:550;cursor:pointer;white-space:nowrap}
+.acseg label input{position:absolute;opacity:0;pointer-events:none}
+.acseg label.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow)}
+.acseg label:has(input:focus-visible){outline:2px solid var(--ink);outline-offset:1px}
+.acm-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.acm-n{display:inline-flex;gap:8px;align-items:center;font-size:13px;color:var(--muted)}
+.acm-n input{width:96px}
+.acm .st-pick{margin:0}
+.acm .acsum{margin-top:0}
+@media (max-width:520px){.acseg{display:flex;width:100%}.acseg label{flex:1;text-align:center;padding:7px 6px}}
+.acm-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+
+/* Daily limit and pace: a two-way switch with one line of help */
+.dlbox{display:flex;flex-direction:column;gap:7px}
+.dlrow{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.dlbox .dlin{display:inline-flex;gap:8px;align-items:center}
+.dlbox .dlin[hidden]{display:none}
+.dlbox .dlin .input{width:96px;height:auto;padding:7px 10px}
+.dlbox .dlin small{font-size:13px;color:var(--muted)}
+.dlwhy b{color:var(--ink);font-weight:600}
+.ncm .sset-inline{max-width:380px}

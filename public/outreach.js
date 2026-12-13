@@ -72,9 +72,10 @@ const capLbl = ids => { const ss = ids.map(id => OS.senders.find(s => s.id === i
 /** Automatic (its profiles' total) or your own number: one small control, used in the new campaign form and Settings. */
 function limitPick(key, ids, val) {
   const auto = !(+val > 0), a = autoCap(ids);
-  return `<div class="dlpick" data-dl="${key}">
-    <label class="dlopt ${auto ? 'on' : ''}"><input type="radio" name="dl-${key}" value="auto" ${auto ? 'checked' : ''}><span><b>Automatic · <span class="num" data-dlauto="${key}">${A.fmt(a)}</span> a day</b><small data-dlwhy="${key}">${A.esc(capLbl(ids))}</small></span></label>
-    <label class="dlopt ${auto ? '' : 'on'}"><input type="radio" name="dl-${key}" value="custom" ${auto ? '' : 'checked'}><span><b>Custom</b><span class="dlin"><input class="input" type="number" min="1" max="10000" id="dl-${key}-n" value="${auto ? a : +val}" ${auto ? 'disabled' : ''}><small>a day</small></span></span></label></div>`;
+  return `<div class="dlbox" data-dl="${key}"><div class="dlrow">
+    <div class="acseg" role="radiogroup" aria-label="Daily limit"><label class="${auto ? 'on' : ''}"><input type="radio" name="dl-${key}" value="auto" ${auto ? 'checked' : ''}>Automatic</label><label class="${auto ? '' : 'on'}"><input type="radio" name="dl-${key}" value="custom" ${auto ? '' : 'checked'}>Custom</label></div>
+    <span class="dlin" ${auto ? 'hidden' : ''}><input class="input num" type="number" min="1" max="10000" id="dl-${key}-n" value="${auto ? a : +val}" ${auto ? 'disabled' : ''} aria-label="Forms a day"><small>forms a day</small></span></div>
+    <span class="help dlwhy">Automatic is <b class="num" data-dlauto="${key}">${A.fmt(a)}</b> a day: <span data-dlwhy="${key}">${A.esc(capLbl(ids))}</span>. Change a profile’s limit on Sender profiles.</span></div>`;
 }
 const limitVal = key => (A.$(`[name="dl-${key}"][value="custom"]`)?.checked ? Math.max(1, +A.$(`#dl-${key}-n`).value || 1) : 0);
 function limitRefresh(key, ids) { const a = A.$(`[data-dlauto="${key}"]`), w = A.$(`[data-dlwhy="${key}"]`); if (a) a.textContent = A.fmt(autoCap(ids)); if (w) w.textContent = capLbl(ids);
@@ -171,9 +172,10 @@ function emptyCampaigns() {
     <div class="row" style="justify-content:center;padding:0 0 28px">${OS.senders.length ? `<button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button>` : `<button class="btn primary" data-o="newsender">${A.ic('plus')}Create sender profile</button>`}</div></div>`;
 }
 /** Fast: everything the limits allow goes out as soon as it can. Spread: evenly through the sending hours. */
+const PACE_HELP = { fast: 'Within the sending hours, the day’s forms go out right away, several robots at once.', spread: 'The same number of forms, spread evenly across the sending hours.' };
 function paceOpts(cur) {
-  const o = (v, t, d) => `<label class="dlopt ${cur === v ? 'on' : ''}"><input type="radio" name="pace" value="${v}" ${cur === v ? 'checked' : ''}><span><b>${t}</b><small>${d}</small></span></label>`;
-  return `<div class="dlpick">${o('fast', 'As fast as possible', 'Within the sending hours, today’s forms go out right away, several robots at once.')}${o('spread', 'Spread through the day', 'The same number, evenly across the sending hours.')}</div>`;
+  cur = cur === 'spread' ? 'spread' : 'fast';
+  return `<div class="acseg" role="radiogroup" aria-label="Pace">${[['fast', 'As fast as possible'], ['spread', 'Spread through the day']].map(([v, l]) => `<label class="${cur === v ? 'on' : ''}"><input type="radio" name="pace" value="${v}" ${cur === v ? 'checked' : ''}>${l}</label>`).join('')}</div><span class="help" id="pace-help">${PACE_HELP[cur]}</span>`;
 }
 function modeOpts(cur, name) {
   return `<div class="modeopts">${[['auto', 'Automatic', 'The robot sends each form. CAPTCHAs come to you.'], ['manual', 'Manual', 'You send each one from the Manual queue.']].map(([v, t, d]) => `<label class="opt sm ${cur === v ? 'on' : ''}"><input type="radio" name="${name}" value="${v}" ${cur === v ? 'checked' : ''}><div><b>${t}</b><span>${d}</span></div></label>`).join('')}</div>`;
@@ -229,7 +231,6 @@ function newCampaignModal(then, st = {}) {
           <div class="field"><label>Hours</label><div class="sset-inline"><select class="input" id="nc-from" aria-label="From">${hourOpts(st.window_start ?? 8, 0, 23)}</select><span class="help">to</span><select class="input" id="nc-until" aria-label="Until">${hourOpts(st.window_end ?? 17, 1, 24)}</select></div></div>
         </div>
         <div class="field"><label>Days</label><div class="days" role="group" id="nc-days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button type="button" class="${days.includes(String(d)) ? 'on' : ''}" data-ncday="${d}" aria-pressed="${days.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
-        <span class="help">Automatic adds up the daily limit of each profile you picked (40 each unless you change it on the profile), so adding profiles raises it.</span>
       </section>
       <div class="help" id="nc-err" style="color:var(--bad)"></div></div>
     <div class="ncm-foot"><span class="ncm-sum" id="nc-sum">${ncSummary()}</span><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="newcampok">Create campaign ${A.ic('arrow', 13)}</button></div></div></div>`;
@@ -676,7 +677,7 @@ function settingsTab(c) {
     ${c.mode === 'manual' ? '' : sec('Schedule', 'Pacific time. Limits reset at midnight.', `
       <div class="field"><label>Pace</label>${paceOpts(c.pace)}</div>
       <div class="sset-sched">
-        <div class="field"><label>Daily limit</label>${limitPick('settings', campSenderIds(c), c.daily_limit)}<span class="help">Automatic adds up its profiles' daily limits. Change a profile's limit on Sender profiles.</span></div>
+        <div class="field"><label>Daily limit</label>${limitPick('settings', campSenderIds(c), c.daily_limit)}</div>
         <div class="field"><label>Sending hours</label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
       </div>
       <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>`)}
@@ -781,7 +782,7 @@ function acSumHTML() {
   s = capped(s);
   const skipped = { ...s.skipped }; if (AC.pre) for (const k in AC.pre) skipped[k] += AC.pre[k];
   const sk = Object.entries({ already: 'already in this campaign', contacted: 'already contacted', dnc: 'do not contact', noWebsite: 'no website' }).filter(([k]) => skipped[k]).map(([k, l]) => `${A.fmt(skipped[k])} ${l}`);
-  return `${s.mode === 'manual' ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to your Manual queue to send yourself (manual campaign)</div>` : `<div class="acline ok"><b class="num">${A.fmt(s.add)}</b> will be queued for sending</div>
+  return `${s.mode === 'manual' ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to your Manual queue for you to send (manual campaign)</div>` : `${s.add ? `<div class="acline ok"><b class="num">${A.fmt(s.add)}</b> sent by the robot through their contact form</div>` : ''}
     ${s.manual ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to the Manual queue for your team: ${Object.entries({ captcha: 'CAPTCHA', noForm: 'no contact form found', profile: 'directory or social page instead of a website' }).filter(([k]) => s.why?.[k]).map(([k, l]) => `${A.fmt(s.why[k])} ${l}`).join(', ') || 'their form has a CAPTCHA'}</div>` : ''}`}
     ${s.limited ? `<div class="acline skip"><b class="num">${A.fmt(s.limited)}</b> more aren’t added. Leads with a contact form the robot can fill come first.</div>` : ''}
     ${sk.length ? `<div class="acline skip"><b class="num">${A.fmt(Object.values(skipped).reduce((a, b) => a + b, 0))}</b> skipped: ${sk.join(', ')}</div>` : ''}
@@ -800,23 +801,37 @@ function acModal() {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
   if (!AC.date) AC.date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date(Date.now() + 864e5));
   if (!AC.time) AC.time = `${String(c?.window_start ?? 8).padStart(2, '0')}:00`;
-  const whenOpt = (v, t, d, extra = '') => `<label class="opt sm ${AC.when === v ? 'on' : ''}"><input type="radio" name="acwhen" value="${v}" ${AC.when === v ? 'checked' : ''}><div style="flex:1"><b>${t}</b><span>${d}</span>${extra}</div></label>`;
   const n = AC.ids.length;
-  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Add to campaign">
-    <div class="card-h"><div><h2>${AC.fixed ? `Add leads to “${A.esc(c?.name || 'campaign')}”` : `Add ${A.fmt(n)} lead${n === 1 ? '' : 's'} to a campaign`}</h2><p>Nothing is sent until the campaign is started.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <div class="card-b" style="display:flex;flex-direction:column;gap:12px">
-      ${AC.fixed ? (srcs.length ? `<div class="field"><label for="ac-src">Leads from</label><select class="input" id="ac-src">${srcs.map(x => `<option value="${A.esc(String(x.v))}" ${String(x.v) === String(AC.src) ? 'selected' : ''}>${x.kind ? `${x.kind}: ` : ''}${A.esc(x.name)} · ${A.fmt(x.n)} lead${x.n === 1 ? '' : 's'}</option>`).join('')}</select><span class="help">Or select leads on the <a href="#leads" data-act="close">Leads page</a>, then come back here.</span></div>`
-        : `<p style="margin:0;color:var(--muted)">No leads yet. Run a search on the Leads page first.</p>`)
-      : `${live.length ? `<div class="acpick">${live.map(x => `<label class="opt sm ${AC.cid === x.id ? 'on' : ''}"><input type="radio" name="accamp" value="${x.id}" ${AC.cid === x.id ? 'checked' : ''}><div><b>${A.esc(x.name)}</b><span>${CSTATUS[x.status][0]}${x.mode === 'manual' ? ' · Manual' : ''} · ${A.fmt(x.counts.total)} leads · ${A.fmt(contacted(x))} sent</span></div></label>`).join('')}</div>` : `<p style="margin:0;color:var(--muted)">You don't have a campaign yet.</p>`}
-      <button class="linkbtn" data-o="acnew" style="align-self:flex-start">${A.ic('plus', 12)} New campaign</button>`}
+  const seg = (name, items, cur) => `<div class="acseg" role="radiogroup">${items.map(([v, l]) => `<label class="${cur === v ? 'on' : ''}"><input type="radio" name="${name}" value="${v}" ${cur === v ? 'checked' : ''}>${l}</label>`).join('')}</div>`;
+  // Each campaign as a card: its state, and what it still needs before it can send.
+  const card = x => {
+    const needs = !String(x.message || '').trim() ? 'No message yet' : x.status === 'draft' ? 'Not started' : x.status === 'paused' ? 'Paused' : '';
+    return `<label class="acc ${AC.cid === x.id ? 'on' : ''}"><input type="radio" name="accamp" value="${x.id}" ${AC.cid === x.id ? 'checked' : ''}>
+      <span class="acc-dot" style="--c:${CSTATUS[x.status][1]}"></span>
+      <span class="acc-t"><b>${A.esc(x.name)}</b><small>${CSTATUS[x.status][0]}${x.mode === 'manual' ? ' · Manual' : ''} · ${A.fmt(x.counts.total)} lead${x.counts.total === 1 ? '' : 's'} · ${A.fmt(contacted(x))} sent${needs && needs !== 'Not started' && needs !== 'Paused' ? ` · <em>${needs}</em>` : ''}</small></span>
+      <span class="acc-ck">${A.ic('check', 13)}</span></label>`;
+  };
+  // What "with the campaign" means right now, in plain words.
+  const withTxt = !c ? '' : c.status === 'active' ? (scheduled(c) ? `When the campaign starts, ${fmtWhen(c.start_at)}.` : 'Right away, within the campaign’s sending hours and daily limits.') : c.status === 'paused' ? 'When you resume the campaign.' : 'As soon as you start the campaign.';
+  const whenHelp = AC.when === 'later' ? 'Not before this time, even if the campaign is already sending.' : AC.when === 'hold' ? 'They wait in the campaign until you release them on its page (Leads tab).' : withTxt;
+  const note = !c ? '' : !String(c.message || '').trim() ? `<div class="acnote warn">${A.ic('alert', 14)}<span><b>${A.esc(c.name)}</b> has no message yet. Add the leads now, then write the message and start it.</span></div>`
+    : c.status === 'draft' ? `<div class="acnote">${A.ic('clock', 14)}<span>This campaign hasn’t started. Nothing is sent until you press <b>Start</b> on its page.</span></div>`
+    : c.status === 'paused' ? `<div class="acnote">${A.ic('clock', 14)}<span>This campaign is paused. Nothing is sent until you resume it.</span></div>` : '';
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal acm" data-stop role="dialog" aria-label="Add to campaign">
+    <div class="card-h"><div><h2>${AC.fixed ? `Add leads to “${A.esc(c?.name || 'campaign')}”` : `Add ${A.fmt(n)} lead${n === 1 ? '' : 's'} to a campaign`}</h2></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b acm-b">
+      ${AC.fixed ? (srcs.length ? `<section class="acm-sec"><span class="flabel">Leads from</span><select class="input" id="ac-src">${srcs.map(x => `<option value="${A.esc(String(x.v))}" ${String(x.v) === String(AC.src) ? 'selected' : ''}>${x.kind ? `${x.kind}: ` : ''}${A.esc(x.name)} · ${A.fmt(x.n)} lead${x.n === 1 ? '' : 's'}</option>`).join('')}</select><span class="help">Or select leads on the <a href="#leads" data-act="close">Leads page</a>, then come back here.</span></section>`
+        : `<p style="margin:0;color:var(--muted)">No leads yet. Run a search on the Find leads page first.</p>`)
+      : `<section class="acm-sec"><div class="acm-head"><span class="flabel">Campaign</span><button type="button" class="btn sm" data-o="acnew">${A.ic('plus', 13)}New campaign</button></div>
+          ${live.length ? `<div class="acpick">${live.map(card).join('')}</div>` : `<button type="button" class="acc acc-new" data-o="acnew"><span class="acc-plus">${A.ic('plus', 14)}</span><span class="acc-t"><b>Create your first campaign</b><small>Name it and pick who it’s from. You write the message after.</small></span></button>`}</section>`}
+      ${note}
       ${AC.cid && (!AC.fixed || srcs.length) ? `
-      <div class="field"><span class="flabel">How many</span><div class="acmany">
-        <label class="ck"><input type="radio" name="aclim" value="all" ${AC.limitOn ? '' : 'checked'}> All of them</label>
-        <label class="ck"><input type="radio" name="aclim" value="some" ${AC.limitOn ? 'checked' : ''}> Only <input class="input acn" id="ac-limit" type="number" min="1" max="20000" value="${AC.limit}" aria-label="How many leads"> leads</label></div></div>
-      ${c && c.mode !== 'manual' ? `<div class="field"><span class="flabel">Start sending</span><div class="acwhen">
-        ${whenOpt('now', 'Now', c.status === 'active' ? 'They go out with the campaign right away.' : 'They go out once you start the campaign.')}
-        ${whenOpt('later', 'On a date', 'None of these leads go out before then.', `<div class="st-pick"><input class="input" type="date" id="ac-date" min="${today}" value="${AC.date}" aria-label="Start date"><select class="input" id="ac-time" aria-label="Start time">${timeOpts(AC.time)}</select><span class="st-tz">Los Angeles time</span></div>`)}
-        ${whenOpt('hold', 'Hold', 'They wait until you press Start now on the campaign page.')}</div></div>` : ''}
+      ${n > 1 || AC.fixed ? `<section class="acm-sec"><span class="flabel">How many</span><div class="acm-row">${seg('aclim', [['all', `All ${n ? A.fmt(n) : ''}`.trim()], ['some', 'Only some']], AC.limitOn ? 'some' : 'all')}
+        ${AC.limitOn ? `<label class="acm-n"><input class="input num" id="ac-limit" type="number" min="1" max="20000" value="${AC.limit}" aria-label="How many leads"><span>leads</span></label>` : ''}</div>
+        ${AC.limitOn ? '<span class="help">Leads with a form the robot can fill go first.</span>' : ''}</section>` : ''}
+      ${c && c.mode !== 'manual' ? `<section class="acm-sec"><span class="flabel">When they go out</span>${seg('acwhen', [['now', 'With the campaign'], ['later', 'From a date'], ['hold', 'Hold']], AC.when)}
+        ${AC.when === 'later' ? `<div class="st-pick"><input class="input" type="date" id="ac-date" min="${today}" value="${AC.date}" aria-label="Start date"><select class="input" id="ac-time" aria-label="Start time">${timeOpts(AC.time)}</select><span class="st-tz">Los Angeles time</span></div>` : ''}
+        <span class="help">${whenHelp}</span></section>` : ''}
       <div class="acsum" id="ac-sum">${acSumHTML()}</div>` : ''}
       <div class="help" id="ac-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="acgo" ${capped(AC.summary) && capped(AC.summary).add + capped(AC.summary).manual ? '' : 'disabled'}>${acGoLabel()}</button></div></div></div>`;
@@ -1858,12 +1873,12 @@ function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (['nc-from', 'nc-until'].includes(t.id)) { ncSum(); return; }
-  if (t.name === 'pace' && c) { t.closest('.dlpick').querySelectorAll('.dlopt').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); saveSetting(c, { pace: t.value }); return; }
+  if (t.name === 'pace' && c) { t.closest('.acseg').querySelectorAll('label').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); const h = A.$('#pace-help'); if (h) h.textContent = PACE_HELP[t.value]; saveSetting(c, { pace: t.value }); return; }
   const dl = t.closest && t.closest('[data-dl]');
   if (dl) {
     const key = dl.dataset.dl, custom = A.$(`[name="dl-${key}"][value="custom"]`).checked, n = A.$(`#dl-${key}-n`);
-    dl.querySelectorAll('.dlopt').forEach(o => o.classList.toggle('on', o.querySelector('input[type=radio]').checked));
-    n.disabled = !custom; if (custom && t.type === 'radio') { n.focus(); n.select(); }
+    dl.querySelectorAll('.acseg label').forEach(o => o.classList.toggle('on', o.querySelector('input[type=radio]').checked));
+    n.disabled = !custom; n.closest('.dlin').hidden = !custom; if (custom && t.type === 'radio') { n.focus(); n.select(); }
     if (key === 'nc') { ncSum(); return; }
     if (key === 'settings' && c) saveSetting(c, { daily_limit: limitVal('settings') });
     return;
@@ -1889,12 +1904,12 @@ function onChange(e) {
   if (t.name === 'stwhen' || t.id === 'st-date' || t.id === 'st-time') { if (t.id === 'st-date' || t.id === 'st-time') A.$('#st-later').checked = true; const later = A.$('#st-later').checked; A.$('#st-o1').classList.toggle('on', !later); A.$('#st-o2').classList.toggle('on', later); A.$('#st-pick').hidden = !later; A.$('#st-go').textContent = later ? 'Schedule campaign' : 'Start campaign'; return; }
   if (t.id === 'ac-inc') { AC.includeContacted = t.checked; if (AC.fixed) { const r = sourceLeads(AC.src); AC.ids = r.ids; AC.pre = r.pre; } acSummary(); return; }
   if (t.id === 'ac-src') { pickSource(t.value); const nm = A.$('#ac-name'); if (nm) nm.value = AC.name; acSummary(); return; }
-  if (t.name === 'aclim') { AC.limitOn = t.value === 'some'; acRefreshSum(); return; }
+  if (t.name === 'aclim') { AC.limitOn = t.value === 'some'; if (AC.limitOn && AC.ids.length > 1 && AC.limit >= AC.ids.length) AC.limit = Math.ceil(AC.ids.length / 2); acModal(); if (AC.limitOn) { const i = A.$('#ac-limit'); if (i) { i.focus(); i.select(); } } return; }
   if (t.id === 'ac-limit') { const v = Math.max(1, Math.min(20000, Math.round(+t.value || 0))); t.value = v; AC.limit = v; AC.limitOn = true; const r = document.querySelector('[name="aclim"][value="some"]'); if (r) r.checked = true; acRefreshSum(); return; }
   if (t.name === 'acwhen' || t.id === 'ac-date' || t.id === 'ac-time') {
     if (t.id === 'ac-date') AC.date = t.value; if (t.id === 'ac-time') AC.time = t.value;
-    if (t.name === 'acwhen') AC.when = t.value; else { AC.when = 'later'; const r = document.querySelector('[name="acwhen"][value="later"]'); if (r) r.checked = true; }
-    document.querySelectorAll('[name="acwhen"]').forEach(r => r.closest('.opt').classList.toggle('on', r.checked)); return;
+    if (t.name === 'acwhen') { AC.when = t.value; acModal(); }
+    return;
   }
   if (t.id === 'mq-camp') { MQ.camp = +t.value || 0; mqRender(['list', 'detail']); return; }
 }
