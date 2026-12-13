@@ -33,6 +33,8 @@ export default {
     }
   },
   async scheduled(_evt, env, ctx) {
+    // Business names for messages, on their own so a problem elsewhere never holds them up.
+    ctx.waitUntil(O.cleanPendingNames(env).catch(e => console.error('Name cleaning', e && e.message)));
     ctx.waitUntil((async () => {
       await reclaimStale(env);
       await O.settleJobs(env);
@@ -40,7 +42,6 @@ export default {
       // Scheduled runs have no request, so use the address saved when someone last used the app.
       const origin = (await env.DB.prepare("SELECT v FROM meta WHERE k = 'origin'").first())?.v || '';
       await O.runSchedules({ ...env, ORIGIN: origin });
-      try { await O.cleanPendingNames(env); } catch (e) { console.error('Name cleaning', e && e.message); }
     })());
   },
 };
@@ -470,8 +471,9 @@ async function runnerRoute(req, env, url) {
     let raw = null, err = null;
     if (list.length) { try { raw = env.AI ? await aiNames(env, list) : null; } catch (e) { err = String(e && e.message || e).slice(0, 200); } }
     const out = list.map((l, i) => { const f = pickName(raw ? raw[i] : undefined, l, !!raw); return { in: l.name, model: raw ? raw[i] : null, final: f.name, src: f.src }; });
+    let cleaned = null; if (b.clean) { try { cleaned = await O.cleanPendingNames(env, 80); } catch (e) { cleaned = 'failed: ' + String(e && e.message).slice(0, 120); } }
     const c = await env.DB.prepare("SELECT COUNT(*) n, SUM(short_name IS NOT NULL) done, SUM(name_src = 'ai') ai, SUM(name_src = 'rules') rules, SUM(short_name IS NOT NULL AND short_name != name) changed FROM leads WHERE deleted = 0").first();
-    return json({ model: NAME_MODEL, binding: !!env.AI, error: err, results: out, leads: c });
+    return json({ model: NAME_MODEL, binding: !!env.AI, error: err, results: out, cleaned, leads: c });
   }
   if (p === '/api/runner/scorecard' && m === 'GET') return json(await scorecard(env, Math.min(90, Math.max(1, +url.searchParams.get('days') || 7))));
   // Results of the accuracy and delivery tests: a percentage and a sample size, nothing else.
