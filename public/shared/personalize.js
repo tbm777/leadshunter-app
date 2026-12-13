@@ -10,6 +10,7 @@ const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function hostCore(url) { try { const h = new URL(/^https?:/i.test(url) ? url : `https://${url}`).hostname.replace(/^www\./, ''); return compact(h.split('.').slice(0, -1).join('')); } catch { return ''; } }
 
 export function cleanCompanyName(name, lead) {
+  if (lead && typeof lead === 'object' && lead.short_name) return String(lead.short_name);   // cleaned when the lead was saved (src/names.js)
   const base = cleanBasic(name);
   if (!lead || typeof lead !== 'object') return base;
   let n = base;

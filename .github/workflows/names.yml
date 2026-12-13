@@ -1,0 +1,21 @@
+name: Names test
+
+# Tries the business-name model on invented names and prints progress counts. Never prints lead data.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node scripts/names-test.mjs
+        env:
+          LH_API: ${{ vars.LH_API }}
+          RUNNER_SECRET: ${{ secrets.RUNNER_SECRET }}

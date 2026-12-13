@@ -3,6 +3,7 @@ import { isSocialHost } from '../public/shared/normalize.js';
 import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_COLS } from './worker.js';
 
 const now = () => Date.now();
+import { cleanNames } from './names.js';
 import { TOOL_CAP, PROFILE_LIMIT, MAX_RUNNERS, profileCap, campaignCap, paceAllowance, allowedNow, runnerSplit } from './pacing.js';
 const TEST_MAX = 25;
 const SENT = ['sent', 'submitted', 'sent_manual'];
@@ -746,7 +747,7 @@ export async function listItems(env, url) {
   const order = q.get('order') === 'sent' ? 'o.sent_at DESC, o.id DESC' : q.get('order') === 'recent' ? 'o.updated_at DESC, o.id DESC' : 'o.id';
   const limit = Math.min(500, +q.get('limit') || 200), offset = Math.max(0, +q.get('offset') || 0);
   const sql = `SELECT o.id, o.campaign_id, o.lead_id, o.status, o.reason, o.evidence, o.form_url, o.test_status, o.test_reason, o.test_at, o.shot_at, o.review, o.answers, o.sent_at, o.updated_at, o.step, o.next_at, o.variant, o.sender_id, l.status AS lead_status, l.form_status, l.captcha,
-      l.name, l.website, l.city, l.region, l.postal, l.country, l.phone, l.email, l.category, l.industry_id, c.name AS campaign
+      l.name, l.short_name, l.website, l.city, l.region, l.postal, l.country, l.phone, l.email, l.category, l.industry_id, c.name AS campaign
     FROM campaigns c CROSS JOIN outreach o ON o.campaign_id = c.id JOIN leads l ON l.id = o.lead_id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;   // campaigns first: each campaign's rows come from its (campaign, status) index, never a pass over all outreach
   const r = await env.DB.prepare(sql).bind(...vals, limit + 1, offset).all();
@@ -1133,8 +1134,10 @@ export async function runnerItems(env, s, params) {
   const sender = c && c.sender_id ? await env.DB.prepare('SELECT * FROM senders WHERE id = ?').bind(c.sender_id).first() : null;
   if (!c || !sender) throw new HttpError(409, 'The campaign or its sender profile is missing.');
   const where = params.mode === 'test' ? 'o.test_job = ?' : "o.job_id = ? AND o.status = 'sending'";
-  const r = await env.DB.prepare(`SELECT o.id AS oid, o.step, o.variant, o.msg_version, o.sender_id, l.name, l.city, l.region, l.postal, l.country, l.website, COALESCE(o.form_url, l.form_url) AS form_url, l.category, l.rating, l.reviews, l.founded, l.hours, l.chat, l.ads, i.name AS industry
+  const r = await env.DB.prepare(`SELECT o.id AS oid, o.step, o.variant, o.msg_version, o.sender_id, l.id AS lead_id, l.name, l.short_name, l.city, l.region, l.postal, l.country, l.website, COALESCE(o.form_url, l.form_url) AS form_url, l.category, l.rating, l.reviews, l.founded, l.hours, l.chat, l.ads, i.name AS industry
     FROM outreach o JOIN leads l ON l.id = o.lead_id LEFT JOIN industries i ON i.id = l.industry_id WHERE ${where} ORDER BY o.id`).bind(s.id).all();
+  // Names not cleaned yet (a lead added right after its search): clean them now, so the message uses the cleaned name.
+  await fillNames(env, r.results);
   // Variant texts: the version each lead was claimed with (a later edit doesn't change a batch already on its way).
   const vs = Object.fromEntries((await variantsOf(env, c.id)).map(v => [v.variant, v]));
   const vm = {}; for (const x of (await env.DB.prepare('SELECT variant, version, subject, message FROM variant_messages WHERE campaign_id = ?').bind(c.id).all()).results) vm[`${x.variant}:${x.version}`] = x;
@@ -1151,7 +1154,7 @@ export async function runnerItems(env, s, params) {
       steps: Object.fromEntries((await stepsOf(env, c.id)).map(x => [x.step, { subject: x.subject || c.subject, message: x.message }])) },
     sender: senderOut(sender), senders,
     items: r.results.map(x => ({ oid: x.oid, step: params.mode === 'test' ? 1 : x.step || 1, variant: x.variant || 'A', sender_id: senders[x.sender_id] ? x.sender_id : c.sender_id, text: textFor(x),
-      lead: { name: x.name, city: x.city, state: x.region, zip: x.postal, country: x.country, website: x.website, form_url: x.form_url, category: x.category, industry: x.industry,
+      lead: { name: x.name, short_name: x.short_name || null, city: x.city, state: x.region, zip: x.postal, country: x.country, website: x.website, form_url: x.form_url, category: x.category, industry: x.industry,
         rating: x.rating, reviews: x.reviews, founded: x.founded, hours: x.hours, chat: x.chat, ads: x.ads } })),
   });
 }
@@ -1329,3 +1332,24 @@ export async function blacklistResult(env, b) {
 }
 
 
+
+/* ------------------------------------------------------------------ business names */
+/** Save cleaned names for these lead rows ({lead_id|id, name, city, region, website}); sets short_name on each row in place. */
+export async function fillNames(env, rows) {
+  const todo = rows.filter(x => !x.short_name && x.name);
+  if (!todo.length) return 0;
+  let res;
+  try { res = await cleanNames(env, todo); } catch (e) { console.error('Name cleaning failed', e && e.message); return 0; }
+  const done = todo.map((x, i) => [x, res[i]]).filter(([, r]) => r.src);
+  if (!done.length) return 0;
+  let seq = await reserveSeq(env, done.length);
+  const t = Date.now();
+  const stmts = done.map(([x, r]) => { x.short_name = r.name; return env.DB.prepare('UPDATE leads SET short_name = ?, name_src = ?, seq = ?, updated_at = ? WHERE id = ? AND short_name IS NULL').bind(r.name.slice(0, 120), r.src, seq++, t, x.lead_id ?? x.id); });
+  for (const part of chunk(stmts, 400)) await env.DB.batch(part);
+  return done.length;
+}
+/** Every 10 minutes: clean the names of leads that don't have one yet, leads in campaigns first. */
+export async function cleanPendingNames(env, limit = 120) {
+  const r = await env.DB.prepare('SELECT id, name, city, region, website FROM leads WHERE short_name IS NULL AND deleted = 0 ORDER BY (status = 1) DESC, id DESC LIMIT ?').bind(limit).all();
+  return fillNames(env, r.results);
+}

@@ -91,7 +91,7 @@ const initials = s => ((s.first_name || '?')[0] + (s.last_name || '')[0]).toUppe
 function leadFor(it) {
   const L = A.ST.byId.get(it.lead_id);
   const ind = A.ST.industries.find(d => d.id === (L?.industry_id ?? it.industry_id));
-  return { name: it.name || L?.name, city: it.city || L?.city, state: it.region || L?.region, industry: ind?.name || '', website: it.website || L?.website,
+  return { name: it.name || L?.name, short_name: (L ? L.short_name : it.short_name) || null, city: it.city || L?.city, state: it.region || L?.region, industry: ind?.name || '', website: it.website || L?.website,
     rating: L?.rating ?? it.rating, reviews: L?.reviews ?? it.reviews, founded: L?.founded ?? it.founded, hours: L?.hours ?? it.hours, chat: L?.chat ?? it.chat, ads: L?.ads ?? it.ads };
 }
 const SAMPLE = { name: 'Summit Roofing Co. - #1 Roofer in Austin', city: 'Austin', state: 'TX', industry: 'Roofing', rating: 4.8, reviews: 212, founded: 2009, hours: 'Mon–Fri 7 AM–6 PM, Sat 8 AM–2 PM, Sun closed', chat: '', ads: 'Google Ads' };

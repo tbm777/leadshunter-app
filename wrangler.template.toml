@@ -19,6 +19,10 @@ migrations_dir = "migrations"
 binding = "KV"
 id = "__KV_ID__"
 
+# Workers AI: cleans business names for messages (see src/names.js).
+[ai]
+binding = "AI"
+
 [vars]
 GH_REPO = "__GH_REPO__"
 GH_REF = "main"

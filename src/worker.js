@@ -1,6 +1,7 @@
 // LeadsHunter API Worker. Serves the app (static assets), the JSON API and the runner endpoints.
 import { buildCells } from '../public/shared/grid.js';
 import * as O from './outreach.js';
+import { acceptName, aiNames, NAME_MODEL } from './names.js';
 import { scorecard } from './scorecard.js';
 import { cleanWebsite, domainOf, isSharedDomain, isSocialHost, phoneE164, countryCode, categoryAccepted, parseAddress, prettyPhone } from '../public/shared/normalize.js';
 
@@ -9,7 +10,7 @@ const STALE_MS = 15 * 60 * 1000;     // a running job with no heartbeat for this
 const SESSION_DAYS = 30;
 export const LEAD_COLS = ['id', 'seq', 'name', 'industry_id', 'city', 'region', 'country', 'rating', 'reviews', 'phone', 'website',
   'site_status', 'form_status', 'captcha', 'platform', 'email', 'status', 'closed', 'created_at', 'search_id', 'category', 'address',
-  'postal', 'maps_url', 'notes', 'deleted', 'checked_at', 'form_url', 'site_ms', 'lat', 'lon', 'hours', 'founded', 'chat', 'ads', 'tagmgr'];
+  'postal', 'maps_url', 'notes', 'deleted', 'checked_at', 'form_url', 'site_ms', 'lat', 'lon', 'hours', 'founded', 'chat', 'ads', 'tagmgr', 'short_name'];
 const COLS_SQL = LEAD_COLS.join(', ');
 
 export const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {
@@ -39,6 +40,7 @@ export default {
       // Scheduled runs have no request, so use the address saved when someone last used the app.
       const origin = (await env.DB.prepare("SELECT v FROM meta WHERE k = 'origin'").first())?.v || '';
       await O.runSchedules({ ...env, ORIGIN: origin });
+      try { await O.cleanPendingNames(env); } catch (e) { console.error('Name cleaning', e && e.message); }
     })());
   },
 };
@@ -462,6 +464,15 @@ async function runnerRoute(req, env, url) {
   // Blacklist check (opt-in): the sender profiles to look up, and the result for each. A listed sender pauses its campaigns.
   if (p === '/api/runner/senders' && m === 'GET') return json({ senders: (await env.DB.prepare('SELECT id, email FROM senders WHERE archived = 0').all()).results });
   if (p === '/api/runner/blacklist' && m === 'POST') return O.blacklistResult(env, await body(req));
+  // Try the name model on names the caller sends (the Names test workflow uses invented ones), plus progress counts.
+  if (p === '/api/runner/names' && m === 'POST') {
+    const b = await body(req), list = (b.names || []).slice(0, 80);
+    let raw = null, err = null;
+    if (list.length) { try { raw = env.AI ? await aiNames(env, list) : null; } catch (e) { err = String(e && e.message || e).slice(0, 200); } }
+    const out = list.map((l, i) => ({ in: l.name, model: raw ? raw[i] : null, accepted: raw ? acceptName(raw[i], l.name) : null }));
+    const c = await env.DB.prepare("SELECT COUNT(*) n, SUM(short_name IS NOT NULL) done, SUM(name_src = 'ai') ai, SUM(name_src = 'rules') rules, SUM(short_name IS NOT NULL AND short_name != name) changed FROM leads WHERE deleted = 0").first();
+    return json({ model: NAME_MODEL, binding: !!env.AI, error: err, results: out, leads: c });
+  }
   if (p === '/api/runner/scorecard' && m === 'GET') return json(await scorecard(env, Math.min(90, Math.max(1, +url.searchParams.get('days') || 7))));
   // Results of the accuracy and delivery tests: a percentage and a sample size, nothing else.
   if (p === '/api/runner/score' && m === 'POST') {
