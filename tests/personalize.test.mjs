@@ -18,3 +18,14 @@ test('fills merge tags in every style', () => {
   assert.equal(personalize('Missed calls at [company]?', {}), 'Missed calls at your company?');
   assert.equal(personalize('Keep [unknown tag] as is', lead), 'Keep [unknown tag] as is');
 });
+
+test('cleanCompanyName drops legal suffixes with dots and commas', () => {
+  const c = cleanCompanyName;
+  assert.equal(c('C&R Plumbing Services, LLC.'), 'C&R Plumbing Services');
+  assert.equal(c('Crownco Systems LLC'), 'Crownco Systems');
+  assert.equal(c('Acme, L.L.C.'), 'Acme');
+  assert.equal(c('Ace Plumbing, Inc'), 'Ace Plumbing');
+  assert.equal(c('ABC Inc.'), 'ABC');
+  assert.equal(c('Smith & Co.'), 'Smith & Co.');
+  assert.equal(c('LLC Plumbing'), 'LLC Plumbing');
+});

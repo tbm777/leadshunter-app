@@ -5,7 +5,10 @@ export function cleanCompanyName(name) {
   let n = String(name || '').replace(/\s+/g, ' ').trim();
   const cut = n.split(/\s+[-–—|•:]\s+|\s*\|\s*/)[0];
   if (cut && cut.length >= 3) n = cut;
-  n = n.replace(/\(.*?\)/g, '').replace(/,?\s+(llc|l\.l\.c\.|inc\.?|incorporated|ltd\.?|corp\.?|corporation|pllc|pty\.? ltd\.?)$/i, '').trim();
+  n = n.replace(/\(.*?\)/g, '').trim();
+  // Legal suffixes, with or without dots and a comma: "Inc.", "LLC.", ", L.L.C.", "Co., Ltd."
+  for (let i = 0; i < 2; i++) n = n.replace(/[,\s]+(l\.?\s?l\.?\s?c|p\.?\s?l\.?\s?l\.?\s?c|inc|incorporated|ltd|limited|corp|corporation|pty\.?\s?ltd|l\.?\s?l\.?\s?p|p\.?\s?c)\.?$/i, '').trim();
+  n = n.replace(/[\s,;\-–—]+$/, '').trim();
   if (n === n.toUpperCase() && /[A-Z]{4}/.test(n)) n = n.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
   return n || String(name || '').trim();
 }
