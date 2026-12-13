@@ -173,6 +173,16 @@ function emptyCampaigns() {
 }
 /** Fast: everything the limits allow goes out as soon as it can. Spread: evenly through the sending hours. */
 const PACE_HELP = { fast: 'Within the sending hours, the day’s forms go out right away, several robots at once.', spread: 'The same number of forms, spread evenly across the sending hours.' };
+/** Plain-English plan for "Spread through the day", from the same math as src/pacing.js (checked every 10 min, sends once 5+ are due). */
+function spreadPlan(limit, startH, endH) {
+  const span = endH - startH, slots = Math.round(span * 6);
+  const head = 'Spread: every 10 minutes the app checks how many forms should be out by now, and starts the robot once 5 or more are due. If it falls behind, the next start catches up. ';
+  if (!(span > 0) || !(limit > 0)) return head;
+  const starts = Math.max(1, Math.min(slots, Math.floor(limit / 5) || 1)), per = Math.ceil(limit / starts), gap = span * 60 / starts;
+  const every = gap <= 10 ? 'every 10 minutes' : `about every ${gap >= 60 ? `${Math.floor(gap / 60)}h${Math.round(gap % 60) ? ` ${Math.round(gap % 60)}m` : ''}` : `${Math.round(gap)} min`}`;
+  return `${head}With ${A.fmt(limit)} a day from ${hourLbl(startH)} to ${hourLbl(endH)}: about ${A.fmt(starts)} start${starts === 1 ? '' : 's'} of ~${A.fmt(per)} forms, ${every} (when leads are ready). Fast: all of them go out at the first start.`;
+}
+const paceTip = c => { const t = spreadPlan(+c.daily_limit > 0 ? +c.daily_limit : autoCap(campSenderIds(c)), c.window_start, c.window_end); return `<span class="finfo" id="pace-tip" tabindex="0" role="img" aria-label="${A.esc(t)}" title="${A.esc(t)}">?</span>`; };
 function paceOpts(cur) {
   cur = cur === 'spread' ? 'spread' : 'fast';
   return `<div class="acseg" role="radiogroup" aria-label="Pace">${[['fast', 'As fast as possible'], ['spread', 'Spread through the day']].map(([v, l]) => `<label class="${cur === v ? 'on' : ''}"><input type="radio" name="pace" value="${v}" ${cur === v ? 'checked' : ''}>${l}</label>`).join('')}</div><span class="help" id="pace-help">${PACE_HELP[cur]}</span>`;
@@ -675,7 +685,7 @@ function settingsTab(c) {
       <div class="field"><span class="flabel">Business and sender profiles</span><div id="set-who">${senderPicker(campSenderIds(c), 'settings', cp(c.id).biz)}</div></div>`)}
     ${sec('How it sends', 'The robot, or you from the Manual queue.', modeOpts(c.mode || 'auto', 'smode'))}
     ${c.mode === 'manual' ? '' : sec('Schedule', 'Pacific time. Limits reset at midnight.', `
-      <div class="field"><label>Pace</label>${paceOpts(c.pace)}</div>
+      <div class="field"><label>Pace${paceTip(c)}</label>${paceOpts(c.pace)}</div>
       <div class="sset-sched">
         <div class="field"><label>Daily limit</label>${limitPick('settings', campSenderIds(c), c.daily_limit)}</div>
         <div class="field"><label>Sending hours</label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
@@ -689,7 +699,7 @@ function settingsTab(c) {
 }
 async function saveSetting(c, patch) {
   const sv = A.$('#s-save'); if (sv) sv.textContent = 'Saving…';
-  try { const r = await A.api('PUT', `/api/campaigns/${c.id}`, patch); upsertCampaign(r.campaign); refreshCampaignChrome(r.campaign); if ('daily_limit' in patch || 'senders' in patch || 'mode' in patch) loadToday(c.id); const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; }
+  try { const r = await A.api('PUT', `/api/campaigns/${c.id}`, patch); upsertCampaign(r.campaign); refreshCampaignChrome(r.campaign); const pt = A.$('#pace-tip'); if (pt) pt.outerHTML = paceTip(r.campaign); if ('daily_limit' in patch || 'senders' in patch || 'mode' in patch) loadToday(c.id); const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; }
   catch (e) { const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span style="color:var(--bad)">${A.esc(e.message)}</span>`; }
 }
 function refreshCampaignChrome(c) {
