@@ -415,7 +415,7 @@ export function detectFormTool() {
 
 export async function submitForm(page, url, profile, opts = {}) {
   // Fill merge tags like [Company Name] from the lead (also used inside the uploaded file).
-  if (opts.lead) profile = { ...profile, subject: personalize(profile.subject, opts.lead), message: personalize(profile.message, opts.lead), leadCompany: cleanCompanyName(opts.lead.name) };
+  if (opts.lead) profile = { ...profile, subject: personalize(profile.subject, opts.lead), message: personalize(profile.message, opts.lead), leadCompany: cleanCompanyName(opts.lead.name, opts.lead) };
   const log = [];
   const T0 = Date.now(); const note = (m) => { log.push(m); if (opts.debug) console.log('   ·', ((Date.now() - T0) / 1000).toFixed(1) + 's', m); };
   const timeout = opts.timeout || 25000;

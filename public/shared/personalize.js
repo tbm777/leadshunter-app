@@ -1,7 +1,38 @@
 // Merge tags for subjects, messages and files: [Company Name], {company}, {{company}} and friends.
 
 // Google Maps names are often stuffed with keywords: "ABC Plumbing - 24/7 Emergency Plumber Austin TX".
-export function cleanCompanyName(name) {
+// lead (optional) gives hints the name alone doesn't have: its city and state, and its website address.
+const compact = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '');
+const SERVICE_WORDS = /^(and|&|drain|drains|cleaning|repair|repairs|plumbing|plumber|plumbers|heating|cooling|air|conditioning|ac|a\/c|hvac|roofing|roofers?|electric|electrical|electrician|services?|installation|install|replacement|emergency|24\/7|24-hour|sewer|water|heaters?|septic|residential|commercial|remodeling|construction|contractors?|landscaping|lawn|care|pest|control|painting|solar|restoration|cleaners?|maintenance|more|inc|llc)$/i;
+const STATES = { AL: 'alabama', AK: 'alaska', AZ: 'arizona', AR: 'arkansas', CA: 'california', CO: 'colorado', CT: 'connecticut', DE: 'delaware', FL: 'florida', GA: 'georgia', HI: 'hawaii', ID: 'idaho', IL: 'illinois', IN: 'indiana', IA: 'iowa', KS: 'kansas', KY: 'kentucky', LA: 'louisiana', ME: 'maine', MD: 'maryland', MA: 'massachusetts', MI: 'michigan', MN: 'minnesota', MS: 'mississippi', MO: 'missouri', MT: 'montana', NE: 'nebraska', NV: 'nevada', NH: 'new hampshire', NJ: 'new jersey', NM: 'new mexico', NY: 'new york', NC: 'north carolina', ND: 'north dakota', OH: 'ohio', OK: 'oklahoma', OR: 'oregon', PA: 'pennsylvania', RI: 'rhode island', SC: 'south carolina', SD: 'south dakota', TN: 'tennessee', TX: 'texas', UT: 'utah', VT: 'vermont', VA: 'virginia', WA: 'washington', WV: 'west virginia', WI: 'wisconsin', WY: 'wyoming', DC: 'district of columbia' };
+const words = s => s.split(/\s+/).filter(w => /[a-z0-9]/i.test(w));
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function hostCore(url) { try { const h = new URL(/^https?:/i.test(url) ? url : `https://${url}`).hostname.replace(/^www\./, ''); return compact(h.split('.').slice(0, -1).join('')); } catch { return ''; } }
+
+export function cleanCompanyName(name, lead) {
+  const base = cleanBasic(name);
+  if (!lead || typeof lead !== 'object') return base;
+  let n = base;
+  const dom = hostCore(lead.website || '');
+  // "Anytime Plumbing 365, Drain Cleaning & Repair": the part after the comma lists services.
+  // Drop it when the website address doesn't include it, or when it's only service words.
+  const ci = n.indexOf(', ');
+  if (ci > 0) {
+    const head = n.slice(0, ci).trim(), tail = n.slice(ci + 2).trim();
+    if (words(head).length >= 2 && tail && ((dom && dom.includes(compact(head).slice(0, 8)) && !dom.includes(compact(tail))) || words(tail).every(w => SERVICE_WORDS.test(w)))) n = head;
+  }
+  // "The Waterboy Plumbing Services San Antonio", "Mister Rooter Plumbing of Austin, TX": drop the lead's own city at the end.
+  const city = String(lead.city || '').trim();
+  if (city.length >= 3 && !(dom && dom.includes(compact(city)) && (dom.includes(compact(n)) || !dom.includes(compact(n).slice(0, 6))))) {
+    const st = String(lead.state || lead.region || '').trim(), stName = STATES[st.toUpperCase()] || st.toLowerCase();
+    const stRe = st ? `(?:,?\\s*(?:${reEsc(st)}${stName ? '|' + reEsc(stName) : ''}))?` : '';
+    const m = n.match(new RegExp(`^(.*?)[,\\s]+(?:(?:of|in|serving|-|–|—)\\s+)?(?:the\\s+)?${reEsc(city)}(?:\\s+area)?${stRe}\\.?$`, 'i'));
+    if (m && words(m[1]).length >= 2) n = m[1].replace(/[\s,;\-–—]+$/, '').trim();
+  }
+  return n || base;
+}
+
+function cleanBasic(name) {
   let n = String(name || '').replace(/\s+/g, ' ').trim();
   const cut = n.split(/\s+[-–—|•:]\s+|\s*\|\s*/)[0];
   if (cut && cut.length >= 3) n = cut;
@@ -17,7 +48,7 @@ const num = n => Number(n).toLocaleString('en-US');
 const andList = s => { const a = String(s || '').split(',').map(x => x.trim()).filter(Boolean); return a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a[0] || ''; };
 const years = l => { const y = +l.founded, n = new Date().getFullYear() - y; return y && n >= 1 ? String(n) : ''; };
 const TAGS = {
-  'company name': l => cleanCompanyName(l.name), company: l => cleanCompanyName(l.name), business: l => cleanCompanyName(l.name), 'business name': l => cleanCompanyName(l.name),
+  'company name': l => cleanCompanyName(l.name, l), company: l => cleanCompanyName(l.name, l), business: l => cleanCompanyName(l.name, l), 'business name': l => cleanCompanyName(l.name, l),
   city: l => l.city || '', state: l => l.state || '', industry: l => l.industry || '', category: l => l.category || '', website: l => l.domain || l.website || '',
   // Signals: from the Google listing and the website check. Empty when unknown, so write a fallback: [Reviews|many].
   rating: l => (+l.rating > 0 ? (+l.rating).toFixed(1) : ''), 'google rating': l => (+l.rating > 0 ? (+l.rating).toFixed(1) : ''),

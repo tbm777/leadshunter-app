@@ -528,7 +528,7 @@ function renderPreview(c) {
   const leads = previewLeads(c); P.previewIdx = ((P.previewIdx % leads.length) + leads.length) % leads.length;
   const lead = leads[P.previewIdx];
   const subj = (A.$('#m-subj') || A.$('#st-subj'))?.value || c.subject, body = (A.$('#m-body') || A.$('#st-body'))?.value ?? c.message;
-  A.$('#pv-who').textContent = lead === SAMPLE ? 'Sample business' : `${cleanCompanyName(lead.name)}${leads.length > 1 ? ` · ${P.previewIdx + 1}/${leads.length}` : ''}`;
+  A.$('#pv-who').textContent = lead === SAMPLE ? 'Sample business' : `${cleanCompanyName(lead.name, lead)}${leads.length > 1 ? ` · ${P.previewIdx + 1}/${leads.length}` : ''}`;
   const s = personalize(subj, lead), m = personalize(body, lead);
   if (P.previewMode === 'file') {
     const assets = Object.fromEntries(Object.entries(ASSETS).map(([k, f]) => [k, `/templates/assets/${f}`]));
@@ -638,7 +638,7 @@ function stepEditor(c, st) {
         <div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}
         ${showSubj ? `<div id="st-warn">${checkHTML(st.subject || c.subject, st.message, c)}</div>` : ''}
       </div></div>
-    ${task ? `<div class="card pvcard"><div class="card-h"><h3>How it looks in your queue</h3></div><div class="card-b"><div class="callprev"><span class="pill" style="--c:var(--info)">${ch.label}</span><b>${A.esc(cleanCompanyName(lead.name))}</b><a class="callnum">${contact}</a>${st.channel === 'email' ? `<p><b>${A.esc(personalize(st.subject || c.subject, lead))}</b></p>` : ''}<p>${A.esc(personalize(st.message || 'Your text appears here.', lead))}</p><div class="row" style="gap:6px">${st.channel === 'call' ? '<span class="btn sm">Talked</span><span class="btn sm">Voicemail</span><span class="btn sm">No answer</span>' : `<span class="btn sm">${st.channel === 'email' ? 'Mark sent' : st.channel === 'sms' ? 'Mark texted' : 'Mark dropped'}</span>`}<span class="btn sm">They replied</span></div></div></div></div>`
+    ${task ? `<div class="card pvcard"><div class="card-h"><h3>How it looks in your queue</h3></div><div class="card-b"><div class="callprev"><span class="pill" style="--c:var(--info)">${ch.label}</span><b>${A.esc(cleanCompanyName(lead.name, lead))}</b><a class="callnum">${contact}</a>${st.channel === 'email' ? `<p><b>${A.esc(personalize(st.subject || c.subject, lead))}</b></p>` : ''}<p>${A.esc(personalize(st.message || 'Your text appears here.', lead))}</p><div class="row" style="gap:6px">${st.channel === 'call' ? '<span class="btn sm">Talked</span><span class="btn sm">Voicemail</span><span class="btn sm">No answer</span>' : `<span class="btn sm">${st.channel === 'email' ? 'Mark sent' : st.channel === 'sms' ? 'Mark texted' : 'Mark dropped'}</span>`}<span class="btn sm">They replied</span></div></div></div></div>`
       : `<div class="card pvcard"><div class="card-h"><div class="seg-c"><button class="${cp(c.id).previewMode === 'text' ? 'on' : ''}" data-pvmode="text">Form text</button><button class="${cp(c.id).previewMode === 'file' ? 'on' : ''}" data-pvmode="file">File</button></div>
       <div class="row pvnav"><button class="iconbtn sm" data-pvnav="-1" aria-label="Previous lead">${A.ic('back', 14)}</button><span id="pv-who" class="help"></span><button class="iconbtn sm" data-pvnav="1" aria-label="Next lead">${A.ic('arrow', 14)}</button></div></div><div id="pv" class="card-b"></div></div>`}
   </div>`;
@@ -932,7 +932,7 @@ const EXT_LATEST = '1.4.0';
 const extOld = () => { const v = document.documentElement.dataset.lhExt; if (!v) return false; const a = v.split('.').map(Number), b = EXT_LATEST.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) < b[i]; } return false; };
 function b64url(str) { return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 function fillUrl(it, c, snd, url, subject, message) {
-  const payload = { v: 1, api: location.origin, oid: it.id, token: it.fill_token, ...(snd ? localizeProfile(engineProfile(snd), snd, { city: it.city, state: it.region, zip: it.postal, country: it.country }) : {}), subject, message, leadCompany: cleanCompanyName(it.name), variant: c && (c.variants || []).length ? (it.variant || 'A') : null, campaign: c ? c.name : '' };
+  const payload = { v: 1, api: location.origin, oid: it.id, token: it.fill_token, ...(snd ? localizeProfile(engineProfile(snd), snd, { city: it.city, state: it.region, zip: it.postal, country: it.country }) : {}), subject, message, leadCompany: cleanCompanyName(it.name, it), variant: c && (c.variants || []).length ? (it.variant || 'A') : null, campaign: c ? c.name : '' };
   return url.replace(/#.*$/, '') + '#lh-fill=' + b64url(JSON.stringify(payload));
 }
 function extGuide() {
@@ -988,7 +988,7 @@ function mqList() {
   const mixed = new Set(list.map(it => mqGroup(it.reason))).size > 1;
   return `<div class="mqlist-h"><b class="num">${A.fmt(list.length)}</b> to do${MQ.done ? ` · <span class="okt">${A.fmt(MQ.done)} done</span>` : ''}<span class="mqkeys"><kbd>↑</kbd><kbd>↓</kbd> move</span></div>` + list.slice(0, MQ.limit || 300).map(it => { const i = MQ.items.indexOf(it), g = mqGroup(it.reason);
     return `<div class="mqrow ${i === MQ.sel ? 'on' : ''}" data-mq="${i}"><span class="cb ${MQ.checked.has(it.id) ? 'on' : ''}" data-mqchk="${it.id}" role="checkbox" aria-checked="${MQ.checked.has(it.id)}" aria-label="Select"></span>
-      <div class="mqrow-b"><b>${A.esc(cleanCompanyName(it.name))}</b><span>${A.esc(domain(it.website))} · ${A.esc(it.campaign)}</span></div>
+      <div class="mqrow-b"><b>${A.esc(cleanCompanyName(it.name, it))}</b><span>${A.esc(domain(it.website))} · ${A.esc(it.campaign)}</span></div>
       <div class="mqrow-r">${mixed ? `<span class="pill" style="--c:${REASON_C[g]}">${REASON_SHORT[it.reason] || 'Couldn’t send'}</span>` : ''}<small class="num">${ageLbl(it.updated_at)}</small></div></div>`; }).join('')
     + (list.length > (MQ.limit || 300) ? `<button class="btn ghost sm mqmore" data-mqbulk="more">Show ${A.fmt(Math.min(300, list.length - (MQ.limit || 300)))} more</button>` : '');
 }
@@ -1015,7 +1015,7 @@ function mqDetail() {
   const multi = c && (c.variants || []).length;
   const meta = [it.city ? `${it.city}${it.region ? ', ' + it.region : ''}` : '', it.campaign, multi ? `Variant ${it.variant || 'A'}` : '', snd ? `as ${snd.first_name} ${snd.last_name}` : ''].filter(Boolean);
   const from = snd ? [['First name', snd.first_name], ['Last name', snd.last_name], ['Email', snd.email], ['Phone', snd.phone], ['Company', snd.company], ['Website', snd.website]].filter(x => x[1]) : [];
-  return `<div class="mqw-h"><div class="mqw-id"><div><h2>${A.esc(cleanCompanyName(it.name))}</h2><p>${url ? `<a href="${A.esc(url)}" target="_blank" rel="noopener">${A.esc(domain(url))}${A.ic('ext', 11)}</a> · ` : ''}${A.esc(meta.join(' · '))}</p></div></div>
+  return `<div class="mqw-h"><div class="mqw-id"><div><h2>${A.esc(cleanCompanyName(it.name, it))}</h2><p>${url ? `<a href="${A.esc(url)}" target="_blank" rel="noopener">${A.esc(domain(url))}${A.ic('ext', 11)}</a> · ` : ''}${A.esc(meta.join(' · '))}</p></div></div>
       <div class="mqw-nav"><button class="iconbtn sm" data-mqnav="-1" aria-label="Previous" ${pos <= 0 ? 'disabled' : ''}>${A.ic('back', 14)}</button><span class="num">${pos + 1} / ${list.length}</span><button class="iconbtn sm" data-mqnav="1" aria-label="Next" ${pos >= list.length - 1 ? 'disabled' : ''}>${A.ic('arrow', 14)}</button></div></div>
     <div class="mqw-b">
       ${note ? `<div class="mqnote ${it.reason === 'interrupted' ? 'warn' : ''}">${A.ic('alert', 14)}<span>${A.esc(note)}</span></div>` : ''}
@@ -1036,7 +1036,7 @@ function mqDetail() {
 }
 function mqCall(it, c, lead, script, pos, list) {
   const tel = String(it.phone || '').replace(/[^\d+]/g, '');
-  return `<div class="mqw-h"><div><h2>${A.esc(cleanCompanyName(it.name))}</h2><p>Call · step ${it.step} · ${A.esc(it.campaign)}${A.esc(asWho(it, c))}</p></div><div class="mqw-nav"><button class="iconbtn sm" data-mqnav="-1" aria-label="Previous" ${pos <= 0 ? 'disabled' : ''}>${A.ic('back', 14)}</button><span class="num">${pos + 1} / ${list.length}</span><button class="iconbtn sm" data-mqnav="1" aria-label="Next" ${pos >= list.length - 1 ? 'disabled' : ''}>${A.ic('arrow', 14)}</button></div></div>
+  return `<div class="mqw-h"><div><h2>${A.esc(cleanCompanyName(it.name, it))}</h2><p>Call · step ${it.step} · ${A.esc(it.campaign)}${A.esc(asWho(it, c))}</p></div><div class="mqw-nav"><button class="iconbtn sm" data-mqnav="-1" aria-label="Previous" ${pos <= 0 ? 'disabled' : ''}>${A.ic('back', 14)}</button><span class="num">${pos + 1} / ${list.length}</span><button class="iconbtn sm" data-mqnav="1" aria-label="Next" ${pos >= list.length - 1 ? 'disabled' : ''}>${A.ic('arrow', 14)}</button></div></div>
     <div class="mqw-b">
       ${it.phone ? `<a class="btn primary mqopen" href="tel:${A.esc(tel)}">${A.ic('phone', 15)}Call ${A.esc(it.phone)}</a>` : `<div class="note">${A.ic('alert')}<div>No phone number for this business. Skip it or mark the outcome.</div></div>`}
       ${it.website ? `<a class="linkbtn muted" href="${A.esc(it.website)}" target="_blank" rel="noopener">${A.esc(domain(it.website))}</a>` : ''}
@@ -1052,7 +1052,7 @@ function mqTask(it, c, lead, subj, msg, pos, list) {
     : it.phone ? (k === 'sms' ? `<a class="btn primary mqopen" href="sms:${A.esc(tel)}?&body=${encodeURIComponent(msg)}">${A.ic('messages', 15)}Text ${A.esc(it.phone)}</a>` : `<a class="btn primary mqopen" href="tel:${A.esc(tel)}">${A.ic('phone', 15)}Call ${A.esc(it.phone)} to leave the voicemail</a>`)
     : `<div class="note">${A.ic('alert')}<div>No phone number for this business. Skip it.</div></div>`;
   const done = { email: 'Mark sent', sms: 'Mark texted', voicedrop: 'Mark dropped' }[k];
-  return `<div class="mqw-h"><div><h2>${A.esc(cleanCompanyName(it.name))}</h2><p>${ch.label} · step ${it.step} · ${A.esc(it.campaign)}${A.esc(asWho(it, c))}</p></div><div class="mqw-nav"><button class="iconbtn sm" data-mqnav="-1" aria-label="Previous" ${pos <= 0 ? 'disabled' : ''}>${A.ic('back', 14)}</button><span class="num">${pos + 1} / ${list.length}</span><button class="iconbtn sm" data-mqnav="1" aria-label="Next" ${pos >= list.length - 1 ? 'disabled' : ''}>${A.ic('arrow', 14)}</button></div></div>
+  return `<div class="mqw-h"><div><h2>${A.esc(cleanCompanyName(it.name, it))}</h2><p>${ch.label} · step ${it.step} · ${A.esc(it.campaign)}${A.esc(asWho(it, c))}</p></div><div class="mqw-nav"><button class="iconbtn sm" data-mqnav="-1" aria-label="Previous" ${pos <= 0 ? 'disabled' : ''}>${A.ic('back', 14)}</button><span class="num">${pos + 1} / ${list.length}</span><button class="iconbtn sm" data-mqnav="1" aria-label="Next" ${pos >= list.length - 1 ? 'disabled' : ''}>${A.ic('arrow', 14)}</button></div></div>
     <div class="mqw-b">
       ${main}
       ${it.website ? `<a class="linkbtn muted" href="${A.esc(it.website)}" target="_blank" rel="noopener">${A.esc(domain(it.website))}</a>` : ''}
@@ -1118,7 +1118,7 @@ async function mqAction(act, outcome) {
   try {
     await A.api('POST', `/api/outreach/${it.id}`, { action: act, outcome });
     MQ.items.splice(MQ.sel, 1); MQ.checked?.delete(it.id); MQ.done = (MQ.done || 0) + 1;
-    MQ.last = act === 'sent' || act === 'call' ? { id: it.id, name: cleanCompanyName(it.name) } : null;
+    MQ.last = act === 'sent' || act === 'call' ? { id: it.id, name: cleanCompanyName(it.name, it) } : null;
     const rest = list.filter(x => x !== it), next = rest[Math.min(pos, rest.length - 1)];
     MQ.sel = next ? MQ.items.indexOf(next) : 0;
     OS.manual = Math.max(0, OS.manual - 1); A.renderNav('manual');

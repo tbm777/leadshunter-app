@@ -29,3 +29,16 @@ test('cleanCompanyName drops legal suffixes with dots and commas', () => {
   assert.equal(c('Smith & Co.'), 'Smith & Co.');
   assert.equal(c('LLC Plumbing'), 'LLC Plumbing');
 });
+
+test('cleanCompanyName uses the lead city and website', () => {
+  const c = cleanCompanyName, tx = (city, website) => ({ city, state: 'TX', website });
+  assert.equal(c('The Waterboy Plumbing Services San Antonio', tx('San Antonio', 'https://thewaterboyplumbingsvcs.com')), 'The Waterboy Plumbing Services');
+  assert.equal(c('Anytime Plumbing 365, Drain Cleaning & Repair', tx('Irving', 'anytimeplumbing365.com')), 'Anytime Plumbing 365');
+  assert.equal(c('Mister Rooter Plumbing of Austin, TX', tx('Austin', 'misterrooter.com')), 'Mister Rooter Plumbing');
+  assert.equal(c('Reliable Roofing in Dallas Texas', tx('Dallas')), 'Reliable Roofing');
+  assert.equal(c('Houston Plumbing Pros', tx('Houston', 'houstonplumbingpros.com')), 'Houston Plumbing Pros');
+  assert.equal(c('Pro Plumbing San Antonio', tx('San Antonio', 'proplumbingsanantonio.com')), 'Pro Plumbing San Antonio');
+  assert.equal(c('Plumbing Austin', tx('Austin')), 'Plumbing Austin');
+  assert.equal(c('Smith, Jones & Associates', tx('Dallas', 'smithjones.com')), 'Smith, Jones & Associates');
+  assert.equal(personalize('Hi [Company]', { name: 'Anytime Plumbing 365, Drain Cleaning & Repair', city: 'Irving', website: 'anytimeplumbing365.com' }), 'Hi Anytime Plumbing 365');
+});
