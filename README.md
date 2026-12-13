@@ -22,6 +22,8 @@ Browser ──► Cloudflare Worker (API + app) ──► D1 (leads, searches) /
 
 ## One-time setup
 
+Step-by-step guide (new Cloudflare account, secrets, extension, data backup): [SETUP.md](SETUP.md).
+
 Add these **repository secrets** (Settings → Secrets and variables → Actions → New repository secret):
 
 | Secret | What it is |
