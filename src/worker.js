@@ -1,7 +1,7 @@
 // LeadsHunter API Worker. Serves the app (static assets), the JSON API and the runner endpoints.
 import { buildCells } from '../public/shared/grid.js';
 import * as O from './outreach.js';
-import { acceptName, aiNames, NAME_MODEL } from './names.js';
+import { pickName, aiNames, NAME_MODEL } from './names.js';
 import { scorecard } from './scorecard.js';
 import { cleanWebsite, domainOf, isSharedDomain, isSocialHost, phoneE164, countryCode, categoryAccepted, parseAddress, prettyPhone } from '../public/shared/normalize.js';
 
@@ -469,7 +469,7 @@ async function runnerRoute(req, env, url) {
     const b = await body(req), list = (b.names || []).slice(0, 80);
     let raw = null, err = null;
     if (list.length) { try { raw = env.AI ? await aiNames(env, list) : null; } catch (e) { err = String(e && e.message || e).slice(0, 200); } }
-    const out = list.map((l, i) => ({ in: l.name, model: raw ? raw[i] : null, accepted: raw ? acceptName(raw[i], l.name) : null }));
+    const out = list.map((l, i) => { const f = pickName(raw ? raw[i] : undefined, l, !!raw); return { in: l.name, model: raw ? raw[i] : null, final: f.name, src: f.src }; });
     const c = await env.DB.prepare("SELECT COUNT(*) n, SUM(short_name IS NOT NULL) done, SUM(name_src = 'ai') ai, SUM(name_src = 'rules') rules, SUM(short_name IS NOT NULL AND short_name != name) changed FROM leads WHERE deleted = 0").first();
     return json({ model: NAME_MODEL, binding: !!env.AI, error: err, results: out, leads: c });
   }

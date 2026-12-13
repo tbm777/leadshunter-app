@@ -11,7 +11,7 @@ const PROMPT = `You clean business names from Google Maps so they read naturally
 Return the name the owner would use for the business, by REMOVING words only:
 - remove legal suffixes (LLC, Inc, Ltd, Corp, PLLC)
 - remove the location (city, state, "of Austin", "in Dallas", "San Antonio") unless it is clearly part of the brand (for example "Houston Plumbing Pros", or the website contains it)
-- remove lists of services after a comma, dash or pipe, slogans, keywords, "24/7", "#1", "near me", phone numbers
+- remove lists of services after a comma, dash or pipe ("Anytime Plumbing 365, Drain Cleaning & Repair" -> "Anytime Plumbing 365"), slogans, keywords, "24/7", "#1", "near me", phone numbers
 - keep the brand words exactly as written, in the same order; keep "The", "&", numbers and words like "Plumbing" or "Services" when they are part of the brand
 - never add, reword, translate or reorder words; if the name is already clean, return it unchanged
 - if a name is in ALL CAPS, return it in Title Case
@@ -57,11 +57,17 @@ export async function cleanNames(env, leads) {
     const part = leads.slice(s, s + NAME_BATCH);
     let ai = null;
     if (env.AI) { try { ai = await aiNames(env, part); } catch (e) { console.error('Name cleaning: model call failed', e && e.message); } }   // never log names
-    for (const [k, l] of part.entries()) {
-      const lead = { name: l.name, city: l.city, state: l.state || l.region, website: l.website };
-      const a = ai && acceptName(ai[k], l.name);
-      res.push({ name: a || cleanCompanyName(l.name, lead), src: a ? 'ai' : ai ? 'rules' : null });
-    }
+    for (const [k, l] of part.entries()) res.push(pickName(ai ? ai[k] : undefined, l, !!ai));
   }
   return res;
+}
+
+/** The final name for one lead from the model's answer (undefined when the model wasn't reached). */
+export function pickName(answer, l, answered = answer !== undefined) {
+  const lead = { name: l.name, city: l.city, state: l.state || l.region, website: l.website };
+  const a = answered && acceptName(answer, l.name), rule = cleanCompanyName(l.name, lead);
+  // The model sometimes keeps a service list after a comma ("Anytime Plumbing 365, Drain Cleaning & Repair").
+  // The rules only remove locations, legal suffixes and service lists, so when they removed more of the same words, use them.
+  const best = a && acceptName(rule, a) && toks(rule).length < toks(a).length ? rule : a;
+  return { name: best || rule, src: a ? 'ai' : answered ? 'rules' : null };
 }

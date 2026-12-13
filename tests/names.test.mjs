@@ -47,3 +47,8 @@ test('fillNames saves cleaned names and the saved name wins everywhere', async (
   assert.equal(cleanCompanyName('Whatever, Long Name', { short_name: 'Saved Name' }), 'Saved Name');
   assert.equal(personalize('Hi [Company]', { name: 'X, Y', short_name: 'Saved Name' }), 'Hi Saved Name');
 });
+test('when the rules remove more of the same words than the model, the rules win', async () => {
+  const leads = [{ name: 'Anytime Plumbing 365, Drain Cleaning & Repair', city: 'Irving', region: 'TX', website: 'anytimeplumbing365.com' }, { name: 'Brightwater Plumbing San Diego', city: 'San Diego', region: 'CA' }];
+  const r = await cleanNames({ AI: fakeAI(n => n.replace(' San Diego', '')) }, leads);
+  assert.deepEqual(r, [{ name: 'Anytime Plumbing 365', src: 'ai' }, { name: 'Brightwater Plumbing', src: 'ai' }]);
+});

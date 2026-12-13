@@ -19,6 +19,6 @@ const r = await fetch(`${API}/api/runner/names`, { method: 'POST', headers: { au
 const j = await r.json();
 if (!r.ok) { console.log('Error', r.status, j.error); process.exit(1); }
 console.log(`Model ${j.model} · binding ${j.binding ? 'on' : 'MISSING'}${j.error ? ` · error: ${j.error}` : ''}\n`);
-for (const x of j.results) console.log(`${x.accepted ? 'OK ' : 'REJ'}  ${x.in}\n     -> ${x.model ?? '(no answer)'}`);
+for (const x of j.results) console.log(`${x.in}\n     AI: ${x.model ?? '(no answer)'}\n  final: ${x.final}  (${x.src === 'ai' ? 'AI' : x.src === 'rules' ? 'AI rejected, rules' : 'rules'})`);
 const c = j.leads || {};
 console.log(`\nSaved leads: ${c.n} · cleaned ${c.done || 0} (AI ${c.ai || 0}, rules fallback ${c.rules || 0}) · name changed for ${c.changed || 0}`);
