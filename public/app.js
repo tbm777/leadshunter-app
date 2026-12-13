@@ -1118,6 +1118,7 @@ function jobsHTML() {
     const actions = active
       ? `${j.run_url ? `<a class="btn sm ghost" href="${esc(j.run_url)}" target="_blank" rel="noopener">${ic('ext', 13)}Log</a>` : ''}${stuck ? `<button class="btn sm" data-jact="retry" data-id="${j.id}">${ic('retry', 13)}Retry</button>` : ''}<button class="btn sm ghost" data-jact="cancel" data-id="${j.id}">Cancel</button>`
       : `${j.status === 'failed' || j.status === 'cancelled' ? `<button class="btn sm" data-jact="retry" data-id="${j.id}" title="Continue where it stopped">${ic('retry', 13)}${j.done ? 'Resume' : 'Retry'}</button>` : ''}
+         ${!check && j.status === 'done' && j.limit_reached ? `<button class="btn sm" data-jact="more" data-id="${j.id}" title="Raise the limit and continue this search">${ic('plus', 13)}Get more</button>` : ''}
          ${!check && viewN(j) ? `<button class="btn sm btn-soft" data-jact="view" data-id="${j.id}">View ${fmt(viewN(j))} lead${viewN(j) === 1 ? '' : 's'} ${ic('arrow', 13)}</button>` : ''}
          <div class="kebab"><button class="iconbtn sm" data-menu="${j.id}" aria-label="More actions" aria-haspopup="true">⋯</button>${OPENMENU === j.id ? `<div class="menu" role="menu">
            ${!check && j.new ? `<button role="menuitem" data-jact="export" data-id="${j.id}">${ic('download', 14)}Export leads</button>` : ''}
@@ -1441,10 +1442,30 @@ document.addEventListener('click', async (e) => {
     if (v === 'view') { L$.F = defaultF(); L$.F.src = new Set([id]); L$.view = null; location.hash = '#leads'; }
     else if (v === 'export') openExport('search', id);
     else if (v === 'again') loadIntoForm(j);
+    else if (v === 'more') {
+      const cur = j.limit || 0, sug = cur * 2 || 500;
+      $('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Get more leads"><div class="card-h"><div><h2>Get more leads</h2><p>“${esc(j.name)}” stopped at your limit of ${fmt(cur)}.</p></div></div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:10px"><label class="field"><span>New limit</span><input class="input num" id="jmore-n" type="number" min="${cur + 1}" max="100000" step="50" value="${sug}"></label>
+        <p class="help" style="margin:0">It continues where it stopped: matches already found come back first, then it checks the rest and keeps searching the map. Leads you already have aren't added twice.</p></div>
+        <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-jmore="${id}">${ic('play', 13)}Continue search</button></div></div></div>`;
+      setTimeout(() => { const n = $('#jmore-n'); if (n) { n.focus(); n.select(); } }, 30);
+      return;
+    }
     else if (v === 'cancel' || v === 'retry') {
       try { const r = await api('POST', `/api/searches/${id}/${v}`); upsertSearch(r.search); renderJobs(); if (v === 'retry') { toast('Search restarted'); startPolling(); } else toast('Search cancelled. Leads found so far were kept'); }
       catch (err) { toast(err.message, 'alert'); if (err.status === 502) refreshSearches(); }
     }
+    return;
+  }
+  if ((v = ds('jmore')) !== undefined) {
+    const id = +v, n = Math.floor(+($('#jmore-n') || {}).value || 0);
+    try {
+      const r = await api('POST', `/api/searches/${id}/continue`, { limit: n });
+      $('#overlay').innerHTML = ''; upsertSearch(r.search); renderJobs();
+      const back = r.revived ? `${fmt(r.revived)} matching lead${r.revived === 1 ? '' : 's'} added back. ` : '';
+      if (['queued', 'running'].includes(r.search.status)) { toast(`${back}Search continuing`); startPolling(); } else { toast(`${back}Limit raised to ${fmt(n)}`); }
+      sync();
+    } catch (err) { toast(err.message, 'alert'); if (err.status === 502) refreshSearches(); }
     return;
   }
   if ((v = ds('jdel')) !== undefined) {

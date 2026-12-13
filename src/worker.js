@@ -113,6 +113,7 @@ async function route(req, env, url, ctx) {
   if ((mm = p.match(/^\/api\/searches\/(\d+)$/)) && m === 'DELETE') return deleteSearch(env, +mm[1]);
   if ((mm = p.match(/^\/api\/searches\/(\d+)\/cancel$/)) && m === 'POST') return cancelSearch(env, +mm[1]);
   if ((mm = p.match(/^\/api\/searches\/(\d+)\/retry$/)) && m === 'POST') return retrySearch(env, +mm[1]);
+  if ((mm = p.match(/^\/api\/searches\/(\d+)\/continue$/)) && m === 'POST') return continueSearch(env, +mm[1], await body(req));
   if ((mm = p.match(/^\/api\/searches\/(\d+)\/excluded$/)) && m === 'GET') return listExcluded(env, +mm[1]);
   if (p === '/api/checks' && m === 'POST') return createCheck(env, await body(req));
 
@@ -325,13 +326,13 @@ async function createCheck(env, b) {
     .bind(name, JSON.stringify(params), ids.length, now()).first();
   return dispatchAndReturn(env, row);
 }
-async function dispatchAndReturn(env, row) {
+async function dispatchAndReturn(env, row, extra = {}) {
   const err = await dispatch(env, row.id);
   if (err) {
     await env.DB.prepare("UPDATE searches SET status = 'failed', error = ? WHERE id = ?").bind(err, row.id).run();
     row.status = 'failed'; row.error = err;
   }
-  return json({ search: searchOut(row) }, err ? 502 : 201);
+  return json({ search: searchOut(row), ...extra }, err ? 502 : 201);
 }
 export async function dispatch(env, id) {
   if (env.DEV_NO_DISPATCH === '1') return null; // local testing only: the runner is started by hand
@@ -364,6 +365,50 @@ async function retrySearch(env, id) {
   await env.DB.prepare("UPDATE searches SET status = 'queued', error = NULL, finished_at = NULL, heartbeat_at = NULL, created_at = ? WHERE id = ?").bind(now(), id).run();
   row.status = 'queued'; row.error = null;
   return dispatchAndReturn(env, row);
+}
+/** Raise a finished search's limit and let it continue: matches hidden because the limit was full come back first,
+ *  candidates that were never checked get checked, and the map searches it hadn't done yet run (searches that stopped
+ *  at their limit keep that list). Leads you deleted yourself stay deleted. */
+async function continueSearch(env, id, b) {
+  const row = await env.DB.prepare(`SELECT ${SEARCH_COLS}, json_array_length(cells) AS ncells FROM searches WHERE id = ?`).bind(id).first();
+  if (!row || row.kind !== 'search') throw new HttpError(404, 'Search not found.');
+  if (['queued', 'running'].includes(row.status)) throw new HttpError(409, 'This search is still running.');
+  const limit = Math.min(100000, Math.floor(+b.limit || 0));
+  if (!(limit > (row.limit_n || 0))) throw new HttpError(400, `Pick a number higher than the current limit of ${(row.limit_n || 0).toLocaleString('en-US')}.`);
+  const params = parse(row.params, {});
+  const filter = params.form && params.form !== 'any' ? params.form : null;
+  const formOk = filter === 'open' ? 'form_status = 0' : filter === 'captcha' ? 'form_status = 1' : 'form_status IN (0, 1)';
+  const t = now();
+  let revived = 0, unchecked = [];
+  if (filter) {
+    // Matched the form filter but hidden because the limit was full: hidden in the same write as the check (updated_at = checked_at).
+    const room = Math.max(0, limit - (row.qualified || 0));
+    const a = room ? (await env.DB.prepare(`SELECT id FROM leads WHERE search_id = ? AND deleted = 1 AND checked_at IS NOT NULL AND updated_at = checked_at AND ${formOk} ORDER BY id LIMIT ?`).bind(id, room).all()).results : [];
+    // Never checked: hidden when the search ended (before it finished). Checked on this run.
+    unchecked = row.finished_at ? (await env.DB.prepare('SELECT id FROM leads WHERE search_id = ? AND deleted = 1 AND checked_at IS NULL AND website IS NOT NULL AND updated_at <= ? LIMIT 20000').bind(id, row.finished_at).all()).results : [];
+    // The hidden matches alone fill the new limit: nothing to check, so the unchecked ones stay hidden.
+    if ((row.qualified || 0) + a.length >= limit) unchecked = [];
+    const ids = [...a, ...unchecked].map(r => r.id);
+    if (ids.length) {
+      let sq = await reserveSeq(env, ids.length);
+      for (const part of chunk(ids.map(x => env.DB.prepare('UPDATE leads SET deleted = 0, seq = ?, updated_at = ? WHERE id = ?').bind(sq++, t, x)), 400)) await env.DB.batch(part);
+    }
+    revived = a.length;
+  }
+  const qualified = (row.qualified || 0) + revived;
+  const reached = filter ? qualified >= limit : (row.new_count || 0) >= limit;
+  if (!row.ncells && !unchecked.length) {
+    if (!revived) throw new HttpError(409, 'This search has nothing saved to continue from (it finished before this option existed). Use Run again with a higher limit: leads you already have are skipped.');
+    const r = await env.DB.prepare(`UPDATE searches SET limit_n = ?, qualified = ?, limit_reached = ? WHERE id = ? RETURNING ${SEARCH_COLS}`).bind(limit, qualified, reached ? 1 : 0, id).first();
+    return json({ search: searchOut(r), revived, unchecked: 0 });
+  }
+  const r = await env.DB.prepare(`UPDATE searches SET limit_n = ?, qualified = ?, limit_reached = ?, status = 'queued', error = NULL, finished_at = NULL, heartbeat_at = NULL, created_at = ? WHERE id = ? RETURNING ${SEARCH_COLS}`)
+    .bind(limit, qualified, reached ? 1 : 0, t, id).first();
+  if (reached) {   // the hidden matches alone filled the new limit: nothing to run
+    const d = await env.DB.prepare(`UPDATE searches SET status = 'done', finished_at = ? WHERE id = ? RETURNING ${SEARCH_COLS}`).bind(t, id).first();
+    return json({ search: searchOut(d), revived, unchecked: unchecked.length });
+  }
+  return dispatchAndReturn(env, r, { revived, unchecked: unchecked.length });
 }
 async function deleteSearch(env, id) {
   const row = await env.DB.prepare('SELECT status FROM searches WHERE id = ?').bind(id).first();
@@ -551,7 +596,7 @@ async function runnerRoute(req, env, url) {
     if (s.kind === 'outreach') await O.runnerFinishOutreach(env, s, b);
     const status = s.status === 'cancelled' ? 'cancelled' : b.error ? 'failed' : 'done';
     await saveMetrics(env, s, params, b.metrics, status);
-    await env.DB.prepare(`UPDATE searches SET status = ?, error = ?, finished_at = ?, heartbeat_at = ?${status === 'done' ? ", cells = '[]', done_bits = ''" : ''} WHERE id = ?`).bind(status, b.error ? String(b.error).slice(0, 500) : null, now(), now(), id).run();
+    await env.DB.prepare(`UPDATE searches SET status = ?, error = ?, finished_at = ?, heartbeat_at = ?${status === 'done' ? ", cells = CASE WHEN limit_reached THEN cells ELSE '[]' END, done_bits = CASE WHEN limit_reached THEN done_bits ELSE '' END" : ''} WHERE id = ?`).bind(status, b.error ? String(b.error).slice(0, 500) : null, now(), now(), id).run();
     return json({ status });
   }
   throw new HttpError(404, 'Not found.');
