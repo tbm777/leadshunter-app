@@ -347,11 +347,40 @@
       const root = findRoot(); if (!root || !needsFill(root)) return;
       const r = fill(P);
       if (!r.count) return;
+      toForm(r.root);
       if (TOP) filledPanel(r); else send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() });
     };
     const obs = new MutationObserver(() => { if (!t) t = setTimeout(tick, 250); });
     obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'open'] });
     const iv = setInterval(tick, 1000);   // pop-ups that only change position or opacity
+  }
+  // Bring the form into view once, so you land on it instead of the top of the page.
+  let scrolled = false;
+  function toForm(root) {
+    if (scrolled || !root || !root.isConnected) return; scrolled = true;
+    if (getComputedStyle(root).position === 'fixed' || root.closest('[role=dialog],[aria-modal=true],dialog')) return;   // pop-ups are already in view
+    const r = root.getBoundingClientRect();
+    if (r.top >= 0 && r.top < innerHeight * 0.5 && r.bottom > 0) return;   // already on screen
+    root.scrollIntoView({ behavior: 'smooth', block: r.height > innerHeight * 0.85 ? 'start' : 'center' });
+  }
+  // No form on the page: open the pop-up behind a "Free estimate" / "Contact us" style button, once.
+  // Only buttons that stay on this page: links that go to another page are left alone.
+  const OPENER = /^(get (a |an |your |my )?(free |instant )?(quote|estimate|pricing|price|consultation|started)|request (a |an |your )?(free )?(quote|estimate|service|appointment|call ?back|consultation|info(rmation)?)|free (quote|estimate|consultation|inspection|assessment)s?|contact( us)?|get in touch|send (us )?a message|message us|book (now|online|an appointment|a call)|schedule (now|service|an appointment|a call|online|a consultation)|let'?s talk|enquire|inquire|reach out)( now| today| here| online)?[.!]?$/i;
+  let opened = false;
+  function openPopup() {
+    if (opened || !TOP) return null; opened = true;
+    const stays = (el) => {
+      if (el.closest('form')) return false;
+      if (el.tagName !== 'A') return true;
+      const h = (el.getAttribute('href') || '').trim();
+      return !h || h.startsWith('#') || /^javascript:/i.test(h) || /modal|popup|lightbox|fancybox/i.test(`${el.className} ${el.getAttribute('data-toggle') || ''} ${el.getAttribute('data-bs-toggle') || ''}`);
+    };
+    const hint = (el) => /modal|popup|popmake|lightbox|fancybox|dialog/i.test(`${el.className} ${el.getAttribute('href') || ''} ${el.getAttribute('data-toggle') || ''} ${el.getAttribute('data-bs-toggle') || ''} ${el.getAttribute('aria-haspopup') || ''}`) ? 1 : 0;
+    const c = [...document.querySelectorAll('button,a,[role=button]')].filter(el => { const t = txt(el); return t.length < 40 && OPENER.test(t) && vis(el) && stays(el); });
+    if (!c.length) return null;
+    const pick = c.sort((a, b) => hint(b) - hint(a))[0];
+    pick.click();
+    return txt(pick);
   }
   function filledPanel(r, cap = captchaKind()) {
     showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
@@ -367,14 +396,22 @@
     if (!TOP) return;
     if (!r.root) {
       if (!again) watchForSuccess(P);
-      showPanel(`<p>No form showing yet. If the form opens in a pop-up (a “Free estimate” or “Contact us” button), open it: it fills in as soon as it appears.</p><div class="r"><button class="b pr" data-a="refill">Fill</button><button class="b" data-a="sent">I sent it</button></div>`);
+      const noForm = (lead) => showPanel(`<p>${lead}</p><div class="r"><button class="b pr" data-a="refill">Fill</button><button class="b" data-a="sent">I sent it</button></div>`);
+      noForm('No form showing yet. Looking for it…');
+      // Give slow forms a moment to appear, then try the pop-up button. The form fills in as soon as it shows.
+      setTimeout(() => {
+        if (findRoot()) return;
+        const b = openPopup();
+        setTimeout(() => { if (findRoot()) return; noForm(b ? `Clicked “${esc(b)}” but no form opened. If the form is in a pop-up, open it: it fills in as soon as it appears.` : 'No form showing yet. If the form opens in a pop-up (a “Free estimate” or “Contact us” button), open it: it fills in as soon as it appears.'); }, 2500);
+      }, 1500);
       return;
     }
+    toForm(r.root);
     showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
       ${r.skipped.length ? `<p class="bad">Fill yourself: ${[...new Set(r.skipped)].join(', ')}.</p>` : ''}
       <p>It’s marked sent here automatically when the site confirms.</p>
       <div class="r">${cap === 'visible' ? '<button class="b pr" data-a="captcha">Go to CAPTCHA</button>' : ''}<button class="b" data-a="refill">Fill again</button><button class="b" data-a="sent">I sent it</button></div>`);
-    if (!again) { watchForSuccess(P); if (cap === 'visible') setTimeout(actions.captcha, 400); }
+    if (!again) { watchForSuccess(P); if (cap === 'visible') { const c = document.querySelector(CAPTCHA); if (c) { c.style.outline = '3px solid #7A4FE0'; c.style.outlineOffset = '4px'; } } }
   }
 
   // Messages relayed by the extension's background: Fill again reaches forms inside frames; frames report what they filled.
@@ -401,7 +438,7 @@
       if (p) setTimeout(() => run(p, false), 600); // same tab, next page of the site (for example the contact page)
     } else {
       const p = await send({ type: 'getPayload' });
-      if (p) setTimeout(() => { CUR = p; const r = fill(p); if (r.count) send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() }); watchForms(p); }, 900);
+      if (p) setTimeout(() => { CUR = p; const r = fill(p); if (r.count) toForm(r.root); if (r.count) send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() }); watchForms(p); }, 900);
     }
   })();
 })();
