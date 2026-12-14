@@ -239,31 +239,52 @@ export async function bulkSenders(env, b) {
     return json({ ok: true, updated: r.results.length });
   }
   if (b.action === 'remove') {
-    const act = (await env.DB.prepare("SELECT id, sender_id, extra_senders FROM campaigns WHERE status = 'active'").all()).results;
-    const vs = (await env.DB.prepare("SELECT sender_id FROM campaign_variants WHERE campaign_id IN (SELECT id FROM campaigns WHERE status = 'active')").all()).results;
-    const busy = new Set([...act.flatMap(c => campSenders(c)), ...vs.map(v => v.sender_id)]);
-    const go = ids.filter(id => !busy.has(id));
-    if (go.length) {
-      const gl = JSON.stringify(go);
-      await env.DB.prepare('UPDATE senders SET archived = 1 WHERE id IN (SELECT value FROM json_each(?))').bind(gl).run();
-      // Paused and draft campaigns stop sending as them too (their main profile stays for history, like a single delete).
-      for (const c of (await env.DB.prepare("SELECT id, sender_id, extra_senders FROM campaigns WHERE status != 'active' AND extra_senders IS NOT NULL").all()).results) {
-        const keep = (c.extra_senders || '').split(',').filter(x => x && !go.includes(+x)).join(',') || null;
-        if (keep !== c.extra_senders) await env.DB.prepare('UPDATE campaigns SET extra_senders = ? WHERE id = ?').bind(keep, c.id).run();
-      }
-    }
-    return json({ ok: true, removed: go.length, kept: ids.length - go.length });
+    const r = await removeSenders(env, ids);
+    return json({ ok: true, removed: r.removed.length, kept: r.kept.length });
   }
   throw new HttpError(400, 'Unknown action.');
 }
-/** Delete a business that has no sender profiles left. Its Playbook notes stay, without a business. */
-export async function deleteBusiness(env, id) {
-  if (await env.DB.prepare('SELECT 1 FROM senders WHERE business_id = ? AND archived = 0').bind(id).first()) throw new HttpError(409, 'Move or delete its sender profiles first.');
+/** Profiles that active campaigns send as (main profile, extra profiles or A/B variants): those can't be removed. */
+async function busySenders(env) {
+  const act = (await env.DB.prepare("SELECT id, name, sender_id, extra_senders FROM campaigns WHERE status = 'active'").all()).results;
+  const vs = (await env.DB.prepare("SELECT campaign_id, sender_id FROM campaign_variants WHERE campaign_id IN (SELECT id FROM campaigns WHERE status = 'active')").all()).results;
+  const busy = new Map();   // sender id -> names of the active campaigns using it
+  const add = (sid, name) => { if (!busy.has(sid)) busy.set(sid, new Set()); busy.get(sid).add(name); };
+  for (const c of act) for (const sid of campSenders(c)) add(sid, c.name);
+  for (const v of vs) add(v.sender_id, act.find(c => c.id === v.campaign_id)?.name || 'a campaign');
+  return busy;
+}
+/** Remove (archive) profiles. Ones an active campaign sends as are kept. Paused and draft campaigns stop using them as extra profiles. */
+async function removeSenders(env, ids) {
+  const busy = await busySenders(env);
+  const go = ids.filter(id => !busy.has(id));
+  if (go.length) {
+    const gl = JSON.stringify(go);
+    await env.DB.prepare('UPDATE senders SET archived = 1 WHERE id IN (SELECT value FROM json_each(?))').bind(gl).run();
+    // Paused and draft campaigns stop sending as them too (their main profile stays for history, like a single delete).
+    for (const c of (await env.DB.prepare("SELECT id, sender_id, extra_senders FROM campaigns WHERE status != 'active' AND extra_senders IS NOT NULL").all()).results) {
+      const keep = (c.extra_senders || '').split(',').filter(x => x && !go.includes(+x)).join(',') || null;
+      if (keep !== c.extra_senders) await env.DB.prepare('UPDATE campaigns SET extra_senders = ? WHERE id = ?').bind(keep, c.id).run();
+    }
+  }
+  return { removed: go, kept: ids.filter(id => busy.has(id)) };
+}
+/** Delete a business. Its Playbook notes and folders move to General, or are deleted with opts.notes = 'delete'.
+ *  Its sender profiles are removed with it only when opts.profiles = 'remove', and never while an active campaign sends as one. */
+export async function deleteBusiness(env, id, opts = {}) {
+  if (!(await env.DB.prepare('SELECT 1 FROM businesses WHERE id = ?').bind(id).first())) throw new HttpError(404, 'Business not found.');
+  const profs = (await env.DB.prepare('SELECT id FROM senders WHERE business_id = ? AND archived = 0').bind(id).all()).results.map(r => r.id);
+  if (profs.length) {
+    if (opts.profiles !== 'remove') throw new HttpError(409, `It still has ${profs.length} sender profile${profs.length === 1 ? '' : 's'}. Remove them with it, or move them first.`);
+    const busy = await busySenders(env), using = new Set(profs.flatMap(p => [...(busy.get(p) || [])]));
+    if (using.size) throw new HttpError(409, `Active campaigns send as its profiles: ${[...using].slice(0, 3).join(', ')}${using.size > 3 ? ` and ${using.size - 3} more` : ''}. Pause them first.`);
+    await removeSenders(env, profs);
+  }
   await env.DB.batch([
-    env.DB.prepare('UPDATE notes SET business_id = NULL WHERE business_id = ?').bind(id),
+    opts.notes === 'delete' ? env.DB.prepare('DELETE FROM notes WHERE business_id = ?').bind(id) : env.DB.prepare('UPDATE notes SET business_id = NULL WHERE business_id = ?').bind(id),
     env.DB.prepare('DELETE FROM businesses WHERE id = ?').bind(id),
   ]);
-  return json({ ok: true });
+  return json({ ok: true, profiles: profs.length });
 }
 
 /* ------------------------------------------------------------------ senders */
@@ -832,29 +853,76 @@ export async function bulkItems(env, b) {
 }
 
 /* ------------------------------------------------------------------ messages: notes for drafting outreach */
+// Playbook cards. kind 'folder' rows hold other notes (their folder_id); folders don't nest.
+// Order: pinned first, then position; equal positions keep the older card first (a copy lands right after its original).
 const TAGS = ['idea', 'draft', 'ready', 'flow'];
-const noteOut = n => ({ id: n.id, business_id: n.business_id || null, title: n.title, subject: n.subject, body: n.body, memo: n.memo || '', tag: n.tag, pinned: !!n.pinned, position: n.position || 0, created_at: n.created_at, updated_at: n.updated_at });
-export async function listNotes(env) { return json({ notes: (await env.DB.prepare('SELECT * FROM notes ORDER BY pinned DESC, position, id DESC LIMIT 500').all()).results.map(noteOut) }); }
+const noteOut = n => ({ id: n.id, kind: n.kind === 'folder' ? 'folder' : 'note', folder_id: n.folder_id || null, business_id: n.business_id || null, title: n.title, subject: n.subject, body: n.body, memo: n.memo || '', tag: n.tag, pinned: !!n.pinned, position: n.position || 0, created_at: n.created_at, updated_at: n.updated_at });
+const noteById = (env, id) => env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first();
+export async function listNotes(env) { return json({ notes: (await env.DB.prepare('SELECT * FROM notes ORDER BY pinned DESC, position, id LIMIT 1000').all()).results.map(noteOut) }); }
 export async function saveNote(env, b, id) {
-  const cur = id ? await env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first() : null;
+  const cur = id ? await noteById(env, id) : null;
   if (id && !cur) throw new HttpError(404, 'Note not found.');
+  const kind = cur ? cur.kind : b.kind === 'folder' ? 'folder' : 'note';
   const v = {
     title: b.title !== undefined ? str(b.title, 120) : cur?.title ?? '', subject: b.subject !== undefined ? str(b.subject, 200) : cur?.subject ?? '',
     body: b.body !== undefined ? String(b.body ?? '').slice(0, 20000) : cur?.body ?? '', memo: b.memo !== undefined ? String(b.memo ?? '').slice(0, 10000) : cur?.memo ?? '', tag: TAGS.includes(b.tag) ? b.tag : cur?.tag ?? 'idea',
     pinned: b.pinned !== undefined ? (b.pinned ? 1 : 0) : cur?.pinned ?? 0,
     business_id: b.business_id !== undefined ? await businessId(env, b.business_id) : cur?.business_id ?? null,
+    folder_id: cur?.folder_id ?? null,
   };
+  let pos = null;   // a new position when the note moves into or out of a folder
+  if (kind === 'note' && b.folder_id !== undefined && (+b.folder_id || null) !== v.folder_id) {
+    const fid = +b.folder_id || null;
+    if (fid) {
+      const f = await noteById(env, fid);
+      if (!f || f.kind !== 'folder') throw new HttpError(400, 'That folder no longer exists.');
+      v.folder_id = fid; v.business_id = f.business_id ?? null;   // a note shares its folder's business
+      pos = ((await env.DB.prepare('SELECT MAX(position) AS p FROM notes WHERE folder_id = ?').bind(fid).first())?.p ?? -1) + 1;   // goes last in the folder
+    } else {
+      pos = cur ? ((await noteById(env, cur.folder_id))?.position ?? 0) : 0;   // out of a folder: lands next to it
+      v.folder_id = null;
+    }
+  } else if (kind === 'note' && b.folder_id === undefined && b.business_id !== undefined && v.folder_id && v.business_id !== cur.business_id) {
+    v.folder_id = null; pos = 0;   // a note moved to another business leaves its folder
+  }
   const t = now(), cols = Object.keys(v);
-  if (id) await env.DB.prepare(`UPDATE notes SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), t, id).run();
-  else id = (await env.DB.prepare(`INSERT INTO notes (${cols.join(', ')}, position, created_at, updated_at) VALUES (${inList(cols.length)}, (SELECT COALESCE(MIN(position), 0) - 1 FROM notes), ?, ?) RETURNING id`).bind(...Object.values(v), t, t).first()).id;  // new notes go first
-  return json({ note: noteOut(await env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first()) });
+  if (id) {
+    await env.DB.prepare(`UPDATE notes SET ${cols.map(c => c + ' = ?').join(', ')}${pos != null ? ', position = ?' : ''}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), ...(pos != null ? [pos] : []), t, id).run();
+    // A folder's notes follow it to another business (one write per note in it, only when the business changes).
+    if (kind === 'folder' && v.business_id !== cur.business_id) await env.DB.prepare('UPDATE notes SET business_id = ? WHERE folder_id = ?').bind(v.business_id, id).run();
+  } else {
+    id = (await env.DB.prepare(`INSERT INTO notes (${cols.join(', ')}, kind, position, created_at, updated_at) VALUES (${inList(cols.length)}, ?, ${pos != null ? '?' : '(SELECT COALESCE(MIN(position), 0) - 1 FROM notes)'}, ?, ?) RETURNING id`)
+      .bind(...Object.values(v), kind, ...(pos != null ? [pos] : []), t, t).first()).id;   // new cards go first
+  }
+  return json({ note: noteOut(await noteById(env, id)) });
 }
+/** A copy of a note, right after the original (same position; ties keep the older card first). One write. */
+export async function duplicateNote(env, id) {
+  const r = await env.DB.prepare(`INSERT INTO notes (title, subject, body, memo, tag, pinned, business_id, folder_id, kind, position, created_at, updated_at)
+    SELECT substr(CASE WHEN title = '' THEN 'Untitled' ELSE title END, 1, 113) || ' (copy)', subject, body, memo, tag, pinned, business_id, folder_id, 'note', position, ?, ? FROM notes WHERE id = ? AND kind = 'note' RETURNING id`).bind(now(), now(), id).first();
+  if (!r) throw new HttpError(404, 'Note not found.');
+  return json({ note: noteOut(await noteById(env, r.id)) });
+}
+/** Save a new order for the cards of one board or folder: ids in order. Only cards whose position changes are written. */
 export async function orderNotes(env, b) {
-  const ids = [...new Set((b.ids || []).map(Number).filter(Number.isInteger))].slice(0, 500);
-  for (const part of chunk(ids.map((id, i) => env.DB.prepare('UPDATE notes SET position = ? WHERE id = ?').bind(i, id)), 100)) await env.DB.batch(part);
+  const ids = [...new Set((b.ids || []).map(Number).filter(Number.isInteger))].slice(0, 1000);
+  if (!ids.length) return json({ ok: true, updated: 0 });
+  const cur = new Map((await env.DB.prepare('SELECT id, position FROM notes WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all()).results.map(r => [r.id, r.position]));
+  const changed = ids.map((id, i) => [id, i]).filter(([id, i]) => cur.has(id) && cur.get(id) !== i);
+  for (const part of chunk(changed.map(([id, i]) => env.DB.prepare('UPDATE notes SET position = ? WHERE id = ?').bind(i, id)), 100)) await env.DB.batch(part);
+  return json({ ok: true, updated: changed.length });
+}
+/** Delete a note. Deleting a folder keeps its notes (they move out, next to where it was) unless opts.notes = 'delete'. */
+export async function deleteNote(env, id, opts = {}) {
+  const n = await noteById(env, id);
+  if (n?.kind === 'folder') {
+    await env.DB.batch([
+      opts.notes === 'delete' ? env.DB.prepare('DELETE FROM notes WHERE folder_id = ?').bind(id) : env.DB.prepare('UPDATE notes SET folder_id = NULL, position = ? WHERE folder_id = ?').bind(n.position, id),
+      env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id),
+    ]);
+  } else await env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
   return json({ ok: true });
 }
-export async function deleteNote(env, id) { await env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run(); return json({ ok: true }); }
 
 /* ------------------------------------------------------------------ lead lists */
 export async function getLists(env) {

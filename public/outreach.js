@@ -1,5 +1,5 @@
 // LeadsHunter outreach pages: campaigns, manual queue, messages, sender profiles. Plugs into app.js through install().
-import { personalize, cleanCompanyName, MERGE_TAGS, SIGNAL_TAGS, signalTags, hasTag, unknownTags } from './shared/personalize.js';
+import { personalize, TAG_RE, tagParts, isMergeTag, cleanCompanyName, MERGE_TAGS, SIGNAL_TAGS, signalTags, hasTag, unknownTags } from './shared/personalize.js';
 import './shared/taghl.js';
 import { checkMessage } from './shared/msgcheck.js';
 // A merge tag button: friendly label, inserts the bracketed tag at the cursor.
@@ -671,7 +671,7 @@ async function playbookPicker(c) {
   if (!NT.loaded) await loadNotes();
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Use from Playbook">
     <div class="card-h"><div><h2>Use from Playbook</h2><p>Copies the note's subject and message into this step.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <div class="card-b" style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto">${NT.notes.length ? NT.notes.map(n => `<button class="opt sm pbpick" data-pbnote="${n.id}"><div style="text-align:left"><b>${A.esc(n.title || 'Untitled')}</b><span>${A.esc((n.subject || n.body || '').replace(/\s+/g, ' ').slice(0, 90))}</span></div></button>`).join('') : '<p class="help" style="margin:0">Your Playbook is empty. Write notes there first.</p>'}</div></div></div>`;
+    <div class="card-b" style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto">${noteOnly().length ? noteOnly().map(n => `<button class="opt sm pbpick" data-pbnote="${n.id}"><div style="text-align:left"><b>${A.esc(n.title || 'Untitled')}</b><span>${folderOf(n) ? `${A.esc(noteLabel(folderOf(n)))} · ` : ''}${A.esc((n.subject || n.body || '').replace(/\s+/g, ' ').slice(0, 90))}</span></div></button>`).join('') : '<p class="help" style="margin:0">Your Playbook is empty. Write notes there first.</p>'}</div></div></div>`;
 }
 
 /* settings tab */
@@ -1163,7 +1163,8 @@ async function mqBulk(act) {
 }
 
 /* ------------------------------------------------------------------ messages: notes for drafting outreach */
-const NT = { notes: [], loaded: false, sel: null, q: '', tag: 'all' };
+// Playbook cards are notes; a folder is a card that holds notes (kind 'folder', its notes carry folder_id). Folders don't nest.
+const NT = { notes: [], loaded: false, sel: null, q: '', tag: 'all', folder: null };
 const NOTE_TAGS = [['idea', 'Idea', 'var(--info)'], ['draft', 'Draft', 'var(--warn)'], ['ready', 'Ready', 'var(--ok)'], ['flow', 'Flow', 'var(--manual)']];
 /* Businesses: the brands you do outreach for. Sender profiles and Playbook notes are grouped by them. */
 const bizName = id => (OS.businesses || []).find(b => b.id === id)?.name || '';
@@ -1175,89 +1176,267 @@ function byBusiness(items, other = 'General') {
   if (none.length) out.push({ id: null, name: other, items: none });
   return out;
 }
-const byOrder = (a, z) => (z.pinned - a.pinned) || (a.position - z.position) || (z.id - a.id);
+// Pinned first, then your order; on a tie the older card comes first (so a copy sits right after its original).
+const byOrder = (a, z) => (z.pinned - a.pinned) || (a.position - z.position) || (a.id - z.id);
 const tagOf = k => NOTE_TAGS.find(t => t[0] === k) || NOTE_TAGS[0];
-async function loadNotes() { try { NT.notes = (await A.api('GET', '/api/notes')).notes; NT.loaded = true; if (NT.sel == null && NT.notes[0]) NT.sel = NT.notes[0].id; if (A.currentView() === 'playbook') A.render(); } catch (e) { A.toast(e.message, 'alert'); } }
+const isFolder = n => n?.kind === 'folder';
+const noteOnly = () => NT.notes.filter(n => !isFolder(n));
+const folderOf = n => n.folder_id ? NT.notes.find(f => f.id === n.folder_id && isFolder(f)) || null : null;
+const inFolder = fid => NT.notes.filter(n => n.folder_id === fid && !isFolder(n)).sort(byOrder);
+const noteLabel = n => n.title || (isFolder(n) ? 'Untitled folder' : 'Untitled');
+async function loadNotes() { try { NT.notes = (await A.api('GET', '/api/notes')).notes.sort(byOrder); NT.loaded = true; if (NT.sel == null) NT.sel = noteOnly()[0]?.id ?? null; if (A.currentView() === 'playbook') A.render(); } catch (e) { A.toast(e.message, 'alert'); } }
 const inBiz = n => NT.biz === 'all' || (NT.biz === 'none' ? !n.business_id || !bizName(n.business_id) : n.business_id === +NT.biz);
-const ntFiltered = () => { const q = NT.q.trim().toLowerCase(); return NT.notes.filter(n => inBiz(n) && (NT.tag === 'all' || n.tag === NT.tag) && (!q || `${n.title} ${n.subject} ${n.body}`.toLowerCase().includes(q))); };
-// A slight, stable tilt per note so the board looks like real paper.
-const tilt = id => (((id * 37) % 7) - 3) * 0.55;
+const ntFiltering = () => !!NT.q.trim() || NT.tag !== 'all';
+const ntMatch = n => { const q = NT.q.trim().toLowerCase(); return !isFolder(n) && (NT.tag === 'all' || n.tag === NT.tag) && (!q || `${n.title} ${n.subject} ${n.body} ${n.memo}`.toLowerCase().includes(q)); };
+const ntFiltered = () => noteOnly().filter(n => inBiz(n) && ntMatch(n));
+/** What the board shows without a search: folders and the notes that aren't in one. */
+const ntTop = () => NT.notes.filter(n => inBiz(n) && (isFolder(n) || !folderOf(n)));
+
+/** A message preview: blank lines squeezed, merge tags shown as small labels so they read as "filled in later". */
+function previewHTML(text, max = 420) {
+  const s = String(text || '').replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max);
+  let html = '', last = 0;
+  for (const m of s.matchAll(TAG_RE)) {
+    const { name, fallback } = tagParts(m), ok = isMergeTag(name);
+    html += A.esc(s.slice(last, m.index)) + `<span class="ptag ${ok ? '' : 'bad'}" title="${ok ? `Filled in for each business${fallback ? `, or “${A.esc(fallback.trim())}” when unknown` : ''}` : 'Not a merge tag: sent exactly as written'}">${A.esc(ok ? name.trim() : m[0])}</span>`;
+    last = m.index + m[0].length;
+  }
+  return html + A.esc(s.slice(last));
+}
+/** The message as one business would get it, with the filled-in parts marked. */
+function filledHTML(text, lead = SAMPLE) {
+  const s = String(text || '');
+  let html = '', last = 0;
+  for (const m of s.matchAll(TAG_RE)) {
+    const ok = isMergeTag(tagParts(m).name), v = ok ? personalize(m[0], lead) : m[0];
+    html += A.esc(s.slice(last, m.index)) + (ok ? (v ? `<mark class="pv-fill">${A.esc(v)}</mark>` : '') : `<mark class="pv-bad" title="Not a merge tag: sent exactly as written">${A.esc(v)}</mark>`);
+    last = m.index + m[0].length;
+  }
+  return html + A.esc(s.slice(last));
+}
+const ago = ms => A.whenPT(ms).replace(' PT', '').replace(/^Today, /, '');
+
 function messagesView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'playbook' && A.render()); return loading(); }
   if (!NT.loaded) { loadNotes(); return loading(); }
   NT.biz ||= 'all';
-  const list = ntFiltered();
+  if (NT.folder && !isFolder(NT.notes.find(f => f.id === NT.folder))) NT.folder = null;
   return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Playbook</h1><p>Message ideas and drafts for each business. When one's ready, use it in a campaign in one click.</p></div>
-    <div class="row"><button class="btn primary" data-o="newnote">${A.ic('plus')}New note</button></div></div>
+    <div class="row"><button class="btn" data-o="newfolder">${A.ic('folder', 15)}New folder</button><button class="btn primary" data-o="newnote">${A.ic('plus')}New note</button></div></div>
   ${NT.notes.length ? `<div class="pb-bar"><div class="biztabs" id="nt-biz-tabs">${ntBizTabs()}</div>
-      <div class="pb-tools"><select class="input pb-stage" id="nt-stage" aria-label="Stage">${ntTabs()}</select><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search" value="${A.esc(NT.q)}" autocomplete="off"></div></div></div>
+      <div class="pb-tools"><select class="input pb-stage" id="nt-stage" aria-label="Stage">${ntTabs()}</select><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search notes" value="${A.esc(NT.q)}" autocomplete="off"></div></div></div>
     <div id="nt-list">${ntList()}</div>`
   : `<div class="desk desk-empty">
-      <button class="paper paper-new" data-o="newnote" style="--tilt:-1.5deg"><span class="tape" style="--tape:var(--accent)"></span><b class="hand">A blank page</b><span>Start from scratch</span></button>
-      ${[['Missed calls angle', 'idea', 'When a homeowner calls and nobody picks up, they call the next contractor…'], ['Website refresh pitch', 'draft', 'I spotted a few quick wins on your website that could bring you more calls…'], ['3-touch follow-up flow', 'flow', 'Day 1: contact form, website angle\nDay 4: follow-up\nDay 9: last touch']].map(([t, g, b], i) => `<button class="paper" data-o="newnote" data-title="${t}" data-ntype="${g}" data-body="${A.esc(b)}" style="--tilt:${[1.2, -0.8, 1.6][i]}deg"><span class="tape" style="--tape:${tagOf(g)[2]}"></span><b class="hand">${t}</b><p>${A.esc(b)}</p><span class="stamp" style="--c:${tagOf(g)[2]}">${tagOf(g)[1]}</span></button>`).join('')}
+      <button class="paper paper-new" data-o="newnote"><span class="tape" style="--tape:var(--accent)"></span><b class="ptitle">A blank page</b><span>Start from scratch</span></button>
+      ${[['Missed calls angle', 'idea', 'When a homeowner calls and nobody picks up, they call the next contractor…'], ['Website refresh pitch', 'draft', 'I spotted a few quick wins on your website that could bring you more calls…'], ['3-touch follow-up flow', 'flow', 'Day 1: contact form, website angle\nDay 4: follow-up\nDay 9: last touch']].map(([t, g, b]) => `<button class="paper" data-o="newnote" data-title="${t}" data-ntype="${g}" data-body="${A.esc(b)}"><span class="tape" style="--tape:${tagOf(g)[2]}"></span><b class="ptitle">${t}</b><p class="pbody">${A.esc(b)}</p><span class="pfoot"><span class="stamp" style="--c:${tagOf(g)[2]}">${tagOf(g)[1]}</span></span></button>`).join('')}
     </div><p class="help" style="text-align:center;margin-top:-6px">Pick a starter or a blank page. Merge tags like [Company Name] work here too.</p>`}`;
 }
-const ntTabs = () => { const pool = NT.notes.filter(inBiz); return [['all', 'All stages'], ...NOTE_TAGS].map(([k, l]) => `<option value="${k}" ${NT.tag === k ? 'selected' : ''}>${l} (${k === 'all' ? pool.length : pool.filter(n => n.tag === k).length})</option>`).join(''); };
-/** Business tabs over the board: all notes grouped by business, or one business's notes. */
+const ntTabs = () => { const pool = noteOnly().filter(inBiz); return [['all', 'All stages'], ...NOTE_TAGS].map(([k, l]) => `<option value="${k}" ${NT.tag === k ? 'selected' : ''}>${l} (${k === 'all' ? pool.length : pool.filter(n => n.tag === k).length})</option>`).join(''); };
+/** Business tabs over the board: all notes grouped by business, or one business's notes. The open business can be renamed or deleted. */
 function ntBizTabs() {
-  const groups = byBusiness(NT.notes);
-  return [`<button class="biztab ${NT.biz === 'all' ? 'on' : ''}" data-ntbiz="all"><b>All</b><span class="n">${NT.notes.length}</span></button>`,
-    ...groups.map(g => { const k = g.id == null ? 'none' : String(g.id); return `<button class="biztab ${String(NT.biz) === k ? 'on' : ''}" data-ntbiz="${k}"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><b>${A.esc(g.name)}</b><span class="n">${g.items.length}</span></button>`; }),
+  const groups = byBusiness(noteOnly());
+  return [`<button class="biztab ${NT.biz === 'all' ? 'on' : ''}" data-ntbiz="all"><b>All</b><span class="n">${noteOnly().length}</span></button>`,
+    ...groups.map(g => { const k = g.id == null ? 'none' : String(g.id), on = String(NT.biz) === k;
+      return `<span class="biztab-g ${on ? 'on' : ''}"><button class="biztab ${on ? 'on' : ''}" data-ntbiz="${k}"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><b>${A.esc(g.name)}</b><span class="n">${g.items.length}</span></button>${on && g.id != null ? `<button class="biztab-more" data-bizmenu="${g.id}" aria-label="Rename or delete ${A.esc(g.name)}" title="Rename or delete">${A.ic('edit', 13)}</button>` : ''}</span>`; }),
     `<button class="biztab add" data-o="newbiz" title="Add a business">${A.ic('plus', 13)}Add business</button>`].join('');
 }
+/** One card. Folders show their notes as small pages. */
+function paperHTML(n, opt = {}) {
+  if (isFolder(n)) {
+    const kids = inFolder(n.id), show = kids.slice(0, 4);
+    return `<div class="paper folder ${n.pinned ? 'pinned' : ''}" data-note="${n.id}" data-kind="folder" role="button" tabindex="0" aria-label="Folder ${A.esc(noteLabel(n))}, ${kids.length} note${kids.length === 1 ? '' : 's'}" title="Click to open · drag to reorder">
+      <span class="pacts"><button class="pact" data-nmenu="${n.id}" aria-label="More for ${A.esc(noteLabel(n))}" title="More">${A.ic('dots', 15)}</button></span>
+      <span class="fminis ${show.length ? '' : 'empty'}">${show.length ? show.map(k => `<span class="mini" style="--c:${tagOf(k.tag)[2]}"><b>${A.esc(noteLabel(k))}</b><i>${previewHTML(k.body, 120)}</i></span>`).join('') + (kids.length > 4 ? `<span class="mini more">+${kids.length - 4}</span>` : '') : `<span class="fempty">${A.ic('folder', 20)}<span>Empty. Drag notes here.</span></span>`}</span>
+      <span class="fname"><b class="ptitle">${A.esc(noteLabel(n))}</b><small>${kids.length} note${kids.length === 1 ? '' : 's'}</small></span></div>`;
+  }
+  const [, l, c] = tagOf(n.tag), f = opt.where ? folderOf(n) : null;
+  return `<div class="paper ${n.pinned ? 'pinned' : ''}" data-note="${n.id}" role="button" tabindex="0" aria-label="${A.esc(noteLabel(n))}" title="Click to open · drag to reorder">${n.pinned ? '<span class="pin"></span>' : `<span class="tape" style="--tape:${c}"></span>`}
+      <span class="pacts"><button class="pact" data-ndup="${n.id}" aria-label="Duplicate ${A.esc(noteLabel(n))}" title="Duplicate">${A.ic('copy', 14)}</button><button class="pact" data-nmenu="${n.id}" aria-label="More for ${A.esc(noteLabel(n))}" title="More">${A.ic('dots', 15)}</button></span>
+      <b class="ptitle">${A.esc(noteLabel(n))}</b>
+      ${n.subject ? `<span class="psubj" title="${A.esc(n.subject)}">${previewHTML(n.subject, 200)}</span>` : ''}
+      <p class="pbody">${previewHTML(n.body) || '<span class="faint">Empty page</span>'}</p>
+      ${n.memo ? `<span class="pmemo" title="${A.esc(n.memo)}">${A.esc(n.memo.slice(0, 90))}</span>` : ''}
+      <span class="pfoot"><span class="stamp" style="--c:${c}">${l}</span>${f ? `<span class="pwhere">${A.ic('folder', 12)}${A.esc(noteLabel(f))}</span>` : ''}<small>${A.esc(ago(n.updated_at))}</small></span></div>`;
+}
+const newTile = (bid, fid) => `<button class="paper paper-new" data-o="newnote" ${bid ? `data-bid="${bid}"` : ''} ${fid ? `data-fid="${fid}"` : ''}><span class="plus">${A.ic('plus', 22)}</span><b class="ptitle">New note</b></button>`;
+const desk = (key, items, extra = '') => `<div class="desk" data-desk="${key}">${items.map(n => paperHTML(n, { where: ntFiltering() })).join('')}${extra}</div>`;
 function ntList() {
   setTimeout(() => { const t = A.$('#nt-stage'); if (t) t.innerHTML = ntTabs(); const bt = A.$('#nt-biz-tabs'); if (bt) bt.innerHTML = ntBizTabs(); }, 0);   // counts follow every change
-  const list = ntFiltered();
-  const paper = n => { const [, l, c] = tagOf(n.tag);
-    return `<button class="paper ${n.pinned ? 'pinned' : ''}" data-note="${n.id}" title="Click to open · drag to reorder" style="--tilt:${tilt(n.id)}deg">${n.pinned ? '<span class="pin"></span>' : `<span class="tape" style="--tape:${c}"></span>`}
-      <b class="hand">${A.esc(n.title || 'Untitled')}</b>
-      ${n.subject ? `<i class="psubj">${A.esc(n.subject)}</i>` : ''}
-      <p>${A.esc((n.body || '').slice(0, 260)) || '<span class="faint">Empty page</span>'}</p>
-      ${n.memo ? `<span class="pmemo">${A.esc(n.memo.slice(0, 70))}</span>` : ''}
-      <span class="pfoot"><span class="stamp" style="--c:${c}">${l}</span><small>${A.esc(A.whenPT(n.updated_at).replace(' PT', '').replace(/^Today, /, ''))}</small></span></button>`; };
-  const newTile = bid => `<button class="paper paper-new" data-o="newnote" ${bid ? `data-bid="${bid}"` : ''} style="--tilt:0deg"><span class="plus">${A.ic('plus', 22)}</span><b class="hand">New note</b></button>`;
-  if (!list.length) return `<div class="desk">${NT.biz !== 'all' && NT.biz !== 'none' && !NT.q && NT.tag === 'all' ? newTile(NT.biz) : ''}<div class="empty" style="grid-column:1/-1"><b>No notes ${NT.q || NT.tag !== 'all' ? 'match' : 'here yet'}</b>${NT.q || NT.tag !== 'all' ? 'Try another word or stage.' : 'Write the first one for this business.'}</div></div>`;
-  if (NT.biz !== 'all') return `<div class="desk">${list.map(paper).join('')}</div>`;
+  const f = NT.folder && NT.notes.find(x => x.id === NT.folder);
+  if (isFolder(f)) return folderList(f);
+  const filt = ntFiltering(), list = filt ? ntFiltered() : ntTop();
+  if (!list.length) return `<div class="desk">${NT.biz !== 'all' && NT.biz !== 'none' && !filt ? newTile(NT.biz) : ''}<div class="empty" style="grid-column:1/-1"><b>No notes ${filt ? 'match' : 'here yet'}</b>${filt ? 'Try another word or stage.' : 'Write the first one for this business.'}</div></div>`;
+  if (NT.biz !== 'all') return desk(`biz:${NT.biz}`, list);
   // All businesses: one section per business, so each brand's angles stay together.
-  return byBusiness(list).filter(g => g.items.length || g.id != null).map(g => `<section class="nt-sec"><div class="nt-sec-h"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><h3>${A.esc(g.name)}</h3>${g.id == null ? '<small>For any business</small>' : ''}<span class="n">${g.items.length} note${g.items.length === 1 ? '' : 's'}</span>${g.items.length ? `<button class="linkbtn nt-add" data-o="newnote" data-bid="${g.id ?? ''}">${A.ic('plus', 13)}New note</button>` : ''}</div>
-    ${g.items.length ? `<div class="desk">${g.items.map(paper).join('')}</div>` : `<div class="nt-empty"><span>No notes for ${A.esc(g.name)} yet.</span><button class="linkbtn" data-o="newnote" data-bid="${g.id}">${A.ic('plus', 13)}New note</button></div>`}</section>`).join('');
+  return byBusiness(list).filter(g => g.items.length || (g.id != null && !filt)).map(g => { const n = g.items.filter(x => !isFolder(x)).length, fs = g.items.length - n;
+    return `<section class="nt-sec"><div class="nt-sec-h"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><h3>${A.esc(g.name)}</h3>${g.id == null ? '<small>For any business</small>' : ''}<span class="n">${[n ? `${n} note${n === 1 ? '' : 's'}` : '', fs ? `${fs} folder${fs === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')}</span>${g.id != null ? `<button class="iconbtn sm nt-sec-more" data-bizmenu="${g.id}" aria-label="Rename or delete ${A.esc(g.name)}" title="Rename or delete">${A.ic('edit', 13)}</button>` : ''}${g.items.length ? `<button class="linkbtn nt-add" data-o="newnote" data-bid="${g.id ?? ''}">${A.ic('plus', 13)}New note</button>` : ''}</div>
+    ${g.items.length ? desk(`biz:${g.id ?? 'none'}`, g.items) : `<div class="nt-empty"><span>No notes for ${A.esc(g.name)} yet.</span><button class="linkbtn" data-o="newnote" data-bid="${g.id}">${A.ic('plus', 13)}New note</button></div>`}</section>`; }).join('');
 }
+/** Inside a folder: its name (edit in place), its notes, and a way back. */
+function folderList(f) {
+  const kids = inFolder(f.id), filt = ntFiltering(), shown = filt ? kids.filter(ntMatch) : kids;
+  return `<div class="fbar"><button class="btn ghost sm fback" data-o="ntback" data-ntdrop="out" title="Back to the Playbook. Drop a note here to take it out of the folder.">${A.ic('back', 14)}Playbook</button><span class="fsep">/</span>
+      <span class="fbar-ic">${A.ic('folder', 16)}</span><input class="fbar-name" id="nt-fname" value="${A.esc(f.title)}" placeholder="Untitled folder" maxlength="120" aria-label="Folder name"><span class="fbar-n">${kids.length} note${kids.length === 1 ? '' : 's'}${f.business_id && bizName(f.business_id) ? ` · ${A.esc(bizName(f.business_id))}` : ''}</span>
+      <span class="fbar-a"><button class="btn sm" data-o="newnote" data-fid="${f.id}">${A.ic('plus', 13)}New note here</button><button class="iconbtn sm" data-nmenu="${f.id}" aria-label="More for this folder" title="More">${A.ic('dots', 15)}</button></span></div>
+    ${shown.length ? desk(`folder:${f.id}`, shown, filt ? '' : newTile(f.business_id, f.id)) : `<div class="desk" data-desk="folder:${f.id}">${filt ? '' : newTile(f.business_id, f.id)}<div class="empty" style="grid-column:1/-1"><b>${filt ? 'No notes here match' : 'This folder is empty'}</b>${filt ? 'Try another word or stage.' : 'Add a note, or go back and drag notes onto the folder.'}</div></div>`}
+    ${kids.length && !filt ? '<p class="help fhint">Drag cards to reorder them. Drop one on “Playbook” above to take it out of the folder.</p>' : ''}`;
+}
+const ntRefresh = () => { const l = A.$('#nt-list'); if (l) l.innerHTML = ntList(); };
+
+/* note editor: a sheet with a sticky note */
+const folderOpts = n => NT.notes.filter(f => isFolder(f) && (f.business_id || null) === (n.business_id || null)).sort(byOrder);
+const folderSelect = n => { const fs = folderOpts(n); return `<option value="">No folder</option>${fs.map(f => `<option value="${f.id}" ${n.folder_id === f.id ? 'selected' : ''}>${A.esc(noteLabel(f))}</option>`).join('')}`; };
 function ntEditor() {
-  const n = NT.notes.find(x => x.id === NT.sel); if (!n) return '';
+  const n = NT.notes.find(x => x.id === NT.sel); if (!n || isFolder(n)) return '';
   const warn = unknownTags(n.subject + ' ' + n.body);
-  return `<div class="scrim modal-scrim sheet-scrim" data-act="close"><div class="sheet-wrap" data-stop role="dialog" aria-label="${A.esc(n.title || 'Note')}">
-    <div class="sheet" style="--tilt:${tilt(n.id) / 3}deg">
+  return `<div class="scrim modal-scrim sheet-scrim" data-act="close"><div class="sheet-wrap" data-stop role="dialog" aria-label="${A.esc(noteLabel(n))}">
+    <div class="sheet">
       <span class="tape tape-l" style="--tape:${tagOf(n.tag)[2]}"></span><span class="tape tape-r" style="--tape:${tagOf(n.tag)[2]}"></span>
-      <div class="sheet-top"><input class="hand sheet-title" id="nt-title" value="${A.esc(n.title)}" placeholder="Untitled note" maxlength="120" aria-label="Title">
+      <div class="sheet-top"><input class="sheet-title" id="nt-title" value="${A.esc(n.title)}" placeholder="Untitled note" maxlength="120" aria-label="Title">
         <div class="row" style="gap:6px;flex-wrap:nowrap"><span class="help" id="nt-save"></span><button class="iconbtn sm" data-act="close" aria-label="Close">${A.ic('x', 14)}</button></div></div>
-      <label class="sheet-lbl" for="nt-subj">Subject</label>
-      <input class="sheet-subj" id="nt-subj" value="${A.esc(n.subject)}" placeholder="Quick question about [Company Name]" maxlength="200">
-      <label class="sheet-lbl" for="nt-body">Message</label>
-      <textarea class="sheet-body" id="nt-body" placeholder="Hi [Company Name] team,&#10;&#10;…">${A.esc(n.body)}</textarea>
-      <div class="sheet-tags">${MERGE_TAGS.map(t => vchip(t, 'ntag')).join('')}${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, 'ntag')).join('')}<span class="help num" id="nt-count">${n.body.length} characters</span></div>
-      ${warn.length ? `<div class="note" style="margin-top:8px">${A.ic('alert')}<div>${warn.map(w => `<b>${A.esc(w)}</b>`).join(', ')} ${warn.length === 1 ? "isn't a merge tag" : "aren't merge tags"} and would be sent exactly as written.</div></div>` : ''}
+      <div class="sheet-lblrow"><label class="sheet-lbl" for="nt-subj">Subject</label><span class="sheet-mode" role="tablist" aria-label="Show"><button role="tab" aria-selected="true" class="on" data-ntmode="write">Write</button><button role="tab" aria-selected="false" data-ntmode="preview" title="See it with a sample business filled in">Preview</button></span></div>
+      <div class="sheet-write">
+        <textarea class="sheet-subj" id="nt-subj" rows="1" placeholder="Quick question about [Company Name]" maxlength="200">${A.esc(n.subject)}</textarea>
+        <label class="sheet-lbl" for="nt-body">Message</label>
+        <textarea class="sheet-body" id="nt-body" placeholder="Hi [Company Name] team,&#10;&#10;…">${A.esc(n.body)}</textarea>
+        <div class="sheet-tags"><span class="tagbar-l">Insert</span>${MERGE_TAGS.map(t => vchip(t, 'ntag')).join('')}${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, 'ntag')).join('')}<span class="help num" id="nt-count">${n.body.length} characters</span></div>
+        <div id="nt-warn">${ntWarn(warn)}</div>
+      </div>
+      <div class="sheet-pv" hidden></div>
     </div>
-    <div class="sticky" style="--tilt:${tilt(n.id + 3) + 2}deg"><span class="sticky-h hand">Notes</span><textarea id="nt-memo" class="hand" placeholder="The angle, who it's for, what worked…">${A.esc(n.memo || '')}</textarea></div>
+    <div class="sticky"><span class="sticky-h hand">Notes</span><textarea id="nt-memo" placeholder="The angle, who it's for, what worked…">${A.esc(n.memo || '')}</textarea></div>
     <div class="sheet-bar">
-      <select class="input nt-biz" id="nt-biz" aria-label="Business"><option value="">General (any business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${n.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select>
+      <span class="sheet-where"><select class="input nt-biz" id="nt-biz" aria-label="Business"><option value="">General (any business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${n.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select>
+        <select class="input nt-folder" id="nt-folder" aria-label="Folder">${folderSelect(n)}</select></span>
       <div class="stamps">${NOTE_TAGS.map(([k, l, c]) => `<button class="stamp ${n.tag === k ? 'on' : ''}" style="--c:${c}" data-notetag="${k}">${l}</button>`).join('')}</div>
-      <div class="row" style="gap:6px"><button class="iconbtn" data-o="pinnote" title="${n.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="Pin">${n.pinned ? '📌' : '📍'}</button><button class="iconbtn" data-o="delnote" title="Delete" aria-label="Delete note">${A.ic('trash', 15)}</button><button class="btn" data-o="notecopy">${A.ic('copy', 14)}Copy</button><button class="btn primary" data-o="notetocamp" ${n.body.trim() ? '' : 'disabled'}>${A.ic('campaigns', 14)}Use in a campaign</button></div>
+      <div class="row" style="gap:6px"><button class="iconbtn" data-o="pinnote" title="${n.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="${n.pinned ? 'Unpin' : 'Pin'}">${n.pinned ? '📌' : '📍'}</button><button class="iconbtn" data-o="dupnote" title="Duplicate" aria-label="Duplicate note">${A.ic('copy', 15)}</button><button class="iconbtn" data-o="delnote" title="Delete" aria-label="Delete note">${A.ic('trash', 15)}</button><button class="btn" data-o="notecopy">${A.ic('copy', 14)}Copy text</button><button class="btn primary" data-o="notetocamp" ${n.body.trim() ? '' : 'disabled'}>${A.ic('campaigns', 14)}Use in a campaign</button></div>
     </div></div></div>`;
 }
-function openNote(id) { NT.sel = id; A.$('#overlay').innerHTML = ntEditor(); setTimeout(() => A.$('#nt-body')?.focus(), 0); }
+const ntWarn = warn => warn.length ? `<div class="note" style="margin-top:8px">${A.ic('alert')}<div>${warn.map(w => `<b>${A.esc(w)}</b>`).join(', ')} ${warn.length === 1 ? "isn't a merge tag and would" : "aren't merge tags and would"} be sent exactly as written.</div></div>` : '';
+/** Message boxes grow with the text, so the whole message is always in view (no box inside a box). */
+const grow = el => { if (!el) return; el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; };
+function openNote(id) {
+  const n = NT.notes.find(x => x.id === id); if (!n) return;
+  if (isFolder(n)) { openFolder(id); return; }
+  NT.sel = id; A.$('#overlay').innerHTML = ntEditor();
+  requestAnimationFrame(() => { grow(A.$('#nt-subj')); grow(A.$('#nt-body')); A.$('#nt-body')?.focus(); });
+}
+function openFolder(id) { NT.folder = id; A.closeOverlay(); A.render(); scrollTo({ top: 0 }); }
+function ntPreview() {
+  const n = NT.notes.find(x => x.id === NT.sel); if (!n) return '';
+  return `<div class="pv-who">${A.ic('building', 14)}Shown as <b>${A.esc(cleanCompanyName(SAMPLE.name, SAMPLE))}</b> in ${A.esc(SAMPLE.city)}, ${A.esc(SAMPLE.state)} would get it</div>
+    ${n.subject ? `<div class="pv-subj">${filledHTML(n.subject)}</div>` : '<div class="pv-subj faint">No subject</div>'}
+    <div class="pv-body">${filledHTML(n.body) || '<span class="faint">Nothing written yet.</span>'}</div>`;
+}
 let ntT = 0, ntPending = null, ntLast = 'nt-body';
 function ntQueueSave() {
   const n = NT.notes.find(x => x.id === NT.sel); if (!n) return;
-  n.title = A.$('#nt-title').value; n.subject = A.$('#nt-subj').value; n.body = A.$('#nt-body').value; n.memo = A.$('#nt-memo').value;
+  n.title = A.$('#nt-title').value; n.subject = A.$('#nt-subj').value.replace(/\n/g, ' '); n.body = A.$('#nt-body').value; n.memo = A.$('#nt-memo').value;
   ntPending = { id: n.id, title: n.title, subject: n.subject, body: n.body, memo: n.memo };
   A.$('#nt-save').textContent = 'Saving…'; A.$('#nt-count').textContent = `${n.body.length} characters`;
+  const w = A.$('#nt-warn'); if (w) w.innerHTML = ntWarn(unknownTags(n.subject + ' ' + n.body));
   clearTimeout(ntT); ntT = setTimeout(ntFlush, 600);
 }
 async function ntFlush(extra) {
   clearTimeout(ntT);
-  const ps = ntPending || (extra ? { id: NT.sel } : null); ntPending = null; if (!ps) return;
-  try { const r = await A.api('PUT', `/api/notes/${ps.id}`, { ...ps, ...(extra || {}) }); const i = NT.notes.findIndex(x => x.id === r.note.id); if (i >= 0) NT.notes[i] = r.note; NT.notes.sort(byOrder); const sv = A.$('#nt-save'); if (sv) sv.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; const l = A.$('#nt-list'); if (l) l.innerHTML = ntList(); }
+  const ps = ntPending || (extra ? { id: NT.sel } : null); ntPending = null; if (!ps) return null;
+  try { const r = await A.api('PUT', `/api/notes/${ps.id}`, { ...ps, ...(extra || {}) }); ntPut(r.note); const sv = A.$('#nt-save'); if (sv) sv.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; ntRefresh(); return r.note; }
+  catch (e) { A.toast(e.message, 'alert'); return null; }
+}
+/** Put a note from the server into the list (new or changed), keeping the board's order. */
+const ntPut = note => { const i = NT.notes.findIndex(x => x.id === note.id); if (i >= 0) NT.notes[i] = note; else NT.notes.push(note); NT.notes.sort(byOrder); };
+async function ntDuplicate(id) {
+  if (id === NT.sel) await ntFlush();
+  try { const r = await A.api('POST', `/api/notes/${id}/copy`); ntPut(r.note); ntRefresh(); A.toast('Copy added next to the original'); return r.note; }
+  catch (e) { A.toast(e.message, 'alert'); return null; }
+}
+/** Move a note into a folder (or out, with fid null). */
+async function ntMove(id, fid) {
+  const n = NT.notes.find(x => x.id === id); if (!n || isFolder(n) || (n.folder_id || null) === (fid || null)) return;
+  if (id === NT.sel) await ntFlush();
+  try { const r = await A.api('PUT', `/api/notes/${id}`, { folder_id: fid || null }); ntPut(r.note); ntRefresh(); const f = fid && NT.notes.find(x => x.id === fid); A.toast(f ? `Moved to ${noteLabel(f)}` : 'Taken out of the folder'); }
   catch (e) { A.toast(e.message, 'alert'); }
+}
+/** A new folder in a business (and with a note already in it, when made from a note's menu). Opens it with the name ready to type. */
+async function ntNewFolder(bid, withNote) {
+  try {
+    const r = await A.api('POST', '/api/notes', { kind: 'folder', title: 'New folder', business_id: bid || null }); ntPut(r.note);
+    if (withNote) { const m = await A.api('PUT', `/api/notes/${withNote}`, { folder_id: r.note.id }); ntPut(m.note); }
+    NT.q = ''; NT.tag = 'all'; openFolder(r.note.id);
+    setTimeout(() => { const i = A.$('#nt-fname'); i?.focus(); i?.select(); }, 0);
+  } catch (e) { A.toast(e.message, 'alert'); }
+}
+let ntFT = 0;
+function ntRenameFolder(v) {
+  const f = NT.notes.find(x => x.id === NT.folder); if (!f) return; f.title = v;
+  clearTimeout(ntFT); ntFT = setTimeout(async () => { try { ntPut((await A.api('PUT', `/api/notes/${f.id}`, { title: f.title })).note); } catch (e) { A.toast(e.message, 'alert'); } }, 500);
+}
+function delFolderModal(f) {
+  const n = inFolder(f.id).length;
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete folder" style="width:min(440px,100%)"><div class="card-h"><div><h2>Delete the folder “${A.esc(noteLabel(f))}”?</h2><p>${n ? `It holds ${n} note${n === 1 ? '' : 's'}.` : 'It is empty.'}</p></div></div>
+    ${n ? `<div class="card-b" style="display:flex;flex-direction:column;gap:8px"><label class="opt sm on"><input type="radio" name="dfnotes" value="keep" checked><div><b>Keep the notes</b><span>They go back on the board, where the folder was</span></div></label><label class="opt sm"><input type="radio" name="dfnotes" value="delete"><div><b>Delete the notes too</b><span>Can't be undone. Campaigns that used them keep their message.</span></div></label></div>` : ''}
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="delfolderok" data-fid="${f.id}">${A.ic('trash', 14)}Delete folder</button></div></div></div>`;
+}
+/** Delete a business, from the Playbook or Sender profiles. Says what happens to its notes and profiles first. */
+function delBizModal(bid) {
+  const bz = (OS.businesses || []).find(x => x.id === bid); if (!bz) return;
+  const nn = NT.loaded ? NT.notes.filter(n => n.business_id === bid && !isFolder(n)).length : null, np = OS.senders.filter(s => s.business_id === bid).length;
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete business" style="width:min(480px,100%)"><div class="card-h"><div><h2>Delete “${A.esc(bz.name)}”?</h2><p>The business is removed from the Playbook, Sender profiles and the New campaign form.</p></div></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:8px">
+      ${nn !== 0 ? `<label class="opt sm on"><input type="radio" name="dbnotes" value="keep" checked><div><b>Keep its ${nn == null ? '' : `${nn} `}note${nn === 1 ? '' : 's'}</b><span>They move to General, for any business</span></div></label><label class="opt sm"><input type="radio" name="dbnotes" value="delete"><div><b>Delete its note${nn === 1 ? '' : 's'} too</b><span>Can't be undone. Campaigns that used them keep their message.</span></div></label>` : ''}
+      ${np ? `<div class="note">${A.ic('alert')}<div>Its <b>${np} sender profile${np === 1 ? '' : 's'}</b> ${np === 1 ? 'is' : 'are'} removed too. Past sends still show who they came from. If a running campaign sends as one, pause that campaign first.</div></div>` : ''}
+      <div class="help" id="db-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="delbizok" data-bid="${bid}">${A.ic('trash', 14)}Delete business</button></div></div></div>`;
+}
+async function delBizGo(btn) {
+  const bid = +btn.dataset.bid, notes = document.querySelector('[name="dbnotes"]:checked')?.value || 'keep'; btn.disabled = true;
+  try {
+    const r = await A.api('DELETE', `/api/businesses/${bid}?notes=${notes}&profiles=remove`);
+    OS.businesses = OS.businesses.filter(x => x.id !== bid);
+    if (String(NT.biz) === String(bid)) NT.biz = 'all';
+    A.closeOverlay(); await loadOutreach(); if (NT.loaded) await loadNotes(); A.render();
+    A.toast(`Business deleted${r.profiles ? ` with ${r.profiles} profile${r.profiles === 1 ? '' : 's'}` : ''}`);
+  } catch (e) { const el = A.$('#db-err'); if (el) el.textContent = e.message; btn.disabled = false; }
+}
+
+/* small menus for a card, a folder or a business, opened from their ⋯ / pencil buttons */
+function ntMenuClose() { document.querySelector('.pbmenu')?.remove(); }
+function ntMenuOpen(btn, html) {
+  ntMenuClose();
+  const m = document.createElement('div'); m.className = 'menu pbmenu'; m.setAttribute('role', 'menu'); m.innerHTML = html; document.body.appendChild(m);
+  const r = btn.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
+  m.style.top = (r.bottom + 6 + h > innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
+  m.querySelector('button')?.focus({ preventScroll: true });
+}
+function noteMenu(btn, id) {
+  const n = NT.notes.find(x => x.id === id); if (!n) return;
+  const mi = (act, icon, label, extra = '') => `<button role="menuitem" data-nmact="${act}" data-nid="${id}" ${extra}>${A.ic(icon, 14)}${label}</button>`;
+  if (isFolder(n)) { ntMenuOpen(btn, mi('open', 'folder', 'Open') + mi('rename', 'edit', 'Rename') + mi('pin', 'pin', n.pinned ? 'Unpin' : 'Pin to the top') + `<button role="menuitem" class="danger" data-nmact="delfolder" data-nid="${id}">${A.ic('trash', 14)}Delete folder</button>`); return; }
+  const fs = folderOpts(n).filter(f => f.id !== n.folder_id);
+  ntMenuOpen(btn, mi('open', 'edit', 'Open') + mi('dup', 'copy', 'Duplicate') + mi('pin', 'pin', n.pinned ? 'Unpin' : 'Pin to the top')
+    + `<span class="menu-lbl">Move to folder</span>${fs.map(f => mi(`move:${f.id}`, 'folder', A.esc(noteLabel(f)))).join('')}${n.folder_id ? mi('out', 'back', 'Take out of the folder') : ''}${mi('newfolder', 'plus', 'New folder with this note')}`
+    + `<button role="menuitem" class="danger" data-nmact="del" data-nid="${id}">${A.ic('trash', 14)}Delete</button>`);
+}
+function bizMenu(btn, bid) {
+  ntMenuOpen(btn, `<button role="menuitem" data-bmact="rename" data-bid="${bid}">${A.ic('edit', 14)}Rename business</button><button role="menuitem" class="danger" data-bmact="delete" data-bid="${bid}">${A.ic('trash', 14)}Delete business</button>`);
+}
+async function noteMenuAct(act, id) {
+  ntMenuClose();
+  const n = NT.notes.find(x => x.id === id); if (!n) return;
+  if (act === 'open') return openNote(id);
+  if (act === 'dup') return ntDuplicate(id);
+  if (act === 'pin') { try { ntPut((await A.api('PUT', `/api/notes/${id}`, { pinned: !n.pinned })).note); ntRefresh(); } catch (e) { A.toast(e.message, 'alert'); } return; }
+  if (act === 'out') return ntMove(id, null);
+  if (act.startsWith('move:')) return ntMove(id, +act.slice(5));
+  if (act === 'newfolder') return ntNewFolder(n.business_id, id);
+  if (act === 'rename') { if (NT.folder !== id) openFolder(id); setTimeout(() => { const i = A.$('#nt-fname'); i?.focus(); i?.select(); }, 0); return; }
+  if (act === 'delfolder') return delFolderModal(n);
+  if (act === 'del') { NT.sel = id; delNoteModal(n); }
+}
+function delNoteModal(n) {
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete note" style="width:min(420px,100%)"><div class="card-h"><div><h2>Delete “${A.esc(noteLabel(n))}”?</h2><p>This can't be undone. Campaigns that used it keep their message.</p></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="delnoteok">${A.ic('trash', 14)}Delete</button></div></div></div>`;
 }
 function noteToCampaignModal(n) {
   const live = OS.campaigns.filter(c => c.status !== 'archived');
@@ -1271,20 +1450,32 @@ function noteToCampaignModal(n) {
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="notetocampok">Use this message</button></div></div></div>`;
 }
 
-/* drag to reorder notes (mouse and touch) */
+/* drag to reorder cards, or drop a note on a folder (mouse and touch) */
 const ntDrag = { justDropped: false };
 function ntPointerDown(e) {
   const card = e.target.closest('.desk .paper[data-note]');
-  if (!card || e.button > 0 || NT.q || NT.tag !== 'all') return;   // reorder the full board only
-  Object.assign(ntDrag, { card, x: e.clientX, y: e.clientY, started: false, touch: e.pointerType === 'touch', armed: e.pointerType !== 'touch' });
+  if (!card || e.button > 0 || e.target.closest('.pacts, button, input, a') || ntFiltering()) return;   // reorder the full board only
+  Object.assign(ntDrag, { card, x: e.clientX, y: e.clientY, started: false, touch: e.pointerType === 'touch', armed: e.pointerType !== 'touch', target: null });
   if (ntDrag.touch) ntDrag.timer = setTimeout(() => { ntDrag.armed = true; card.classList.add('paper-lift'); }, 280);   // long-press on phones, so the page still scrolls
 }
 function ntStart(e) {
   const r = ntDrag.card.getBoundingClientRect();
   const g = ntDrag.card.cloneNode(true); g.classList.add('paper-ghost'); g.style.width = r.width + 'px'; g.style.height = r.height + 'px';
   document.body.appendChild(g);
-  Object.assign(ntDrag, { started: true, ghost: g, offX: e.clientX - r.left, offY: e.clientY - r.top });
+  Object.assign(ntDrag, { started: true, ghost: g, offX: e.clientX - r.left, offY: e.clientY - r.top, isNote: ntDrag.card.dataset.kind !== 'folder' });
   ntDrag.card.classList.add('paper-placeholder'); ntDrag.card.classList.remove('paper-lift'); document.body.classList.add('dragging-notes');
+  ntMenuClose();
+}
+/** Slide the other cards to their new places instead of letting them jump. */
+function ntFlip(parent, move) {
+  const els = [...parent.children].filter(el => el !== ntDrag.card), before = new Map(els.map(el => [el, el.getBoundingClientRect()]));
+  move();
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (const el of els) { const a = before.get(el), b = el.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top; if (dx || dy) el.animate?.([{ transform: `translate(${dx}px,${dy}px)` }, { transform: 'none' }], { duration: 180, easing: 'cubic-bezier(.2,.7,.3,1)' }); }
+}
+function ntSetTarget(el) {
+  if (ntDrag.target === el) return;
+  ntDrag.target?.classList.remove('drop-on'); ntDrag.target = el; el?.classList.add('drop-on');
 }
 function ntPointerMove(e) {
   if (!ntDrag.card) return;
@@ -1294,9 +1485,19 @@ function ntPointerMove(e) {
     if (d < 6) return;
     ntStart(e);
   }
-  ntDrag.ghost.style.transform = `translate(${e.clientX - ntDrag.offX}px, ${e.clientY - ntDrag.offY}px) rotate(2.5deg) scale(1.04)`;
-  const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('.desk .paper[data-note]');
-  if (over && over !== ntDrag.card && over.parentNode === ntDrag.card.parentNode) { const r = over.getBoundingClientRect(); over.parentNode.insertBefore(ntDrag.card, e.clientX > r.left + r.width / 2 ? over.nextSibling : over); }
+  ntDrag.ghost.style.transform = `translate(${e.clientX - ntDrag.offX}px, ${e.clientY - ntDrag.offY}px) rotate(2deg) scale(1.03)`;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  // A note over the middle of a folder goes into it; over "Playbook" (inside a folder) it comes out.
+  const fold = ntDrag.isNote && under?.closest('.desk .paper[data-kind="folder"]');
+  if (fold && fold !== ntDrag.card) { const r = fold.getBoundingClientRect(); if (e.clientX > r.left + r.width * 0.2 && e.clientX < r.right - r.width * 0.2) { ntSetTarget(fold); return; } }
+  const out = ntDrag.isNote && under?.closest('[data-ntdrop="out"]');
+  if (out) { ntSetTarget(out); return; }
+  ntSetTarget(null);
+  const over = under?.closest('.desk .paper[data-note]');
+  if (over && over !== ntDrag.card && over.parentNode === ntDrag.card.parentNode) {
+    const r = over.getBoundingClientRect(), before = e.clientX > r.left + r.width / 2 ? over.nextSibling : over;
+    if (before !== ntDrag.card && before !== ntDrag.card.nextSibling) ntFlip(over.parentNode, () => over.parentNode.insertBefore(ntDrag.card, before));
+  }
   const edge = 70; if (e.clientY < edge) scrollBy(0, -12); else if (e.clientY > innerHeight - edge) scrollBy(0, 12);
 }
 async function ntPointerUp() {
@@ -1306,11 +1507,13 @@ async function ntPointerUp() {
   if (!d.started) { d.card = null; return; }
   d.ghost.remove(); d.card.classList.remove('paper-placeholder'); document.body.classList.remove('dragging-notes');
   ntDrag.justDropped = true; setTimeout(() => { ntDrag.justDropped = false; }, 60);
-  const ids = [...document.querySelectorAll('.desk .paper[data-note]')].map(x => +x.dataset.note);
-  ids.forEach((id, i) => { const n = NT.notes.find(x => x.id === id); if (n) n.position = i; });
-  NT.notes.sort(byOrder); d.card = null;
-  A.$('#nt-list').innerHTML = ntList();   // pinned notes stay first
-  try { await A.api('PUT', '/api/notes/order', { ids: NT.notes.map(n => n.id) }); } catch (e) { A.toast(e.message, 'alert'); }
+  const id = +d.card.dataset.note, deskEl = d.card.parentNode, tgt = d.target; ntSetTarget(null); d.card = null;
+  if (tgt) { await ntMove(id, tgt.dataset.ntdrop === 'out' ? null : +tgt.dataset.note); return; }
+  // Only this board's (or folder's) cards get new places; the server writes only the ones that moved.
+  const ids = [...deskEl.querySelectorAll(':scope > .paper[data-note]')].map(x => +x.dataset.note);
+  ids.forEach((nid, i) => { const n = NT.notes.find(x => x.id === nid); if (n) n.position = i; });
+  NT.notes.sort(byOrder); ntRefresh();   // pinned cards stay first
+  try { await A.api('PUT', '/api/notes/order', { ids }); } catch (e) { A.toast(e.message, 'alert'); }
 }
 
 /* ------------------------------------------------------------------ sender profiles */
@@ -1374,7 +1577,7 @@ function spList() {
     return `<section class="bizsec ${folded ? 'folded' : ''}">
     <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}${q ? ` · ${shown.length} match${shown.length === 1 ? '' : 'es'}` : ''}` : 'No profiles yet'}</span></span></button>
       ${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}
-      <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button>${g.items.length ? '' : `<button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button>`}<button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
+      <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button><button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button><button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
     ${folded ? '' : shown.length ? `<div class="card sprows">${vis.map(row).join('')}${vis.length < shown.length ? `<button class="sp-more" data-spopen="${k}">Show all ${A.fmt(shown.length)} profiles</button>` : ''}</div>` : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`;
   }).join('');
   return out || `<div class="card"><div class="empty"><b>No profiles match these filters</b><button class="linkbtn" data-o="spclear">Clear filters</button></div></div>`;
@@ -1542,8 +1745,21 @@ async function onClick(e) {
   if (MQ.more && !t.closest('.mqkebab')) { MQ.more = false; document.querySelector('.mqkebab .menu')?.remove(); }   // click outside closes the ⋯ menu
   const mqa = t.closest('[data-mqact]');
   if (mqa) { MQ.more = false; mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
+  if (!t.closest('.pbmenu, [data-nmenu], [data-bizmenu]')) ntMenuClose();   // a click anywhere else closes a card's menu
+  const nma = t.closest('[data-nmact]');
+  if (nma) { noteMenuAct(nma.dataset.nmact, +nma.dataset.nid); return; }
+  const bma = t.closest('[data-bmact]');
+  if (bma) { ntMenuClose(); const bid = +bma.dataset.bid; if (bma.dataset.bmact === 'rename') bizModal(OS.businesses.find(x => x.id === bid)); else delBizModal(bid); return; }
+  const nmb = t.closest('[data-nmenu]');
+  if (nmb) { if (document.querySelector('.pbmenu')?.dataset.for === nmb.dataset.nmenu) { ntMenuClose(); return; } noteMenu(nmb, +nmb.dataset.nmenu); document.querySelector('.pbmenu')?.setAttribute('data-for', nmb.dataset.nmenu); return; }
+  const bmb = t.closest('[data-bizmenu]');
+  if (bmb) { bizMenu(bmb, +bmb.dataset.bizmenu); return; }
+  const ndp = t.closest('[data-ndup]');
+  if (ndp) { ndp.disabled = true; await ntDuplicate(+ndp.dataset.ndup); return; }
+  const nmode = t.closest('[data-ntmode]');
+  if (nmode) { const pv = nmode.dataset.ntmode === 'preview'; await ntFlush(); document.querySelectorAll('[data-ntmode]').forEach(x => { x.classList.toggle('on', x === nmode); x.setAttribute('aria-selected', x === nmode); }); A.$('.sheet-write').hidden = pv; const box = A.$('.sheet-pv'); box.hidden = !pv; box.innerHTML = pv ? ntPreview() : ''; if (!pv) { grow(A.$('#nt-subj')); grow(A.$('#nt-body')); } return; }
   const nrow = t.closest('[data-note]');
-  if (nrow) { if (ntDrag.justDropped) return; await ntFlush(); openNote(+nrow.dataset.note); return; }
+  if (nrow && !t.closest('.pacts')) { if (ntDrag.justDropped) return; await ntFlush(); openNote(+nrow.dataset.note); return; }
   const sps = t.closest('[data-spsel]');
   if (sps) { const id = +sps.dataset.spsel; SP.sel.has(id) ? SP.sel.delete(id) : SP.sel.add(id); A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return; }
   const spa2 = t.closest('[data-spselall]');
@@ -1558,11 +1774,11 @@ async function onClick(e) {
   const spf = t.closest('[data-spfold]');
   if (spf) { spFold(spf.dataset.spfold); A.$('#sp-list').innerHTML = spList(); return; }
   const ntb = t.closest('[data-ntbiz]');
-  if (ntb) { NT.biz = ntb.dataset.ntbiz; NT.tag = 'all'; A.$('#nt-list').innerHTML = ntList(); return; }
+  if (ntb) { NT.biz = ntb.dataset.ntbiz; NT.tag = 'all'; NT.folder = null; ntRefresh(); return; }
   const ntg = t.closest('[data-nttag]');
   if (ntg) { NT.tag = ntg.dataset.nttag; A.render(); return; }
   const ntt = t.closest('[data-notetag]');
-  if (ntt) { await ntFlush({ tag: ntt.dataset.notetag }); const n = NT.notes.find(x => x.id === NT.sel); if (n) n.tag = ntt.dataset.notetag; document.querySelectorAll('[data-notetag]').forEach(x => x.classList.toggle('on', x === ntt)); document.querySelectorAll('.sheet .tape').forEach(t => t.style.setProperty('--tape', tagOf(ntt.dataset.notetag)[2])); A.$('#nt-list') && (A.$('#nt-list').innerHTML = ntList()); return; }
+  if (ntt) { await ntFlush({ tag: ntt.dataset.notetag }); const n = NT.notes.find(x => x.id === NT.sel); if (n) n.tag = ntt.dataset.notetag; document.querySelectorAll('[data-notetag]').forEach(x => x.classList.toggle('on', x === ntt)); document.querySelectorAll('.sheet .tape').forEach(t => t.style.setProperty('--tape', tagOf(ntt.dataset.notetag)[2])); ntRefresh(); return; }
   const nmt = t.closest('[data-ntag]');
   if (nmt) { const el = A.$(ntLast === 'nt-subj' ? '#nt-subj' : '#nt-body'); const s0 = el.selectionStart ?? el.value.length, e0 = el.selectionEnd ?? s0; el.value = el.value.slice(0, s0) + nmt.dataset.ntag + el.value.slice(e0); el.focus(); el.setSelectionRange(s0 + nmt.dataset.ntag.length, s0 + nmt.dataset.ntag.length); ntQueueSave(); return; }
   const osel = t.closest('[data-osel]');
@@ -1602,7 +1818,8 @@ async function onClick(e) {
     case 'newbiz': NC.resume = A.$('#nc-name') ? { st: ncState(), then: newCampaignModal.then } : null; bizModal(); break;
     case 'renamebiz': bizModal(OS.businesses.find(x => x.id === +b.dataset.bid)); break;
     case 'savebiz': await saveBiz(+b.dataset.bid || null); break;
-    case 'delbiz': try { await A.api('DELETE', `/api/businesses/${+b.dataset.bid}`); OS.businesses = OS.businesses.filter(x => x.id !== +b.dataset.bid); A.render(); A.toast('Business deleted'); } catch (err) { A.toast(err.message, 'alert'); } break;
+    case 'delbiz': delBizModal(+b.dataset.bid); break;
+    case 'delbizok': await delBizGo(b); break;
     case 'mqmore': MQ.more = !MQ.more; mqRender(['detail']); break;
     case 'selall': { const P = cp(c.id); P.sel = new Set((P.items || []).filter(i => SENT.includes(i.status)).map(i => i.id)); A.$('#c-items').innerHTML = itemsHTML(c); break; }
     case 'selnone': cp(c.id).sel = new Set(); A.$('#c-items').innerHTML = itemsHTML(c); break;
@@ -1715,19 +1932,25 @@ async function onClick(e) {
     case 'previewfile': { const P = cp(c.id); P.tab = 'message'; P.previewMode = 'file'; A.render(); setTimeout(() => document.querySelector('.pvcard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100); break; }
     case 'reviewnoconf': { const P = cp(c.id); P.tab = 'leads'; P.filter = 'noconf'; P.items = null; A.render(); break; }
     case 'newnote': {
-      const bid = b.dataset.bid || (NT.biz && NT.biz !== 'all' && NT.biz !== 'none' ? NT.biz : (OS.businesses || []).length === 1 ? OS.businesses[0].id : '');
-      try { const r = await A.api('POST', '/api/notes', { title: b.dataset.title || '', tag: b.dataset.ntype || 'idea', body: b.dataset.body || '', business_id: +bid || null }); NT.notes.unshift(r.note); NT.notes.sort(byOrder); NT.tag = 'all'; NT.q = ''; A.render(); openNote(r.note.id); setTimeout(() => (b.dataset.title ? A.$('#nt-body') : A.$('#nt-title'))?.focus(), 0); }
+      const fid = +b.dataset.fid || null, f = fid && NT.notes.find(x => x.id === fid);
+      const bid = f ? f.business_id : b.dataset.bid !== undefined ? b.dataset.bid : (NT.biz && NT.biz !== 'all' && NT.biz !== 'none' ? NT.biz : (OS.businesses || []).length === 1 ? OS.businesses[0].id : '');
+      try { const r = await A.api('POST', '/api/notes', { title: b.dataset.title || '', tag: b.dataset.ntype || 'idea', body: b.dataset.body || '', business_id: +bid || null, ...(fid ? { folder_id: fid } : {}) }); ntPut(r.note); NT.tag = 'all'; NT.q = ''; A.render(); openNote(r.note.id); setTimeout(() => (b.dataset.title ? A.$('#nt-body') : A.$('#nt-title'))?.focus(), 0); }
       catch (err) { A.toast(err.message, 'alert'); }
       break;
     }
-    case 'pinnote': { const n = NT.notes.find(x => x.id === NT.sel); await ntFlush({ pinned: !n.pinned }); NT.notes.sort(byOrder); b.textContent = NT.notes.find(x => x.id === NT.sel).pinned ? '📌' : '📍'; A.$('#nt-list').innerHTML = ntList(); break; }
+    case 'pinnote': { const n = NT.notes.find(x => x.id === NT.sel); await ntFlush({ pinned: !n.pinned }); b.textContent = NT.notes.find(x => x.id === NT.sel).pinned ? '📌' : '📍'; break; }
+    case 'dupnote': { const c = await ntDuplicate(NT.sel); if (c) openNote(c.id); break; }
+    case 'newfolder': { const bid = NT.biz && NT.biz !== 'all' && NT.biz !== 'none' ? NT.biz : (OS.businesses || []).length === 1 ? OS.businesses[0].id : ''; await ntNewFolder(+bid || null); break; }
+    case 'ntback': if (ntDrag.justDropped) break; NT.folder = null; A.render(); break;
+    case 'delfolderok': { const fid = +b.dataset.fid, del = document.querySelector('[name="dfnotes"]:checked')?.value === 'delete'; b.disabled = true;
+      try { await A.api('DELETE', `/api/notes/${fid}${del ? '?notes=delete' : ''}`); NT.folder = null; A.closeOverlay(); await loadNotes(); A.render(); A.toast(del ? 'Folder and its notes deleted' : 'Folder deleted. Its notes are back on the board.'); } catch (err) { A.toast(err.message, 'alert'); b.disabled = false; } break; }
     case 'delnote': {
       const n = NT.notes.find(x => x.id === NT.sel);
       A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete note" style="width:min(420px,100%)"><div class="card-h"><div><h2>Delete “${A.esc(n.title || 'Untitled')}”?</h2><p>This can't be undone. Campaigns that used it keep their message.</p></div></div>
         <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="delnoteok">${A.ic('trash', 14)}Delete</button></div></div></div>`;
       break;
     }
-    case 'delnoteok': { ntPending = null; await A.api('DELETE', `/api/notes/${NT.sel}`).catch(() => {}); NT.notes = NT.notes.filter(x => x.id !== NT.sel); NT.sel = NT.notes[0]?.id ?? null; A.closeOverlay(); A.render(); A.toast('Note deleted'); break; }
+    case 'delnoteok': { ntPending = null; await A.api('DELETE', `/api/notes/${NT.sel}`).catch(() => {}); NT.notes = NT.notes.filter(x => x.id !== NT.sel); NT.sel = noteOnly()[0]?.id ?? null; A.closeOverlay(); A.render(); A.toast('Note deleted'); break; }
     case 'notecopy': { const n = NT.notes.find(x => x.id === NT.sel); try { await navigator.clipboard.writeText((n.subject ? n.subject + '\n\n' : '') + n.body); A.toast('Copied'); } catch { A.toast('Copy failed. Select the text instead.', 'alert'); } break; }
     case 'notetocamp': { await ntFlush(); if (!OS.loaded) await loadOutreach(); noteToCampaignModal(NT.notes.find(x => x.id === NT.sel)); break; }
     case 'notetocampok': {
@@ -1857,8 +2080,9 @@ function onInput(e) {
   if (t.id === 'ac-name') { AC.name = t.value; return; }
   if (t.id === 'ac-limit') { const v = Math.round(+t.value); if (v >= 1) { AC.limit = Math.min(20000, v); AC.limitOn = true; const r = document.querySelector('[name="aclim"][value="some"]'); if (r) r.checked = true; acRefreshSum(); } return; }
   if (t.id === 'mq-q') { MQ.q = t.value; mqRender(['list', 'detail']); return; }
-  if (t.id === 'nt-q') { NT.q = t.value; A.$('#nt-list').innerHTML = ntList(); return; }
-  if (['nt-title', 'nt-subj', 'nt-body', 'nt-memo'].includes(t.id)) { ntLast = t.id === 'nt-title' ? ntLast : t.id; ntQueueSave(); return; }
+  if (t.id === 'nt-q') { NT.q = t.value; ntRefresh(); return; }
+  if (t.id === 'nt-fname') { ntRenameFolder(t.value); return; }
+  if (['nt-title', 'nt-subj', 'nt-body', 'nt-memo'].includes(t.id)) { ntLast = t.id === 'nt-title' || t.id === 'nt-memo' ? ntLast : t.id; if (t.id === 'nt-subj' || t.id === 'nt-body') grow(t); ntQueueSave(); return; }
   if (t.id === 'del-in') { const ok = t.value.trim() === 'DELETE'; const bt = document.querySelector('[data-o="delcampok"]'); if (bt) bt.disabled = !ok; return; }
   if (t.dataset && t.dataset.spf) { updateFallbackHints(); return; }
   if (t.dataset.msave !== undefined && c) {
@@ -1893,9 +2117,10 @@ function onChange(e) {
     if (key === 'settings' && c) saveSetting(c, { daily_limit: limitVal('settings') });
     return;
   }
-  if (t.id === 'nt-stage') { NT.tag = t.value; A.$('#nt-list').innerHTML = ntList(); return; }
+  if (t.id === 'nt-stage') { NT.tag = t.value; ntRefresh(); return; }
   if (t.id === 'sp-biz' || t.id === 'sp-show') { SP[t.id === 'sp-biz' ? 'biz' : 'show'] = t.value; spRefresh(); return; }
-  if (t.id === 'nt-biz') { const n = NT.notes.find(x => x.id === NT.sel); if (n) { n.business_id = +t.value || null; ntFlush({ business_id: n.business_id }); } return; }
+  if (t.id === 'nt-biz') { const n = NT.notes.find(x => x.id === NT.sel); if (n) { n.business_id = +t.value || null; ntFlush({ business_id: n.business_id }).then(m => { const fs = A.$('#nt-folder'); if (m && fs) fs.innerHTML = folderSelect(m); }); } return; }
+  if (t.id === 'nt-folder') { const n = NT.notes.find(x => x.id === NT.sel); if (n) ntFlush({ folder_id: +t.value || null }).then(m => m && A.toast(m.folder_id ? `Moved to ${noteLabel(folderOf(m))}` : 'Taken out of the folder')); return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
   if (t.name === 'accamp') { AC.cid = +t.value; AC.summary = null; acModal(); acSummary(); return; }
   const pick = t.closest && t.closest('[data-spick]');
@@ -1931,6 +2156,13 @@ function onKey(e) {
     if (e.key === 'ArrowRight') { e.preventDefault(); rvGo(1); return; }
     if (e.key === 'ArrowLeft') { e.preventDefault(); rvGo(-1); return; }
   }
+  if (document.querySelector('.pbmenu')) {   // a card's menu: Escape closes it, arrows move through it
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ntMenuClose(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const its = [...document.querySelectorAll('.pbmenu button')], i = its.indexOf(document.activeElement); e.preventDefault(); its[(i + (e.key === 'ArrowDown' ? 1 : -1) + its.length) % its.length]?.focus(); return; }
+  }
+  if (e.target.id === 'nt-subj' && e.key === 'Enter') { e.preventDefault(); A.$('#nt-body')?.focus(); return; }   // a subject is one line
+  if (e.target.id === 'nt-fname' && e.key === 'Enter') { e.preventDefault(); e.target.blur(); return; }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.paper[data-note]')) { e.preventDefault(); e.target.click(); return; }
   if (e.target.id === 'del-in' && e.key === 'Enter') { e.preventDefault(); document.querySelector('[data-o="delcampok"]:not([disabled])')?.click(); return; }
   if (A.currentView() !== 'manual' || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('.scrim') || e.metaKey || e.ctrlKey) return;
   const k = e.key.toLowerCase();
@@ -2006,7 +2238,9 @@ export function install(ctx) {
   document.addEventListener('pointerup', ntPointerUp);
   document.addEventListener('pointercancel', ntPointerUp);
   document.addEventListener('touchmove', (e) => { if (ntDrag.started || ntDrag.armed && ntDrag.card) e.preventDefault(); }, { passive: false });
-  window.addEventListener('hashchange', () => { stopPoll(); flushSave(); ntFlush(); flushSteps(); });
+  window.addEventListener('hashchange', () => { stopPoll(); flushSave(); ntFlush(); flushSteps(); ntMenuClose(); });
+  addEventListener('scroll', () => document.querySelector('.pbmenu') && ntMenuClose(), { passive: true });
+  document.addEventListener('pointerdown', (e) => { if (document.querySelector('.pbmenu') && !e.target.closest?.('.pbmenu, [data-nmenu], [data-bizmenu]')) ntMenuClose(); }, true);
   document.addEventListener('lh-ext-ready', () => { if (A.currentView() === 'manual' && MQ.loaded) A.render(); });
   document.addEventListener('click', (e) => { if (e.target.closest?.('[data-mqopened]')) mqOpened(); }, true);
   document.addEventListener('visibilitychange', mqBack);
