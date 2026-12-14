@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { acceptName, cleanNames } from '../src/names.js';
-import { fillNames } from '../src/outreach.js';
+import { fillNames, cleanPendingNames } from '../src/outreach.js';
+import { d1 } from './helpers/d1.mjs';
 import { cleanCompanyName, personalize } from '../public/shared/personalize.js';
 
 test('acceptName keeps answers that only remove words', () => {
@@ -51,4 +52,27 @@ test('when the rules remove more of the same words than the model, the rules win
   const leads = [{ name: 'Anytime Plumbing 365, Drain Cleaning & Repair', city: 'Irving', region: 'TX', website: 'anytimeplumbing365.com' }, { name: 'Brightwater Plumbing San Diego', city: 'San Diego', region: 'CA' }];
   const r = await cleanNames({ AI: fakeAI(n => n.replace(' San Diego', '')) }, leads);
   assert.deepEqual(r, [{ name: 'Anytime Plumbing 365', src: 'ai' }, { name: 'Brightwater Plumbing', src: 'ai' }]);
+});
+test('the scheduled name cleaner reads only leads still waiting for a name, through the leads_unnamed index', async () => {
+  const { db, env } = d1();
+  const t = Date.now();
+  db.exec("DELETE FROM leads; INSERT OR REPLACE INTO meta (k, v) VALUES ('seq', '1000');");
+  const add = db.prepare('INSERT INTO leads (id, seq, place_id, name, status, deleted, short_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  for (let i = 1; i <= 30; i++) add.run(i, i, 'p' + i, `Biz ${i}, Plumbing & Drains`, i === 3 ? 1 : 0, i === 27 ? 1 : 0, i <= 25 ? `Biz ${i}` : null, t, t);
+  add.run(31, 31, 'p31', 'In Campaign Plumbing, Drains', 1, 0, null, t, t);
+  // The query the cron really sends, planned by SQLite: it must use the small index, never scan every lead.
+  const sent = [];
+  const spy = { ...env, AI: fakeAI(n => n.split(',')[0]), DB: { ...env.DB, prepare: q => { sent.push(q); return env.DB.prepare(q); } } };
+  assert.equal(await cleanPendingNames(spy, 3), 3);
+  const q = sent.find(x => /FROM leads WHERE short_name IS NULL/.test(x));
+  const plan = db.prepare('EXPLAIN QUERY PLAN ' + q).all(3).map(r => r.detail).join(' | ');
+  assert.match(plan, /USING INDEX leads_unnamed/);
+  assert.doesNotMatch(plan, /SCAN leads(?! USING)/);
+  // Leads in a campaign first, then newest; the deleted lead is skipped.
+  assert.deepEqual(db.prepare('SELECT id FROM leads WHERE short_name IS NOT NULL AND id > 25 ORDER BY id').all().map(r => r.id), [29, 30, 31]);
+  assert.equal(db.prepare('SELECT short_name FROM leads WHERE id = 31').get().short_name, 'In Campaign Plumbing');
+  assert.equal(await cleanPendingNames(spy), 2);   // 26 and 28
+  assert.equal(await cleanPendingNames(spy), 0, 'nothing left to clean');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM leads WHERE short_name IS NULL AND deleted = 0').get().n, 0);
+  assert.equal(db.prepare('SELECT short_name FROM leads WHERE id = 27').get().short_name, null, 'deleted leads are left alone');
 });

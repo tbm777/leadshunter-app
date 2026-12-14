@@ -1348,7 +1348,9 @@ export async function fillNames(env, rows) {
   for (const part of chunk(stmts, 400)) await env.DB.batch(part);
   return done.length;
 }
-/** Every 10 minutes: clean the names of leads that don't have one yet, leads in campaigns first. */
+/** Every 10 minutes: clean the names of leads that don't have one yet, leads in campaigns first.
+ *  Reads through the leads_unnamed index (migration 0047), so it only touches leads still waiting for a name.
+ *  Keep this WHERE clause exactly as the index's, or SQLite falls back to reading every lead. */
 export async function cleanPendingNames(env, limit = 120) {
   const r = await env.DB.prepare('SELECT id, name, city, region, website FROM leads WHERE short_name IS NULL AND deleted = 0 ORDER BY (status = 1) DESC, id DESC LIMIT ?').bind(limit).all();
   return fillNames(env, r.results);
