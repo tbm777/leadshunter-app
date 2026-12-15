@@ -738,7 +738,7 @@ export async function ingestCell(env, s, params, b) {
   const byPid = new Map(), domains = new Set(), phones = new Set();
   const pids = keep.map(l => l.place_id), doms = [...new Set(keep.map(l => l.domain).filter(Boolean))], phs = [...new Set(keep.filter(l => !l.sharedPhone).map(l => l.phone_e164).filter(Boolean))];
   for (const part of chunk(pids, 90)) {
-    const r = await env.DB.prepare(`SELECT id, place_id, deleted FROM leads WHERE place_id IN (${inList(part.length)})`).bind(...part).all();
+    const r = await env.DB.prepare(`SELECT id, place_id, deleted, search_id, checked_at FROM leads WHERE place_id IN (${inList(part.length)})`).bind(...part).all();
     for (const x of r.results) byPid.set(x.place_id, x);
   }
   for (const part of chunk(doms, 90)) {
@@ -757,6 +757,9 @@ export async function ingestCell(env, s, params, b) {
   let dup = 0;
   for (const l of keep) {
     const ex = byPid.get(l.place_id);
+    // Found again by the same search after its website check hid it (no matching form, or past the limit): it's the same
+    // lead, already counted and checked, so it isn't counted as new or checked again.
+    if (ex && ex.deleted && ex.search_id === s.id && ex.checked_at != null) { dup++; continue; }
     if (ex && ex.deleted && inserts.length + revives.length < remaining) { revives.push(l); continue; }
     if (ex) { updates.push(l); dup++; continue; }
     if ((l.domain && domains.has(l.domain)) || (l.phone_e164 && !l.sharedPhone && phones.has(l.phone_e164))) { dup++; continue; }

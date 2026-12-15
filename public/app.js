@@ -810,7 +810,9 @@ async function poll() {
   } catch (e) { console.warn('poll failed', e); }
 }
 function announce(s) {
-  if (s.status === 'done') toast(s.kind === 'check' ? `${s.name}: done` : `${s.name}: ${fmt(s.new)} new lead${s.new === 1 ? '' : 's'}`);
+  // With a form filter, only the leads that passed the website check are kept in Leads, so that's the number to show.
+  const n = s.form && s.form !== 'any' ? s.qualified : s.new;
+  if (s.status === 'done') toast(s.kind === 'check' ? `${s.name}: done` : `${s.name}: ${fmt(n)} new lead${n === 1 ? '' : 's'}`);
   else if (s.status === 'failed') toast(`${s.name} stopped. Open Find leads for details`, 'alert');
 }
 async function refreshSearches(loud = false) {
