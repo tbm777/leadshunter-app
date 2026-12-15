@@ -53,7 +53,14 @@ export const adNames = s => String(s || '').split(',').map(x => x.trim()).filter
 const andList = s => { const a = String(s || '').split(',').map(x => x.trim()).filter(Boolean); return a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a[0] || ''; };
 /** First name of a sender profile: the app's shape ({ first_name }) or the form engine's ({ firstName }). */
 export const senderFirst = (_l, s) => String(s?.first_name ?? s?.firstName ?? '').trim().split(/\s+/)[0] || '';
-const adsTag = l => andList(adNames(l.ads));
+/** Which ad platform a message names when a business runs several: Google Ads first, then Meta, then the rest in this order. */
+export const AD_ORDER = ['Google Ads', 'Meta', 'Microsoft Ads', 'Nextdoor', 'TikTok', 'LinkedIn', 'Pinterest', 'Snapchat', 'Reddit'];
+const adRank = n => { const i = AD_ORDER.findIndex(a => adName(a).toLowerCase() === adName(n).toLowerCase()); return i < 0 ? AD_ORDER.length : i; };
+/** The one ad platform a lead's stored list ("Meta, Google Ads, TikTok") leads with: "Google Ads". Unknown names keep their stored order, after the known ones. */
+const adsInOrder = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean).map((n, i) => [adRank(n), i, n]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => adName(x[2]));
+export const topAd = s => adsInOrder(s)[0] || '';
+const adTag = l => topAd(l.ads);
+const adsTag = l => andList(adsInOrder(l.ads).join(', '));
 const years = l => { const y = +l.founded, n = new Date().getFullYear() - y; return y && n >= 1 ? String(n) : ''; };
 const TAGS = {
   'company name': l => cleanCompanyName(l.name, l), company: l => cleanCompanyName(l.name, l), business: l => cleanCompanyName(l.name, l), 'business name': l => cleanCompanyName(l.name, l),
@@ -65,7 +72,9 @@ const TAGS = {
   'year founded': l => (+l.founded ? String(+l.founded) : ''),
   hours: l => l.hours || '', 'opening hours': l => l.hours || '',
   'chat tool': l => l.chat || '', 'chat widget': l => l.chat || '',
-  'ad platforms': adsTag, ads: adsTag,
+  // [Ad platform] names one: the business's top platform (Google Ads, then Meta Ads...). [Ad platforms] and {ads} were the
+  // full list until Dec 2026 and now name one too, so saved messages read "running Google Ads". [All ad platforms] lists every one.
+  'ad platform': adTag, 'ad platforms': adTag, ads: adTag, 'top ad platform': adTag, 'all ad platforms': adsTag,
   // The sender: the first name of the sender profile a message goes out as (each send uses its own profile).
   // [Your Name] is the placeholder people already type in signatures, so it means the same.
   'sender name': senderFirst, 'sender first name': senderFirst, 'sender': senderFirst, 'your name': senderFirst, 'my name': senderFirst,
@@ -84,7 +93,7 @@ export function personalize(text, lead = {}, sender = null) {
     const { name, fallback } = tagParts(m), k = keyOf(name);
     if (!(k in TAGS)) return m[0];
     const v = TAGS[k](lead || {}, sender);
-    if (v && TAGS[k] === adsTag) return v + AD;   // ad platform names end in Ads, so "[Ad platforms] ads" must not read "Meta Ads ads"
+    if (v && (TAGS[k] === adsTag || TAGS[k] === adTag)) return v + AD;   // ad platform names end in Ads, so "[Ad platforms] ads" must not read "Meta Ads ads"
     return v || (fallback != null ? fallback.trim() : FALLBACK[k]) || EMPTY;
   });
   // A tag with nothing to say leaves no double space or space before punctuation behind.
@@ -97,9 +106,11 @@ export const MERGE_TAGS = ['Company Name', 'City', 'State', 'Industry', 'Sender 
 /** True when a text uses the sender's name, so previews can say whose name it shows. */
 export const usesSender = text => [...String(text || '').matchAll(TAG_RE)].some(m => TAGS[keyOf(tagParts(m).name)] === senderFirst);
 /** Signal tags offered in the editor: [label, what the button inserts]. */
-export const SIGNAL_TAGS = [['Rating', '[Rating|great]'], ['Reviews', '[Reviews|many]'], ['Years in business', '[Years in business|many]'], ['Hours', '[Hours]'], ['Chat tool', '[Chat tool]'], ['Ad platforms', '[Ad platforms]']];
+export const SIGNAL_TAGS = [['Rating', '[Rating|great]'], ['Reviews', '[Reviews|many]'], ['Years in business', '[Years in business|many]'], ['Hours', '[Hours]'], ['Chat tool', '[Chat tool]'], ['Ad platform', '[Ad platform]'], ['All ad platforms', '[All ad platforms]']];
+/** What a signal chip's tooltip says it inserts, when the tag name alone doesn't say it. */
+export const SIGNAL_HINTS = { 'Ad platform': 'Names one ad platform per business: Google Ads when they run it, otherwise Meta Ads, otherwise their next one', 'All ad platforms': 'Lists every ad platform a business runs, for example Google Ads, Meta Ads and TikTok Ads' };
 /** Signal tags used in a text: [{ key, label, fallback }], for "known for N of M leads" notes. */
-const SIGNAL_KEYS = { rating: 'Rating', 'google rating': 'Rating', reviews: 'Reviews', 'review count': 'Reviews', 'google reviews': 'Reviews', 'years in business': 'Years in business', years: 'Years in business', 'year founded': 'Year founded', hours: 'Hours', 'opening hours': 'Hours', 'chat tool': 'Chat tool', 'chat widget': 'Chat tool', 'ad platforms': 'Ad platforms', ads: 'Ad platforms' };
+const SIGNAL_KEYS = { rating: 'Rating', 'google rating': 'Rating', reviews: 'Reviews', 'review count': 'Reviews', 'google reviews': 'Reviews', 'years in business': 'Years in business', years: 'Years in business', 'year founded': 'Year founded', hours: 'Hours', 'opening hours': 'Hours', 'chat tool': 'Chat tool', 'chat widget': 'Chat tool', 'ad platform': 'Ad platform', 'ad platforms': 'Ad platform', ads: 'Ad platform', 'top ad platform': 'Ad platform', 'all ad platforms': 'All ad platforms' };
 export function signalTags(text) {
   const out = new Map();
   for (const m of String(text || '').matchAll(TAG_RE)) {
@@ -117,5 +128,7 @@ export function unknownTags(text) {
   for (const m of String(text || '').matchAll(TAG_RE)) if (!KNOWN.has(keyOf(tagParts(m).name))) out.add(m[0]);
   return [...out];
 }
+/** A tag's own tooltip where "Filled in for each business" doesn't say enough (the ad platform tags). */
+export const tagHint = raw => { const f = TAGS[keyOf(raw)]; return f === adTag ? SIGNAL_HINTS['Ad platform'] : f === adsTag ? SIGNAL_HINTS['All ad platforms'] : ''; };
 /** True when the bracketed word is a merge tag (for highlighting in the editor). */
 export const isMergeTag = raw => KNOWN.has(keyOf(raw));

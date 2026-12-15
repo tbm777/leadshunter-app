@@ -1,9 +1,9 @@
 // LeadsHunter outreach pages: campaigns, manual queue, messages, sender profiles. Plugs into app.js through install().
-import { personalize, TAG_RE, tagParts, isMergeTag, cleanCompanyName, MERGE_TAGS, SIGNAL_TAGS, signalTags, hasTag, unknownTags, usesSender } from './shared/personalize.js';
+import { personalize, TAG_RE, tagParts, isMergeTag, cleanCompanyName, MERGE_TAGS, SIGNAL_TAGS, SIGNAL_HINTS, tagHint, signalTags, hasTag, unknownTags, usesSender } from './shared/personalize.js';
 import './shared/taghl.js';
 import { checkMessage } from './shared/msgcheck.js';
 // A merge tag button: friendly label, inserts the bracketed tag at the cursor.
-const schip = (label, ins, attr) => `<button type="button" class="vchip sig" data-${attr}="${ins}" title="Insert ${ins}"><span class="vchip-plus">+</span>${label}</button>`;
+const schip = (label, ins, attr) => `<button type="button" class="vchip sig" data-${attr}="${ins}" title="${SIGNAL_HINTS[label] ? `${SIGNAL_HINTS[label]}. Inserts ${ins}` : `Insert ${ins}`}"><span class="vchip-plus">+</span>${label}</button>`;
 // Signals row: what the Google listing and website check know. The word after | is used when a business doesn't have it.
 const sigbar = attr => `<div class="tagbar"><span class="tagbar-l" title="From the Google listing and the website check. The word after | is used when a business doesn't have it, for example [Reviews|many].">Signals</span>${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, attr)).join('')}</div>`;
 const vchip = (t, attr) => `<button type="button" class="vchip" data-${attr}="[${t}]" title="Insert [${t}]"><span class="vchip-plus">+</span>${t.charAt(0) + t.slice(1).toLowerCase()}</button>`;
@@ -490,7 +490,7 @@ function coverage(c, text) {
   const P = c ? cp(c.id) : {}, its = P.items || [], leads = its.map(leadFor), of = P.more ? `the first ${A.fmt(leads.length)}` : A.fmt(leads.length);
   return tags.map(t => {
     const n = leads.filter(l => hasTag(t.key, l)).length, miss = leads.length - n;
-    const only = ['Chat tool', 'Ad platforms', 'Years in business'].includes(t.label) ? ', or add only leads that have it (Signals filters in Leads)' : '';
+    const only = ['Chat tool', 'Ad platform', 'All ad platforms', 'Years in business'].includes(t.label) ? ', or add only leads that have it (Signals filters in Leads)' : '';
     const rest = t.fallback ? `get “${t.fallback}” instead` : `get nothing there. Check the sentence still reads well, add a fallback like [${t.label}|…]${only}`;
     return { level: miss || !leads.length ? 'info' : 'ok', text: leads.length ? (miss ? `${t.label} is known for ${A.fmt(n)} of ${of} leads. The other ${A.fmt(miss)} ${rest}.` : `${t.label} is known for ${P.more ? of : `all ${of}`} leads.`)
       : `${t.label}: leads without it ${rest}.` };
@@ -1216,7 +1216,7 @@ function previewHTML(text, max = 420) {
   let html = '', last = 0;
   for (const m of s.matchAll(TAG_RE)) {
     const { name, fallback } = tagParts(m), ok = isMergeTag(name);
-    html += A.esc(s.slice(last, m.index)) + `<span class="ptag ${ok ? '' : 'bad'}" title="${ok ? `${usesSender(m[0]) ? 'Filled in with the first name of the sender profile it goes out as' : 'Filled in for each business'}${fallback ? `, or “${A.esc(fallback.trim())}” when unknown` : ''}` : 'Not a merge tag: sent exactly as written'}">${A.esc(ok ? name.trim() : m[0])}</span>`;
+    html += A.esc(s.slice(last, m.index)) + `<span class="ptag ${ok ? '' : 'bad'}" title="${ok ? `${usesSender(m[0]) ? 'Filled in with the first name of the sender profile it goes out as' : A.esc(tagHint(name)) || 'Filled in for each business'}${fallback ? `, or “${A.esc(fallback.trim())}” when unknown` : ''}` : 'Not a merge tag: sent exactly as written'}">${A.esc(ok ? name.trim() : m[0])}</span>`;
     last = m.index + m[0].length;
   }
   return html + A.esc(s.slice(last));

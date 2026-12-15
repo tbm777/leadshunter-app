@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { foundedYear, detectSignals, hoursSummary } from '../runner/lib/signals.mjs';
-import { personalize, signalTags, unknownTags, adName, adNames } from '../public/shared/personalize.js';
+import { personalize, signalTags, unknownTags, adName, adNames, topAd, hasTag, SIGNAL_TAGS, tagHint } from '../public/shared/personalize.js';
 
 const NOW = new Date('2026-06-01');
 test('years in business: explicit statements only', () => {
@@ -40,7 +40,8 @@ test('signal tags with fallbacks', () => {
   const L = { name: 'Summit Roofing LLC', rating: 4.83, reviews: 1270, founded: 2009, chat: 'Podium', ads: 'Google Ads, Meta' };
   assert.equal(personalize('Your [Rating]-star rating and [Reviews|many] reviews', L), 'Your 4.8-star rating and 1,270 reviews');
   assert.equal(personalize('Your [Rating|great] rating and [Reviews|many] reviews', { name: 'X' }), 'Your great rating and many reviews');
-  assert.equal(personalize('You run [Ad platforms] ads', L), 'You run Google Ads and Meta Ads');
+  assert.equal(personalize('You run [Ad platforms] ads', L), 'You run Google Ads');   // one platform, Google Ads first
+  assert.equal(personalize('You run [All ad platforms] ads', L), 'You run Google Ads and Meta Ads');
   assert.equal(personalize('I saw [Chat tool] on your site, nice.', { name: 'X' }), 'I saw on your site, nice.');
   assert.equal(personalize('Hi {{company|there}}', L), 'Hi Summit Roofing');
   assert.equal(personalize('Zero [Reviews|no] reviews', { reviews: 0 }), 'Zero no reviews');
@@ -76,12 +77,37 @@ test('ad platform names end in Ads where people see them', () => {
   assert.equal(adNames(''), '');
   assert.equal(adNames(null), '');
   const L = { name: 'X', ads: 'Meta, LinkedIn' };
-  assert.equal(personalize('[Ad platforms]', L), 'Meta Ads and LinkedIn Ads');
-  assert.equal(personalize('{ads}', { ads: 'Google Ads, Meta, Reddit' }), 'Google Ads, Meta Ads and Reddit Ads');
+  assert.equal(personalize('[All ad platforms]', L), 'Meta Ads and LinkedIn Ads');
+  assert.equal(personalize('[All ad platforms]', { ads: 'Reddit, Meta, Google Ads' }), 'Google Ads, Meta Ads and Reddit Ads');   // Google Ads first
   // Copy that already says "ads" after the tag doesn't double it.
-  assert.equal(personalize('Saw your [Ad platforms] ads running.', L), 'Saw your Meta Ads and LinkedIn Ads running.');
-  assert.equal(personalize('Your [Ad platforms] Ads look good', L), 'Your Meta Ads and LinkedIn Ads look good');
-  assert.equal(personalize('[Ad platforms] adsense', L), 'Meta Ads and LinkedIn Ads adsense');
+  assert.equal(personalize('Saw your [All ad platforms] ads running.', L), 'Saw your Meta Ads and LinkedIn Ads running.');
+  assert.equal(personalize('Your [Ad platforms] Ads look good', L), 'Your Meta Ads look good');
+  assert.equal(personalize('[All ad platforms] adsense', L), 'Meta Ads and LinkedIn Ads adsense');
   // The fallback keeps the word that follows: no platforms found reads "online ads".
   assert.equal(personalize('Your [Ad platforms|online] ads', { name: 'X', ads: '' }), 'Your online ads');
+  assert.equal(personalize('Your [All ad platforms|online] ads', { name: 'X', ads: '' }), 'Your online ads');
+});
+
+test('[Ad platform] names one platform: Google Ads, then Meta Ads, then the rest', () => {
+  const run = ads => personalize("Noticed you've been running [Ad platforms].", { name: 'X', ads });
+  assert.equal(run('Meta, Google Ads, TikTok, LinkedIn, Pinterest, Reddit'), "Noticed you've been running Google Ads.");
+  assert.equal(run('TikTok, Meta, LinkedIn'), "Noticed you've been running Meta Ads.");
+  assert.equal(run('Reddit, TikTok, Microsoft Ads'), "Noticed you've been running Microsoft Ads.");
+  assert.equal(run('Reddit, Snapchat'), "Noticed you've been running Snapchat Ads.");
+  assert.equal(run('Acme, Reddit'), "Noticed you've been running Reddit Ads.");   // a name we don't know goes last
+  assert.equal(run('Acme'), "Noticed you've been running Acme Ads.");
+  assert.equal(run(''), "Noticed you've been running.");   // nothing found: the tag is left out, like any other
+  for (const t of ['[Ad platform]', '[ad_platform]', '{ads}', '{{Top ad platform}}']) assert.equal(personalize(t, { ads: 'Meta, Google Ads' }), 'Google Ads');
+  assert.equal(personalize('Your [Ad platform] ads', { ads: 'TikTok, Meta' }), 'Your Meta Ads');
+  assert.equal(personalize('Your [Ad platform|online] ads', { ads: null }), 'Your online ads');
+  assert.equal(topAd('Meta, Google Ads'), 'Google Ads');
+  assert.equal(topAd(''), '');
+  assert.equal(hasTag('ad platform', { ads: 'Meta' }), true);
+  assert.equal(hasTag('all ad platforms', { ads: '' }), false);
+  assert.deepEqual(unknownTags('[Ad platform] [Ad platforms] [All ad platforms] [Top ad platform] {ads}'), []);
+  assert.deepEqual(signalTags('[Ad platforms] then [All ad platforms|online]').map(t => [t.label, t.fallback]), [['Ad platform', ''], ['All ad platforms', 'online']]);
+  assert.ok(SIGNAL_TAGS.some(([l, ins]) => l === 'Ad platform' && ins === '[Ad platform]'));
+  assert.ok(SIGNAL_TAGS.some(([l, ins]) => l === 'All ad platforms' && ins === '[All ad platforms]'));
+  assert.match(tagHint('Ad platforms'), /Google Ads/);
+  assert.equal(tagHint('City'), '');
 });
