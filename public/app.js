@@ -1,7 +1,7 @@
 // LeadsHunter web app (phase 1: leads). Plain ES modules, no build step.
 import { buildCells, cityRadiusKm } from './shared/grid.js';
 import { parseAddress, prettyPhone } from './shared/normalize.js';
-import { cleanCompanyName } from './shared/personalize.js';
+import { cleanCompanyName, adName, adNames } from './shared/personalize.js';
 import { installSelects } from './nselect.js';
 import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto } from './outreach.js';
 
@@ -437,7 +437,7 @@ function ddOpts(key) {
     const m = C[key === 'chat' ? 15 : 16], none = key === 'chat' ? 'No chat widget' : 'No ad tags found', any = key === 'chat' ? 'Has any chat widget' : 'Has any ad tags';
     const named = [...m.keys()].filter(k => k !== 'any' && k !== 'none').concat([...L$.F[key]].filter(k => k !== 'any' && k !== 'none' && !m.has(k)));
     return [{ v: 'none', l: none, n: m.get('none') || 0 }, { v: 'any', l: any, n: m.get('any') || 0 },
-      ...named.map((k, i) => ({ v: k, l: k, n: m.get(k) || 0, sep: i === 0 })).sort((a, b) => b.n - a.n).map((o, i) => ({ ...o, sep: i === 0 }))];
+      ...named.map((k, i) => ({ v: k, l: key === 'ads' ? adName(k) : k, n: m.get(k) || 0, sep: i === 0 })).sort((a, b) => b.n - a.n).map((o, i) => ({ ...o, sep: i === 0 }))];
   }
   if (key === 'src') {
     const mine = ST.lists.map(l => ({ v: 'l' + l.id, l: l.name, n: C[12].get('l' + l.id) || 0, sub: 'Your list' }));
@@ -506,7 +506,7 @@ function renderPanel() {
       ${segF('ph', 'Phone number', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[8])}
       <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
     <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
-    <div class="fp-sec"><h5>Signals</h5>${dd('chat', 'Chat widget', 'Any')}${dd('ads', 'Ad tags', 'Any', 'Google Ads, Meta or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}${rngYears()}</div>
+    <div class="fp-sec"><h5>Signals</h5>${dd('chat', 'Chat widget', 'Any')}${dd('ads', 'Ad tags', 'Any', 'Google Ads, Meta Ads or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}${rngYears()}</div>
     <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${segF('em', 'Email address', [['any', 'Any'], ['yes', 'Found', 1], ['no', 'None', 0]], C[9])}</div>
     <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
   });
@@ -524,9 +524,9 @@ function summaryParts() {
   if (F.form.size) p.push(names(F.form, i => FM[i].toLowerCase()));
   if (F.em !== 'any') p.push(F.em === 'yes' ? 'email found' : 'no email');
   if (F.ph !== 'any') p.push(F.ph === 'yes' ? 'has phone' : 'no phone');
-  const pickTxt = set => names(set, v => v === 'none' ? 'none' : v === 'any' ? 'any' : v);
+  const pickTxt = (set, fn = v => v) => names(set, v => v === 'none' ? 'none' : v === 'any' ? 'any' : fn(v));
   if (F.chat.size) p.push('chat widget: ' + pickTxt(F.chat));
-  if (F.ads.size) p.push('ad tags: ' + pickTxt(F.ads));
+  if (F.ads.size) p.push('ad tags: ' + pickTxt(F.ads, adName));
   if (F.yMin > 0 || F.yMax < Infinity) p.push(`${yrsLbl(F)} in business` + (F.noYears ? ' or not stated' : '')); else if (!F.noYears) p.push('years in business stated');
   if (F.st.size) p.push('status ' + names(F.st, i => LS[i].toLowerCase()));
   if (F.src.size) p.push(F.src.size === 1 ? `in “${listName([...F.src][0])}”` : `in ${F.src.size} lists`);
@@ -595,7 +595,7 @@ function signalsHTML(L) {
       ${row('Hours', L.hours ? esc(L.hours) : muted('Not listed on Google'))}
       ${row('In business', notYet || (yrs >= 1 ? `<span class="num">${yrs}</span> year${yrs === 1 ? '' : 's'} · since ${L.founded}` : muted('Not stated on the site')))}
       ${row('Chat widget', notYet || (L.chat ? esc(L.chat) : muted('None found')))}
-      ${row('Ad tags', notYet || (L.ads ? esc(L.ads) : muted(L.tagmgr ? 'None found. Some tags could not be read.' : 'None found')))}</dl></section>`;
+      ${row('Ad tags', notYet || (L.ads ? esc(adNames(L.ads)) : muted(L.tagmgr ? 'None found. Some tags could not be read.' : 'None found')))}</dl></section>`;
 }
 const pathOf = u => { try { const x = new URL(u); return x.pathname === '/' ? 'Home page' : decodeURIComponent(x.pathname).replace(/\/$/, ''); } catch { return u; } };
 const hostOf = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return u; } };
@@ -663,7 +663,7 @@ const XCOLS = [
   ['city', 'City', 'Business', L => L.city || ''], ['region', 'State / province', 'Business', L => L.region || ''], ['postal', 'Postal code', 'Business', L => L.postal || ''], ['country', 'Country', 'Business', L => L.country || ''],
   ['rating', 'Rating', 'Business', L => L.rating ?? ''], ['reviews', 'Reviews', 'Business', L => L.reviews], ['maps', 'Maps link', 'Business', L => L.maps_url || ''],
   ['site', 'Site status', 'Website check', L => L.website ? SS[L.site_status] : 'No website'], ['platform', 'Platform', 'Website check', L => L.platform || ''],
-  ['hours', 'Opening hours', 'Signals', L => L.hours || ''], ['founded', 'Year founded', 'Signals', L => L.founded || ''], ['chat', 'Chat widget', 'Signals', L => L.chat || ''], ['ads', 'Ad platforms', 'Signals', L => L.ads || ''],
+  ['hours', 'Opening hours', 'Signals', L => L.hours || ''], ['founded', 'Year founded', 'Signals', L => L.founded || ''], ['chat', 'Chat widget', 'Signals', L => L.chat || ''], ['ads', 'Ad platforms', 'Signals', L => adNames(L.ads)],
   ['form', 'Contact form', 'Contact', L => FM[L.form_status]], ['formurl', 'Form page', 'Contact', L => L.form_url || ''], ['captcha', 'CAPTCHA type', 'Contact', L => L.form_status === 1 ? (L.captcha || '') : ''], ['email', 'Email', 'Contact', L => L.email || ''],
   ['status', 'Lead status', 'Pipeline', L => LS[L.status]], ['search', 'Found by search', 'Pipeline', L => searchName(L.search_id)], ['added', 'Date added', 'Pipeline', L => dayKey.format(new Date(L.created_at))], ['notes', 'Notes', 'Pipeline', L => L.notes || ''],
 ];
@@ -1006,7 +1006,7 @@ function collectHTML() {
     + pill('email', 'Emails', FS.emails, 'Looks for an email address on each website.')
     + pill('sig:years', 'Years in business', FS.sig.has('years'), 'Reads “since 1998” or “25 years of experience” on the website. No extra time.')
     + pill('sig:chat', 'Chat widget', FS.sig.has('chat'), 'Spots chat tools like Podium, Birdeye or GoHighLevel on the website. No extra time.')
-    + pill('sig:ads', 'Ad tags', FS.sig.has('ads'), 'Spots Google Ads, Meta and other ad tags on the website. One small extra download per site.')
+    + pill('sig:ads', 'Ad tags', FS.sig.has('ads'), 'Spots Google Ads, Meta Ads and other ad tags on the website. One small extra download per site.')
     + `</div><span class="fx-help">Rating, reviews and opening hours always come with every business.</span></div>`;
 }
 const dur = s => !s ? '—' : s < 60 ? `${s} s` : s < 3600 ? `${Math.ceil(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;

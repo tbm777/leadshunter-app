@@ -46,9 +46,14 @@ function cleanBasic(name) {
 }
 
 const num = n => Number(n).toLocaleString('en-US');
+/** How an ad platform reads everywhere people see it: "Meta" is stored, "Meta Ads" is shown and sent. Names that already end in Ads stay as they are. */
+export const adName = n => { const s = String(n || '').trim(); return !s || /\bads$/i.test(s) ? s : `${s} Ads`; };
+/** A lead's stored ad platforms ("Google Ads, Meta") as shown: "Google Ads, Meta Ads". */
+export const adNames = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean).map(adName).join(', ');
 const andList = s => { const a = String(s || '').split(',').map(x => x.trim()).filter(Boolean); return a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a[0] || ''; };
 /** First name of a sender profile: the app's shape ({ first_name }) or the form engine's ({ firstName }). */
 export const senderFirst = (_l, s) => String(s?.first_name ?? s?.firstName ?? '').trim().split(/\s+/)[0] || '';
+const adsTag = l => andList(adNames(l.ads));
 const years = l => { const y = +l.founded, n = new Date().getFullYear() - y; return y && n >= 1 ? String(n) : ''; };
 const TAGS = {
   'company name': l => cleanCompanyName(l.name, l), company: l => cleanCompanyName(l.name, l), business: l => cleanCompanyName(l.name, l), 'business name': l => cleanCompanyName(l.name, l),
@@ -60,7 +65,7 @@ const TAGS = {
   'year founded': l => (+l.founded ? String(+l.founded) : ''),
   hours: l => l.hours || '', 'opening hours': l => l.hours || '',
   'chat tool': l => l.chat || '', 'chat widget': l => l.chat || '',
-  'ad platforms': l => andList(l.ads), ads: l => andList(l.ads),
+  'ad platforms': adsTag, ads: adsTag,
   // The sender: the first name of the sender profile a message goes out as (each send uses its own profile).
   // [Your Name] is the placeholder people already type in signatures, so it means the same.
   'sender name': senderFirst, 'sender first name': senderFirst, 'sender': senderFirst, 'your name': senderFirst, 'my name': senderFirst,
@@ -74,14 +79,17 @@ export const tagParts = m => ({ name: m[1] || m[3] || m[5], fallback: m[2] ?? m[
 
 /** Fill the merge tags of a text for one business (lead) and, for [Sender Name], the sender profile it goes out as. */
 export function personalize(text, lead = {}, sender = null) {
-  const EMPTY = '\u0000';
+  const EMPTY = '\u0000', AD = '\u0001';
   const out = String(text || '').replace(TAG_RE, (...m) => {
     const { name, fallback } = tagParts(m), k = keyOf(name);
     if (!(k in TAGS)) return m[0];
-    return TAGS[k](lead || {}, sender) || (fallback != null ? fallback.trim() : FALLBACK[k]) || EMPTY;
+    const v = TAGS[k](lead || {}, sender);
+    if (v && TAGS[k] === adsTag) return v + AD;   // ad platform names end in Ads, so "[Ad platforms] ads" must not read "Meta Ads ads"
+    return v || (fallback != null ? fallback.trim() : FALLBACK[k]) || EMPTY;
   });
   // A tag with nothing to say leaves no double space or space before punctuation behind.
-  return out.replace(/ ?\u0000(?=[,.!?;:])/g, '').replace(/ \u0000 /g, ' ').replace(/ ?\u0000 ?/g, '');
+  return out.replace(/\u0001\s+ads\b/gi, '').replace(/\u0001/g, '')
+    .replace(/ ?\u0000(?=[,.!?;:])/g, '').replace(/ \u0000 /g, ' ').replace(/ ?\u0000 ?/g, '');
 }
 
 /** Tags offered in the editor (all styles above work; these are the ones shown as buttons). */

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { foundedYear, detectSignals, hoursSummary } from '../runner/lib/signals.mjs';
-import { personalize, signalTags, unknownTags } from '../public/shared/personalize.js';
+import { personalize, signalTags, unknownTags, adName, adNames } from '../public/shared/personalize.js';
 
 const NOW = new Date('2026-06-01');
 test('years in business: explicit statements only', () => {
@@ -40,7 +40,7 @@ test('signal tags with fallbacks', () => {
   const L = { name: 'Summit Roofing LLC', rating: 4.83, reviews: 1270, founded: 2009, chat: 'Podium', ads: 'Google Ads, Meta' };
   assert.equal(personalize('Your [Rating]-star rating and [Reviews|many] reviews', L), 'Your 4.8-star rating and 1,270 reviews');
   assert.equal(personalize('Your [Rating|great] rating and [Reviews|many] reviews', { name: 'X' }), 'Your great rating and many reviews');
-  assert.equal(personalize('You run [Ad platforms] ads', L), 'You run Google Ads and Meta ads');
+  assert.equal(personalize('You run [Ad platforms] ads', L), 'You run Google Ads and Meta Ads');
   assert.equal(personalize('I saw [Chat tool] on your site, nice.', { name: 'X' }), 'I saw on your site, nice.');
   assert.equal(personalize('Hi {{company|there}}', L), 'Hi Summit Roofing');
   assert.equal(personalize('Zero [Reviews|no] reviews', { reviews: 0 }), 'Zero no reviews');
@@ -64,4 +64,24 @@ test('only the signals a search asks for', () => {
   const g = JSON.parse(JSON.stringify(detectSignals([page], NOW, ['chat'])));
   assert.deepEqual(g, { chat: 'Tidio', ads: null, tagmgr: 0 });   // years left out, ads not checked
   assert.deepEqual({ ...detectSignals([page], NOW) }, { founded: 1999, chat: 'Tidio', ads: 'Meta', tagmgr: 0 });
+});
+
+test('ad platform names end in Ads where people see them', () => {
+  assert.equal(adName('Meta'), 'Meta Ads');
+  assert.equal(adName('LinkedIn'), 'LinkedIn Ads');
+  assert.equal(adName('Google Ads'), 'Google Ads');   // already ends in Ads: no "Google Ads Ads"
+  assert.equal(adName('Microsoft Ads'), 'Microsoft Ads');
+  assert.equal(adName(''), '');
+  assert.equal(adNames('Google Ads, Meta, TikTok, Pinterest, Snapchat, Nextdoor, Reddit'), 'Google Ads, Meta Ads, TikTok Ads, Pinterest Ads, Snapchat Ads, Nextdoor Ads, Reddit Ads');
+  assert.equal(adNames(''), '');
+  assert.equal(adNames(null), '');
+  const L = { name: 'X', ads: 'Meta, LinkedIn' };
+  assert.equal(personalize('[Ad platforms]', L), 'Meta Ads and LinkedIn Ads');
+  assert.equal(personalize('{ads}', { ads: 'Google Ads, Meta, Reddit' }), 'Google Ads, Meta Ads and Reddit Ads');
+  // Copy that already says "ads" after the tag doesn't double it.
+  assert.equal(personalize('Saw your [Ad platforms] ads running.', L), 'Saw your Meta Ads and LinkedIn Ads running.');
+  assert.equal(personalize('Your [Ad platforms] Ads look good', L), 'Your Meta Ads and LinkedIn Ads look good');
+  assert.equal(personalize('[Ad platforms] adsense', L), 'Meta Ads and LinkedIn Ads adsense');
+  // The fallback keeps the word that follows: no platforms found reads "online ads".
+  assert.equal(personalize('Your [Ad platforms|online] ads', { name: 'X', ads: '' }), 'Your online ads');
 });
