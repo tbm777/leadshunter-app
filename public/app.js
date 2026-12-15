@@ -175,8 +175,8 @@ async function sync({ quiet = true } = {}) {
     let total = 0, more = true, guard = 0;
     while (more && guard++ < 200) {
       const r = await api('GET', `/api/changes?since=${ST.seq}&limit=5000`);
-      // This browser last synced before the oldest erased lead the server still remembers: start the list over.
-      if (r.reset) { if (ST.byId.size) total++; ST.byId.clear(); ST.leads = []; ST.seq = 0; more = true; continue; }
+      // This browser last synced before the fresh start: start the list over from the saved list (no database reads), then catch up.
+      if (r.reset) { if (ST.byId.size) total++; ST.byId.clear(); ST.leads = []; ST.seq = 0; try { if (await loadSnapshot()) total++; } catch { } more = true; continue; }
       total += applyRows(r.cols, r.rows);
       ST.seq = Math.max(ST.seq, r.seq);
       more = r.more;

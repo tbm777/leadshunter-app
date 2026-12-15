@@ -361,7 +361,7 @@ export async function saveCampaign(env, b, id) {
       env.DB.prepare("UPDATE outreach SET reason = 'manual', updated_at = ? WHERE campaign_id = ? AND status = 'manual' AND reason = 'captcha' AND step = 1").bind(t, id),
     ]);
     // Back to automatic: the robot takes them, except forms already known to have a CAPTCHA (they stay with you).
-    else await env.DB.prepare("UPDATE outreach SET status = CASE WHEN lead_id IN (SELECT id FROM leads WHERE form_status = 1) THEN 'manual' ELSE 'queued' END, reason = CASE WHEN lead_id IN (SELECT id FROM leads WHERE form_status = 1) THEN 'captcha' ELSE NULL END, updated_at = ? WHERE campaign_id = ? AND status = 'manual' AND reason = 'manual'").bind(t, id).run();
+    else await env.DB.prepare("UPDATE outreach SET status = CASE WHEN (SELECT form_status FROM leads WHERE id = outreach.lead_id) = 1 THEN 'manual' ELSE 'queued' END, reason = CASE WHEN (SELECT form_status FROM leads WHERE id = outreach.lead_id) = 1 THEN 'captcha' ELSE NULL END, updated_at = ? WHERE campaign_id = ? AND status = 'manual' AND reason = 'manual'").bind(t, id).run();
   }
   return getCampaign(env, id);
 }

@@ -33,11 +33,7 @@ export default {
       return fail(500, 'Something went wrong on the server. Try again in a moment.');
     }
   },
-  async scheduled(evt, env, ctx) {
-    // Once a day: forget erase markers older than 90 days (a browser that hasn't synced since then reloads its list).
-    // Also erases a batch of the leads that were hidden before deleting meant erasing (a one-time clean-up, spread out).
-    const at = new Date(evt?.scheduledTime || Date.now());
-    if (at.getUTCHours() === 3 && at.getUTCMinutes() < 10) ctx.waitUntil((async () => { await prunePurges(env); await eraseOldHidden(env); })().catch(e => console.error('Erase old leads', e && e.message)));
+  async scheduled(_evt, env, ctx) {
     // Business names for messages, on their own so a problem elsewhere never holds them up.
     ctx.waitUntil(O.cleanPendingNames(env).catch(e => console.error('Name cleaning', e && e.message)));
     ctx.waitUntil((async () => {
@@ -477,7 +473,7 @@ async function getSnapshot(env) {
   const r = await env.KV.getWithMetadata('snapshot', { type: 'stream' });
   if (!r || !r.value) return new Response(null, { status: 204 });
   const meta = r.metadata || {};
-  // A snapshot saved before the oldest remembered erase (or the fresh start) would bring back leads that are gone.
+  // A snapshot saved before a fresh start (purge_floor) would bring back leads that are gone.
   const floor = +((await env.DB.prepare("SELECT v FROM meta WHERE k = 'purge_floor'").first())?.v || 0);
   if ((meta.seq || 0) < floor) { await r.value.cancel(); return new Response(null, { status: 204 }); }
   return new Response(r.value, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-seq': String(meta.seq || 0), 'x-count': String(meta.count || 0), 'x-cols': (meta.cols || LEAD_COLS).join(',') } });
@@ -486,7 +482,7 @@ export async function getChanges(env, url) {
   const since = Math.max(0, +url.searchParams.get('since') || 0);
   const limit = Math.min(5000, Math.max(1, +url.searchParams.get('limit') || 2000));
   // Erased leads come back as rows marked deleted (id and sync number only), so every browser drops them. A browser that
-  // last synced before the oldest erase still remembered starts over from scratch (cheap: a full list of live leads).
+  // last synced before a fresh start (purge_floor) starts over: from the saved snapshot, then the changes after it.
   const floor = +((await env.DB.prepare("SELECT v FROM meta WHERE k = 'purge_floor'").first())?.v || 0);
   if (since > 0 && since < floor) return json({ cols: LEAD_COLS, rows: [], seq: 0, more: true, reset: true });
   const r = await env.DB.prepare(`SELECT ${COLS_SQL} FROM leads WHERE seq > ? UNION ALL SELECT ${PURGE_COLS} FROM lead_purges WHERE seq > ? ORDER BY seq LIMIT ?`).bind(since, since, limit).raw();
@@ -562,34 +558,6 @@ export const SLIM_SET = `category = NULL, industry_id = NULL, address = NULL, ci
   lat = NULL, lon = NULL, phone = NULL, website = NULL, rating = NULL, reviews = 0, hours = NULL, closed = 0, site_status = 3, site_ms = NULL,
   form_status = 3, form_url = NULL, captcha = NULL, platform = NULL, email = NULL, checked_at = NULL, notes = NULL, founded = NULL,
   chat = NULL, ads = NULL, tagmgr = NULL, short_name = NULL, name_src = NULL`;
-
-/** One-time clean-up: leads hidden before deleting meant erasing go for good, `per` a day, so the daily allowance of rows
- *  written isn't used up (each index entry of a deleted row counts). A business you reached keeps its small record. */
-export async function eraseOldHidden(env, per = 5000) {
-  const cut = (await env.DB.prepare("SELECT v FROM meta WHERE k = 'erase_hidden_before'").first())?.v;
-  if (!cut) return 0;
-  const pick = `SELECT id FROM leads WHERE deleted = 1 AND status NOT IN (${REACHED.join(', ')}) AND updated_at < ? AND id NOT IN (SELECT lead_id FROM outreach WHERE sent_at IS NOT NULL) ORDER BY id LIMIT ?`;
-  const r = await env.DB.batch([
-    env.DB.prepare(`DELETE FROM outreach WHERE lead_id IN (${pick})`).bind(+cut, per),
-    env.DB.prepare(`DELETE FROM outreach_events WHERE lead_id IN (${pick})`).bind(+cut, per),
-    env.DB.prepare(`DELETE FROM list_leads WHERE lead_id IN (${pick})`).bind(+cut, per),
-    env.DB.prepare(`DELETE FROM leads WHERE id IN (${pick}) RETURNING id`).bind(+cut, per),
-  ]);
-  const n = r[3].results.length;
-  if (n < per) await env.DB.prepare("DELETE FROM meta WHERE k = 'erase_hidden_before'").run();
-  return n;
-}
-/** Erase markers let browsers drop erased leads. After 90 days they go, and the newest one removed becomes the floor:
- *  a browser whose last sync is older than that starts its list over. */
-export async function prunePurges(env, at = now()) {
-  const m = (await env.DB.prepare('SELECT MAX(seq) AS m FROM lead_purges WHERE at < ?').bind(at - 90 * 864e5).first())?.m;
-  if (!m) return 0;
-  const r = await env.DB.batch([
-    env.DB.prepare("INSERT INTO meta (k, v) VALUES ('purge_floor', ?) ON CONFLICT(k) DO UPDATE SET v = CAST(MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER)) AS TEXT)").bind(String(m)),
-    env.DB.prepare('DELETE FROM lead_purges WHERE seq <= ?').bind(m),
-  ]);
-  return r[1].meta.changes;
-}
 
 /* ------------------------------------------------------------------ runner API */
 async function runnerRoute(req, env, url) {

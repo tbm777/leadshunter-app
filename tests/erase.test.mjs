@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { deleteLeads, getChanges, ingestCell, prunePurges, LEAD_COLS } from '../src/worker.js';
+import { deleteLeads, getChanges, ingestCell, LEAD_COLS } from '../src/worker.js';
 
 const T = 1_700_000_000_000;
 function lead(db, id, o = {}) {
@@ -46,12 +46,11 @@ test('other browsers drop erased and kept leads on their next sync', async () =>
   assert.deepEqual(r.cols, LEAD_COLS);
 });
 
-test('a browser that synced before the oldest remembered erase starts over', async () => {
+test('a browser that synced before a fresh start starts over', async () => {
   const { db, env } = d1();
   lead(db, 1); lead(db, 2); lead(db, 3);
   await deleteLeads(env, { ids: [1] });
-  db.prepare('UPDATE lead_purges SET at = ?').run(T);
-  assert.equal(await prunePurges(env, T + 91 * 864e5), 1);
+  db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('purge_floor', (SELECT MAX(seq) FROM lead_purges))").run();
   assert.equal((await changes(env, 2)).reset, true);
   const full = await changes(env, 0);
   assert.deepEqual(full.rows.map(x => byCol(full.cols, x)).filter(x => !x.deleted).map(x => x.id), [2, 3]);
@@ -81,18 +80,4 @@ test('an erased business found again is added as a brand new lead', async () => 
   assert.equal(r.new, 1);
   const l = db.prepare('SELECT * FROM leads WHERE place_id = ?').get('pid6');
   assert.equal(l.status, 0); assert.equal(l.reviews, 12); assert.equal(l.notes, null);
-});
-
-test('leads hidden before the change are erased a batch a day, then the clean-up stops', async () => {
-  const { db, env } = d1();
-  for (let i = 1; i <= 7; i++) lead(db, i, { deleted: 1 });
-  lead(db, 8, { deleted: 1, status: 3 });   // do not contact keeps its record
-  lead(db, 9);                               // live lead stays
-  db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('erase_hidden_before', ?)").run(String(T + 1));
-  const { eraseOldHidden } = await import('../src/worker.js');
-  assert.equal(await eraseOldHidden(env, 5), 5);
-  assert.equal(await eraseOldHidden(env, 5), 2);
-  assert.equal(db.prepare("SELECT COUNT(*) n FROM meta WHERE k = 'erase_hidden_before'").get().n, 0);
-  assert.equal(await eraseOldHidden(env, 5), 0);
-  assert.deepEqual(db.prepare('SELECT id FROM leads ORDER BY id').all().map(r => r.id), [8, 9]);
 });
