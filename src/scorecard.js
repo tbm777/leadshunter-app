@@ -13,7 +13,9 @@ const pct = (v, p) => { if (!v.length) return null; const s = [...v].sort((a, b)
 const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
 
 export async function scorecard(env, days = 7) {
-  const since = Date.now() - days * 864e5;
+  // A reset (meta score_from) makes the scorecard count only what happened after it; older records stay but are ignored.
+  const from = +((await env.DB.prepare("SELECT v FROM meta WHERE k = 'score_from'").first())?.v || 0);
+  const since = Math.max(Date.now() - days * 864e5, from);
   const rows = (await env.DB.prepare('SELECT job_id, kind, mode, started_at, finished_at, status, data FROM job_metrics WHERE finished_at >= ? ORDER BY finished_at DESC LIMIT 2000').bind(since).all()).results;
   const jobs = rows.map(r => ({ ...r, d: JSON.parse(r.data || '{}') }));
   const out = jobs.filter(j => j.kind === 'outreach'), srch = jobs.filter(j => j.kind === 'search');
@@ -44,7 +46,8 @@ export async function scorecard(env, days = 7) {
   const formsDone = out.reduce((a, j) => a + (j.d.items || 0), 0);
 
   // External checks recorded by the accuracy and delivery tests (Phase 2).
-  const ext = Object.fromEntries((await env.DB.prepare(`SELECT k, v FROM meta WHERE k LIKE 'score:%'`).all()).results.map(r => [r.k.slice(6), JSON.parse(r.v)]));
+  const fromDay = from ? new Date(from).toISOString().slice(0, 10) : '';
+  const ext = Object.fromEntries((await env.DB.prepare(`SELECT k, v FROM meta WHERE k LIKE 'score:%'`).all()).results.map(r => [r.k.slice(6), JSON.parse(r.v)]).filter(([, v]) => !fromDay || (v.at || '') >= fromDay));
 
   const T = TARGETS, p50 = r1(pct(totals, 0.5)), p95 = r1(pct(totals, 0.95)), thr = r1(pct(perMin, 0.5));
   const check = (id, label, value, unit, pass, note) => ({ id, label, value, unit, pass: value == null ? null : pass, note });
@@ -59,7 +62,7 @@ export async function scorecard(env, days = 7) {
     check('false_sent', 'False "Sent"', ext.false_sent?.pct ?? null, '%', (ext.false_sent?.pct ?? 100) < T.false_sent_pct, ext.false_sent ? `${ext.false_sent.n} test sends, ${ext.false_sent.at}` : 'needs the delivery test'),
   ];
   return {
-    days, generated_at: Date.now(), targets: T, lines,
+    days, from: from > Date.now() - days * 864e5 ? from : null, generated_at: Date.now(), targets: T, lines,
     detail: {
       outreach_jobs: out.length, search_jobs: srch.length, failed_jobs: failedJobs, forms: formsDone, sent_today: sentToday,
       stages: Object.fromEntries(['open', 'settle', 'find', 'fill', 'submit'].map(k => [k, stage(k)])),

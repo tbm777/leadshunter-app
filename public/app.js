@@ -1299,7 +1299,7 @@ function scoreCard() {
   const d = SCORE.detail, tag = p => p === true ? '<span class="sc-tag ok">Pass</span>' : p === false ? '<span class="sc-tag bad">Fail</span>' : '<span class="sc-tag">Not measured</span>';
   const st = Object.entries(d.stages).filter(([, v]) => v.p50 != null);
   const label = { open: 'Open page', settle: 'Page settles', find: 'Find form', fill: 'Fill fields', submit: 'Submit and confirm' };
-  return `<div class="card ucard sc"><div class="card-h"><div><h3>Engine scorecard</h3><p>Last 7 days · ${fmt(d.forms)} forms in ${fmt(d.outreach_jobs)} runs · ${fmt(d.runner_minutes)} runner minutes</p></div></div>
+  return `<div class="card ucard sc"><div class="card-h"><div><h3>Engine scorecard</h3><p>${SCORE.from ? `Since the reset on ${new Date(SCORE.from).toLocaleDateString()}` : 'Last 7 days'} · ${fmt(d.forms)} forms in ${fmt(d.outreach_jobs)} runs · ${fmt(d.runner_minutes)} runner minutes</p></div></div>
     <div class="card-b"><div class="sc-rows">${SCORE.lines.map(l => `<div class="sc-row"><span>${esc(l.label)}</span><b class="num">${l.value == null ? '—' : esc(String(l.value)) + (l.unit ? ' ' + esc(l.unit) : '')}</b>${tag(l.pass)}<small>${esc(l.note)}</small></div>`).join('')}</div>
     ${st.length ? `<div class="sc-stages"><h6>Where the time goes (typical / slowest 5%)</h6>${st.map(([k, v]) => `<div><span>${label[k] || k}</span><b class="num">${v.p50} s</b><small class="num">${v.p95} s</small></div>`).join('')}</div>` : ''}</div></div>`;
 }
