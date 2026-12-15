@@ -81,3 +81,21 @@ test('an erased business found again is added as a brand new lead', async () => 
   const l = db.prepare('SELECT * FROM leads WHERE place_id = ?').get('pid6');
   assert.equal(l.status, 0); assert.equal(l.reviews, 12); assert.equal(l.notes, null);
 });
+
+test('a lead this search already checked and hid is not counted or checked again when a later map search finds it', async () => {
+  const { db, env } = d1();
+  db.prepare(`INSERT INTO searches (id, name, params, cells, created_at, status) VALUES (9, 's', '{"form":"form","depth":2}', '[[0,0,1,1,0],[0,0,1,1,0]]', ?, 'running')`).run(T);
+  let s = db.prepare('SELECT * FROM searches WHERE id = 9').get();
+  const place = { place_id: 'pid7', name: 'Biz Seven', address: '1 Old St, Austin, TX', website: 'https://seven.example', reviews: 5 };
+  const first = await (await ingestCell(env, s, { nCells: 2, form: 'form', depth: 2 }, { cell: 0, places: [place] })).json();
+  assert.equal(first.new, 1);
+  // The website check found no form, so the search hid it.
+  db.prepare('UPDATE leads SET deleted = 1, checked_at = ?, form_status = 2 WHERE place_id = ?').run(T, 'pid7');
+  s = db.prepare('SELECT * FROM searches WHERE id = 9').get();
+  const again = await (await ingestCell(env, s, { nCells: 2, form: 'form', depth: 2 }, { cell: 1, places: [place] })).json();
+  assert.equal(again.new, 0); assert.equal(again.new_leads.length, 0);
+  const row = db.prepare('SELECT new_count, to_check, dup FROM searches WHERE id = 9').get();
+  assert.deepEqual([row.new_count, row.to_check, row.dup], [1, 1, 1]);
+  const l = db.prepare('SELECT deleted, checked_at, form_status FROM leads WHERE place_id = ?').get('pid7');
+  assert.deepEqual([l.deleted, l.checked_at, l.form_status], [1, T, 2]);
+});
