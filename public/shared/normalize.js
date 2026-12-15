@@ -107,6 +107,7 @@ const TRADE_NAMES = {
   'windows & doors': /\bwindows?\b|\bdoors?\b/, 'pool construction': /\bpools?\b/, 'pressure washing': /pressure\s+wash|power\s+wash|soft\s+wash|\bwashing\b/,
   'floor & carpet cleaning': /\bcarpet|\bsteam|\bgrout|\bupholster/, 'paving': /\bpav|\basphalt|\bsealcoat/, 'fence installers': /\bfenc/,
   'dog groomers': /\bgroom|\bpaws?\b|\bpups?\b|\bcanine|\bdoggie|\bdog\b/,
+  'law firms': /\blaw\b|\blawyers?\b|\battorneys?\b|\blegal\b|\besq\b|\besquire/,
 };
 export function tradeNamePattern(industryName, terms) { return TRADE_NAMES[String(industryName || '').trim().toLowerCase()] || tradePattern(terms); }
 /** Keep a business whose name clearly says the trade ("ABC Roofing" filed under "Contractor"). */
