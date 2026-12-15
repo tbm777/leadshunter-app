@@ -860,6 +860,7 @@ const noteOut = n => ({ id: n.id, kind: n.kind === 'folder' ? 'folder' : 'note',
 const noteById = (env, id) => env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first();
 export async function listNotes(env) { return json({ notes: (await env.DB.prepare('SELECT * FROM notes ORDER BY pinned DESC, position, id LIMIT 1000').all()).results.map(noteOut) }); }
 export async function saveNote(env, b, id) {
+  if (!id && b.kind === 'folder' && Array.isArray(b.note_ids) && b.note_ids.length) return folderFromNotes(env, b);
   const cur = id ? await noteById(env, id) : null;
   if (id && !cur) throw new HttpError(404, 'Note not found.');
   const kind = cur ? cur.kind : b.kind === 'folder' ? 'folder' : 'note';
@@ -887,21 +888,38 @@ export async function saveNote(env, b, id) {
   }
   const t = now(), cols = Object.keys(v);
   if (id) {
-    await env.DB.prepare(`UPDATE notes SET ${cols.map(c => c + ' = ?').join(', ')}${pos != null ? ', position = ?' : ''}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), ...(pos != null ? [pos] : []), t, id).run();
+    // RETURNING: the saved row comes back with the write, so an autosave is one read and one write.
+    const row = await env.DB.prepare(`UPDATE notes SET ${cols.map(c => c + ' = ?').join(', ')}${pos != null ? ', position = ?' : ''}, updated_at = ? WHERE id = ? RETURNING *`).bind(...Object.values(v), ...(pos != null ? [pos] : []), t, id).first();
     // A folder's notes follow it to another business (one write per note in it, only when the business changes).
     if (kind === 'folder' && v.business_id !== cur.business_id) await env.DB.prepare('UPDATE notes SET business_id = ? WHERE folder_id = ?').bind(v.business_id, id).run();
-  } else {
-    id = (await env.DB.prepare(`INSERT INTO notes (${cols.join(', ')}, kind, position, created_at, updated_at) VALUES (${inList(cols.length)}, ?, ${pos != null ? '?' : '(SELECT COALESCE(MIN(position), 0) - 1 FROM notes)'}, ?, ?) RETURNING id`)
-      .bind(...Object.values(v), kind, ...(pos != null ? [pos] : []), t, t).first()).id;   // new cards go first
+    return json({ note: noteOut(row) });
   }
-  return json({ note: noteOut(await noteById(env, id)) });
+  const row = await env.DB.prepare(`INSERT INTO notes (${cols.join(', ')}, kind, position, created_at, updated_at) VALUES (${inList(cols.length)}, ?, ${pos != null ? '?' : '(SELECT COALESCE(MIN(position), 0) - 1 FROM notes)'}, ?, ?) RETURNING *`)
+    .bind(...Object.values(v), kind, ...(pos != null ? [pos] : []), t, t).first();   // new cards go first
+  return json({ note: noteOut(row) });
 }
-/** A copy of a note, right after the original (same position; ties keep the older card first). One write. */
+/**
+ * A new folder made from cards dropped on each other (the first id is the card that was dropped on). The folder takes that
+ * card's place, business and pin, and the cards go inside in the order given. Three statements, whatever the number of cards.
+ */
+async function folderFromNotes(env, b) {
+  const ids = [...new Set(b.note_ids.map(Number).filter(Number.isInteger))].slice(0, 100);
+  const found = new Map((await env.DB.prepare("SELECT id, business_id, position, pinned FROM notes WHERE kind = 'note' AND id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).all()).results.map(r => [r.id, r]));
+  const keep = ids.filter(i => found.has(i)), first = found.get(keep[0]);
+  if (keep.length < 2) throw new HttpError(400, 'Those notes no longer exist.');
+  const t = now();
+  const f = await env.DB.prepare(`INSERT INTO notes (title, subject, body, memo, tag, pinned, business_id, folder_id, kind, position, created_at, updated_at)
+    VALUES (?, '', '', '', 'idea', ?, ?, NULL, 'folder', ?, ?, ?) RETURNING *`).bind(str(b.title, 120) || 'New folder', first.pinned ? 1 : 0, first.business_id ?? null, first.position || 0, t, t).first();
+  const moved = (await env.DB.prepare(`UPDATE notes SET folder_id = ?, business_id = ?, position = (SELECT j.key FROM json_each(?) j WHERE j.value = notes.id), updated_at = ?
+    WHERE id IN (SELECT value FROM json_each(?)) RETURNING *`).bind(f.id, first.business_id ?? null, JSON.stringify(keep), t, JSON.stringify(keep)).all()).results;
+  return json({ note: noteOut(f), moved: moved.map(noteOut) });
+}
+/** A copy of a note, right after the original (same position; ties keep the older card first). One statement. */
 export async function duplicateNote(env, id) {
   const r = await env.DB.prepare(`INSERT INTO notes (title, subject, body, memo, tag, pinned, business_id, folder_id, kind, position, created_at, updated_at)
-    SELECT substr(CASE WHEN title = '' THEN 'Untitled' ELSE title END, 1, 113) || ' (copy)', subject, body, memo, tag, pinned, business_id, folder_id, 'note', position, ?, ? FROM notes WHERE id = ? AND kind = 'note' RETURNING id`).bind(now(), now(), id).first();
+    SELECT substr(CASE WHEN title = '' THEN 'Untitled' ELSE title END, 1, 113) || ' (copy)', subject, body, memo, tag, pinned, business_id, folder_id, 'note', position, ?, ? FROM notes WHERE id = ? AND kind = 'note' RETURNING *`).bind(now(), now(), id).first();
   if (!r) throw new HttpError(404, 'Note not found.');
-  return json({ note: noteOut(await noteById(env, r.id)) });
+  return json({ note: noteOut(r) });
 }
 /** Save a new order for the cards of one board or folder: ids in order. Only cards whose position changes are written. */
 export async function orderNotes(env, b) {

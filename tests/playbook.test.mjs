@@ -113,3 +113,37 @@ test('a new note made inside a folder starts in it, with the folder\'s business'
   const inside = (await notes(env)).filter(n => n.folder_id === f.id).map(n => n.title);
   assert.deepEqual(inside, ['One', 'Two']);
 });
+
+test('two notes dropped on each other make a folder in the place of the one dropped on', async () => {
+  const { env } = d1();
+  const before = (await notes(env)).filter(n => !n.folder_id);
+  const [a, b] = before.filter(n => n.business_id === before[0].business_id);
+  await note(env, { pinned: true }, a.id);
+  const r = await body(await saveNote(env, { kind: 'folder', title: 'Openers', note_ids: [a.id, b.id, 99999] }));
+  assert.equal(r.note.kind, 'folder');
+  assert.equal(r.note.title, 'Openers');
+  assert.equal(r.note.business_id, a.business_id);
+  assert.equal(r.note.pinned, true, 'the folder keeps the pin of the card it replaced');
+  assert.deepEqual(r.moved.map(n => n.id).sort(), [a.id, b.id].sort());
+  const all = await notes(env), inside = all.filter(n => n.folder_id === r.note.id).sort((x, z) => x.position - z.position);
+  assert.deepEqual(inside.map(n => n.id), [a.id, b.id], 'the card dropped on comes first, then the one dragged');
+  assert.ok(inside.every(n => n.business_id === a.business_id));
+});
+
+test('a folder needs at least two notes that still exist', async () => {
+  const { env } = d1();
+  const [a] = await notes(env);
+  const f = await note(env, { kind: 'folder', title: 'F' });
+  await assert.rejects(saveNote(env, { kind: 'folder', note_ids: [a.id, 99999] }), /no longer exist/);
+  await assert.rejects(saveNote(env, { kind: 'folder', note_ids: [a.id, f.id] }), /no longer exist/, 'a folder never goes inside another folder');
+});
+
+test('saving a note returns the saved note; saving only the title keeps the rest', async () => {
+  const { env } = d1();
+  const [a] = await notes(env);
+  const saved = await note(env, { title: 'Shorter title' }, a.id);
+  assert.equal(saved.title, 'Shorter title');
+  assert.equal(saved.body, a.body);
+  assert.equal(saved.subject, a.subject);
+  assert.ok(saved.updated_at >= a.updated_at);
+});

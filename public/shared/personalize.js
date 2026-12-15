@@ -47,6 +47,8 @@ function cleanBasic(name) {
 
 const num = n => Number(n).toLocaleString('en-US');
 const andList = s => { const a = String(s || '').split(',').map(x => x.trim()).filter(Boolean); return a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a[0] || ''; };
+/** First name of a sender profile: the app's shape ({ first_name }) or the form engine's ({ firstName }). */
+export const senderFirst = (_l, s) => String(s?.first_name ?? s?.firstName ?? '').trim().split(/\s+/)[0] || '';
 const years = l => { const y = +l.founded, n = new Date().getFullYear() - y; return y && n >= 1 ? String(n) : ''; };
 const TAGS = {
   'company name': l => cleanCompanyName(l.name, l), company: l => cleanCompanyName(l.name, l), business: l => cleanCompanyName(l.name, l), 'business name': l => cleanCompanyName(l.name, l),
@@ -59,6 +61,9 @@ const TAGS = {
   hours: l => l.hours || '', 'opening hours': l => l.hours || '',
   'chat tool': l => l.chat || '', 'chat widget': l => l.chat || '',
   'ad platforms': l => andList(l.ads), ads: l => andList(l.ads),
+  // The sender: the first name of the sender profile a message goes out as (each send uses its own profile).
+  // [Your Name] is the placeholder people already type in signatures, so it means the same.
+  'sender name': senderFirst, 'sender first name': senderFirst, 'sender': senderFirst, 'your name': senderFirst, 'my name': senderFirst,
 };
 const FALLBACK = { 'company name': 'your company', company: 'your company', business: 'your business', 'business name': 'your business', city: 'your area' };
 // [Tag], {Tag}, {{Tag}}, each with an optional fallback after a bar: [Reviews|many].
@@ -67,19 +72,22 @@ const keyOf = raw => String(raw || '').trim().toLowerCase().replace(/[_-]+/g, ' 
 /** The tag name and fallback of one TAG_RE match. */
 export const tagParts = m => ({ name: m[1] || m[3] || m[5], fallback: m[2] ?? m[4] ?? m[6] });
 
-export function personalize(text, lead = {}) {
+/** Fill the merge tags of a text for one business (lead) and, for [Sender Name], the sender profile it goes out as. */
+export function personalize(text, lead = {}, sender = null) {
   const EMPTY = '\u0000';
   const out = String(text || '').replace(TAG_RE, (...m) => {
     const { name, fallback } = tagParts(m), k = keyOf(name);
     if (!(k in TAGS)) return m[0];
-    return TAGS[k](lead) || (fallback != null ? fallback.trim() : FALLBACK[k]) || EMPTY;
+    return TAGS[k](lead || {}, sender) || (fallback != null ? fallback.trim() : FALLBACK[k]) || EMPTY;
   });
   // A tag with nothing to say leaves no double space or space before punctuation behind.
   return out.replace(/ ?\u0000(?=[,.!?;:])/g, '').replace(/ \u0000 /g, ' ').replace(/ ?\u0000 ?/g, '');
 }
 
 /** Tags offered in the editor (all styles above work; these are the ones shown as buttons). */
-export const MERGE_TAGS = ['Company Name', 'City', 'State', 'Industry'];
+export const MERGE_TAGS = ['Company Name', 'City', 'State', 'Industry', 'Sender Name'];
+/** True when a text uses the sender's name, so previews can say whose name it shows. */
+export const usesSender = text => [...String(text || '').matchAll(TAG_RE)].some(m => TAGS[keyOf(tagParts(m).name)] === senderFirst);
 /** Signal tags offered in the editor: [label, what the button inserts]. */
 export const SIGNAL_TAGS = [['Rating', '[Rating|great]'], ['Reviews', '[Reviews|many]'], ['Years in business', '[Years in business|many]'], ['Hours', '[Hours]'], ['Chat tool', '[Chat tool]'], ['Ad platforms', '[Ad platforms]']];
 /** Signal tags used in a text: [{ key, label, fallback }], for "known for N of M leads" notes. */

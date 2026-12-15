@@ -42,3 +42,18 @@ test('cleanCompanyName uses the lead city and website', () => {
   assert.equal(c('Smith, Jones & Associates', tx('Dallas', 'smithjones.com')), 'Smith, Jones & Associates');
   assert.equal(personalize('Hi [Company]', { name: 'Anytime Plumbing 365, Drain Cleaning & Repair', city: 'Irving', website: 'anytimeplumbing365.com' }), 'Hi Anytime Plumbing 365');
 });
+
+test('[Sender Name] is the first name of the sender profile a message goes out as', async () => {
+  const { personalize, unknownTags, usesSender, MERGE_TAGS } = await import('../public/shared/personalize.js');
+  const lead = { name: 'Summit Roofing' };
+  assert.equal(personalize('Best,\n[Sender Name]', lead, { first_name: 'Alfred', last_name: 'Pennyworth' }), 'Best,\nAlfred');
+  assert.equal(personalize('Hi, {{sender first name}} here', lead, { firstName: 'Maria' }), 'Hi, Maria here', 'the form engine profile shape works too');
+  assert.equal(personalize('Best,\n[Your name]', lead, { first_name: 'Alfred' }), 'Best,\nAlfred', 'the [Your Name] placeholder means the same');
+  assert.equal(personalize('Best, [Sender Name|the team]', lead, null), 'Best, the team', 'no sender: the fallback');
+  assert.equal(personalize('Best, [Sender Name]', lead, { first_name: '  ' }), 'Best,', 'never a raw tag or a stray space');
+  assert.equal(personalize('[Sender Name]', lead, { first_name: 'Mary Ann' }), 'Mary');
+  assert.deepEqual(unknownTags('[Sender Name] [Your Name] [Sender]'), []);
+  assert.ok(usesSender('Best, [my name]') && !usesSender('Hi [Company]'));
+  assert.ok(MERGE_TAGS.includes('Sender Name'));
+  assert.equal(personalize('Hi [Company Name] team', lead), 'Hi Summit Roofing team', 'old calls without a sender still work');
+});
