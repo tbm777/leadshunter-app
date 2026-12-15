@@ -477,6 +477,9 @@ async function getSnapshot(env) {
   const r = await env.KV.getWithMetadata('snapshot', { type: 'stream' });
   if (!r || !r.value) return new Response(null, { status: 204 });
   const meta = r.metadata || {};
+  // A snapshot saved before the oldest remembered erase (or the fresh start) would bring back leads that are gone.
+  const floor = +((await env.DB.prepare("SELECT v FROM meta WHERE k = 'purge_floor'").first())?.v || 0);
+  if ((meta.seq || 0) < floor) { await r.value.cancel(); return new Response(null, { status: 204 }); }
   return new Response(r.value, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-seq': String(meta.seq || 0), 'x-count': String(meta.count || 0), 'x-cols': (meta.cols || LEAD_COLS).join(',') } });
 }
 export async function getChanges(env, url) {
