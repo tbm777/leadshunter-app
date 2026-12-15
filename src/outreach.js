@@ -1427,12 +1427,26 @@ export async function fillNames(env, rows) {
   let res;
   try { res = await cleanNames(env, todo); } catch (e) { console.error('Name cleaning failed', e && e.message); return 0; }
   const done = todo.map((x, i) => [x, res[i]]).filter(([, r]) => r.src);
-  if (!done.length) return 0;
+  const count = nameCount(res);
+  if (!done.length) { if (count) await count.run(); return 0; }   // the model couldn't be reached: one row, so the Usage page can say so
   let seq = await reserveSeq(env, done.length);
   const t = Date.now();
   const stmts = done.map(([x, r]) => { x.short_name = r.name; return env.DB.prepare('UPDATE leads SET short_name = ?, name_src = ?, seq = ?, updated_at = ? WHERE id = ? AND short_name IS NULL').bind(r.name.slice(0, 120), r.src, seq++, t, x.lead_id ?? x.id); });
+  stmts.push(count);   // rides in the same batch: one extra row written per batch of names, not one per name
   for (const part of chunk(stmts, 400)) await env.DB.batch(part);
   return done.length;
+
+  /** Today's name-cleaning tally for the Usage page: one meta row, reset when the UTC day changes (Cloudflare's AI allowance resets then). */
+  function nameCount(r) {
+    const ai = r.filter(x => x.src === 'ai').length, rules = r.filter(x => x.src === 'rules').length, wait = r.length - ai - rules;
+    if (!r.length) return null;
+    const day = new Date().toISOString().slice(0, 10), at = Date.now();
+    return env.DB.prepare(`INSERT INTO meta (k, v) VALUES ('names:today', json_object('day', ?1, 'ai', ?2, 'rules', ?3, 'wait', ?4, 'wait_at', ?5))
+      ON CONFLICT(k) DO UPDATE SET v = CASE WHEN json_extract(meta.v, '$.day') = ?1
+        THEN json_object('day', ?1, 'ai', json_extract(meta.v, '$.ai') + ?2, 'rules', json_extract(meta.v, '$.rules') + ?3, 'wait', json_extract(meta.v, '$.wait') + ?4,
+          'wait_at', CASE WHEN ?4 > 0 THEN ?5 ELSE json_extract(meta.v, '$.wait_at') END)
+        ELSE excluded.v END`).bind(day, ai, rules, wait, wait ? at : null);
+  }
 }
 /** Every 10 minutes: clean the names of leads that don't have one yet, leads in campaigns first.
  *  Reads through the leads_unnamed index (migration 0047), so it only touches leads still waiting for a name.

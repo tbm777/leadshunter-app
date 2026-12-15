@@ -44,7 +44,8 @@ test('fillNames saves cleaned names and the saved name wins everywhere', async (
   const rows = [{ lead_id: 5, name: 'Anytime Plumbing 365, Drain Cleaning & Repair', city: 'Irving', region: 'TX' }, { lead_id: 6, name: 'Done Already', short_name: 'Done Already' }];
   assert.equal(await fillNames(env, rows), 1);
   assert.equal(rows[0].short_name, 'Anytime Plumbing 365');
-  assert.equal(writes.length, 1); assert.match(writes[0].q, /UPDATE leads SET short_name/); assert.equal(writes[0].a[4], 5);
+  assert.equal(writes.length, 2); assert.match(writes[0].q, /UPDATE leads SET short_name/); assert.equal(writes[0].a[4], 5);
+  assert.match(writes[1].q, /'names:today'/, 'one tally row rides in the same batch');
   assert.equal(cleanCompanyName('Whatever, Long Name', { short_name: 'Saved Name' }), 'Saved Name');
   assert.equal(personalize('Hi [Company]', { name: 'X, Y', short_name: 'Saved Name' }), 'Hi Saved Name');
 });

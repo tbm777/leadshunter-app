@@ -880,6 +880,8 @@ async function cloudflareUsage(env) {
     run('workers', 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:workersInvocationsAdaptive(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{requests errors}}}}}'),
     run('d1', 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:d1AnalyticsAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{rowsRead rowsWritten readQueries writeQueries}}}}}'),
     run('kv', 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:kvOperationsAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{requests} dimensions{actionType}}}}}'),
+    // Workers AI (business-name cleaning): Neurons are what the free plan's daily allowance counts.
+    run('ai', 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:aiInferenceAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){count sum{totalNeurons totalInputTokens totalOutputTokens} dimensions{modelId errorCode}}}}}'),
   ]);
   const sum = (rows, f) => (rows || []).reduce((a, r) => a + (+r.sum?.[f] || 0), 0);
   const res = { connected: true, day, errors: out.errors };
@@ -888,6 +890,13 @@ async function cloudflareUsage(env) {
   if (out.kv) {
     const by = {}; for (const r of out.kv.rows || []) { const k = String(r.dimensions?.actionType || 'other').toLowerCase(); by[k] = (by[k] || 0) + (+r.sum?.requests || 0); }
     res.kvReads = by.read || 0; res.kvWrites = by.write || 0; res.kvOther = Object.entries(by).filter(([k]) => k !== 'read' && k !== 'write').reduce((a, [, v]) => a + v, 0);
+  }
+  if (out.ai) {
+    const rows = out.ai.rows || [], failed = r => r.dimensions?.errorCode && String(r.dimensions.errorCode) !== '0';
+    res.aiNeurons = sum(rows, 'totalNeurons');
+    res.aiCalls = rows.reduce((a, r) => a + (+r.count || 0), 0);
+    res.aiFailed = rows.filter(failed).reduce((a, r) => a + (+r.count || 0), 0);
+    res.aiTokensIn = sum(rows, 'totalInputTokens'); res.aiTokensOut = sum(rows, 'totalOutputTokens');
   }
   return res;
 }
@@ -911,15 +920,16 @@ async function githubUsage(env) {
     return out;
   } catch (e) { return { connected: true, error: e.message }; }
 }
-async function usage(env) {
+export async function usage(env) {
   // Lead totals are counted in the browser, which already holds every lead: counting them here read the whole table.
   const today = ptMidnight(), t = now();
   const searchQ = await env.DB.prepare("SELECT SUM(kind = 'search') AS searches, SUM(kind = 'check') AS checkJobs, COALESCE(SUM(CASE WHEN kind != 'outreach' THEN checked END), 0) AS checked, COALESCE(SUM(new_count), 0) AS added, SUM(kind = 'outreach') AS outreachJobs FROM searches WHERE created_at >= ? AND id > COALESCE((SELECT id FROM searches WHERE created_at < ? ORDER BY id DESC LIMIT 1), 0)").bind(today, today).all();   // walks back from the newest run and stops at yesterday's
-  const [cloudflare, github] = await Promise.all([cloudflareUsage(env), githubUsage(env)]);
+  const [cloudflare, github, names] = await Promise.all([cloudflareUsage(env), githubUsage(env),
+    env.DB.prepare("SELECT v FROM meta WHERE k = 'names:today'").first().then(r => { try { return JSON.parse(r.v); } catch { return null; } })]);
   return json({
-    at: t, today: searchQ.results[0],
+    at: t, today: searchQ.results[0], names: names && names.day === new Date().toISOString().slice(0, 10) ? names : null,
     storage: { bytes: searchQ.meta?.size_after || null, limit: 500 * 1024 * 1024 },
     cloudflare, github,
-    limits: { workerRequests: 100000, d1RowsRead: 5000000, d1RowsWritten: 100000, kvReads: 100000, kvWrites: 1000 },
+    limits: { workerRequests: 100000, d1RowsRead: 5000000, d1RowsWritten: 100000, kvReads: 100000, kvWrites: 1000, aiNeurons: 10000 },
   });
 }

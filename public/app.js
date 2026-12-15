@@ -1316,6 +1316,24 @@ function scoreCard() {
     <div class="card-b"><div class="sc-rows">${SCORE.lines.map(l => `<div class="sc-row"><span>${esc(l.label)}</span><b class="num">${l.value == null ? '—' : esc(String(l.value)) + (l.unit ? ' ' + esc(l.unit) : '')}</b>${tag(l.pass)}<small>${esc(l.note)}</small></div>`).join('')}</div>
     ${st.length ? `<div class="sc-stages"><h6>Where the time goes (typical / slowest 5%)</h6>${st.map(([k, v]) => `<div><span>${label[k] || k}</span><b class="num">${v.p50} s</b><small class="num">${v.p95} s</small></div>`).join('')}</div>` : ''}</div></div>`;
 }
+/** Workers AI today: Neurons against the free daily allowance (Cloudflare's own count), and what the name cleaning did with them
+ *  (one tally row the cleaner updates per batch). Both follow Cloudflare's day, which starts at midnight UTC. */
+function aiCard(u, lim) {
+  const cf = u.cloudflare || {}, n = u.names || { ai: 0, rules: 0, wait: 0 }, cap = lim.aiNeurons || 10000;
+  const err = (cf.errors || []).find(e => /^ai:/.test(e)), has = cf.aiNeurons != null;
+  const named = (n.ai || 0) + (n.rules || 0), per = has && named && cf.aiNeurons ? cf.aiNeurons / named : 0;
+  const left = has ? Math.max(0, cap - cf.aiNeurons) : null, fits = per ? Math.floor(left / per) : null;
+  const out = has && cf.aiNeurons >= cap || (n.wait && n.wait_at && Date.now() - n.wait_at < 20 * 6e4);
+  return `<div class="card ucard"><div class="card-h"><div><h3>Workers AI today</h3><p>Business-name cleaning · free plan · day ${esc(cf.day || new Date().toISOString().slice(0, 10))} (UTC)</p></div></div><div class="card-b ugrid">
+      ${has ? meter('Neurons', cf.aiNeurons, cap, `${fmt(cf.aiCalls || 0)} model call${cf.aiCalls === 1 ? '' : 's'}${cf.aiFailed ? ` · ${fmt(cf.aiFailed)} failed` : ''}`)
+        : `<div class="help"${err ? ' style="color:var(--warn)"' : ''}>${err ? `Neurons aren't available: ${esc(err.replace(/^ai:\s*/, ''))}` : cf.connected ? 'Neurons not reported yet.' : 'Neurons need the read-only analytics token (see Cloudflare today).'}</div>`}
+      <div class="ustats">
+        <div><b class="num">${fmt(n.ai || 0)}</b><span>names cleaned by AI</span></div>
+        <div><b class="num">${fmt(n.rules || 0)}</b><span>names cleaned by the rules</span></div>
+        ${n.wait ? `<div><b class="num">${fmt(n.wait)}</b><span>tries when the model couldn't be reached</span></div>` : ''}
+        ${fits != null ? `<div><b class="num">≈ ${fmt(fits)}</b><span>more names fit today</span></div>` : ''}</div>
+      ${out ? `<div class="help" style="color:var(--warn)">The model isn't answering, most likely because today's allowance is used up. Names wait until midnight UTC (4 PM PT); messages use the rules' version until then.</div>` : ''}</div></div>`;
+}
 /** Lead totals for the Usage page, counted from the leads this browser already holds (no Cloudflare reads). */
 function ptMidnight(at = new Date()) {
   const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(at).split('-').map(Number);
@@ -1339,13 +1357,14 @@ function usageHTML() {
   if (USAGE_ERR) return `<div class="banner">${ic('alert', 18)}<div><b>Couldn't load usage</b>${esc(USAGE_ERR)}</div></div>`;
   if (!USAGE) return `<div class="card card-b"><span class="spin"></span>&nbsp; Loading usage…</div>`;
   const u = USAGE, cf = u.cloudflare || {}, gh = u.github || {}, L = leadStats(), T = u.today || {}, lim = u.limits;
+  const cfErr = (cf.errors || []).filter(e => !/^ai:/.test(e));
   const cfCard = cf.connected ? `<div class="card ucard"><div class="card-h"><div><h3>Cloudflare today</h3><p>Free plan · day ${esc(cf.day || '')} (UTC)</p></div></div><div class="card-b ugrid">
       ${cf.workerRequests != null ? meter('Worker requests', cf.workerRequests, lim.workerRequests, cf.workerErrors ? `${fmt(cf.workerErrors)} errors` : '') : ''}
       ${cf.d1RowsWritten != null ? meter('Database rows written', cf.d1RowsWritten, lim.d1RowsWritten) : ''}
       ${cf.d1RowsRead != null ? meter('Database rows read', cf.d1RowsRead, lim.d1RowsRead) : ''}
       ${cf.kvWrites != null ? meter('KV writes', cf.kvWrites, lim.kvWrites) : ''}
       ${cf.kvReads != null ? meter('KV reads', cf.kvReads, lim.kvReads) : ''}
-      ${cf.errors && cf.errors.length ? `<div class="help" style="grid-column:1/-1;color:var(--warn)">Some numbers aren't available: ${esc(cf.errors.join('; '))}</div>` : ''}</div></div>`
+      ${cfErr.length ? `<div class="help" style="grid-column:1/-1;color:var(--warn)">Some numbers aren't available: ${esc(cfErr.join('; '))}</div>` : ''}</div></div>`
     : `<div class="card ucard"><div class="card-h"><div><h3>Cloudflare today</h3><p>Live free-plan usage needs a read-only analytics token.</p></div></div><div class="card-b usetup">
       <ol><li>Open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">Cloudflare API tokens</a> → <b>Create Token</b> → <b>Create Custom Token</b>.</li>
       <li>Add the permission <b>Account → Account Analytics → Read</b>, choose your account, then create it and copy the token.</li>
@@ -1359,6 +1378,7 @@ function usageHTML() {
   return `<div class="ulayout">
     ${scoreCard()}
     ${cfCard}
+    ${aiCard(u, lim)}
     <div class="card ucard"><div class="card-h"><div><h3>Storage</h3><p>Cloudflare D1 database</p></div></div><div class="card-b ugrid">
       ${u.storage.bytes != null ? meter('Database size', u.storage.bytes / 1048576, u.storage.limit / 1048576, `${mb(u.storage.bytes)} of 500 MB`).replace(/<b>[^<]*<\/b> \/ [^<]*<\/span>/, `<b>${mb(u.storage.bytes)}</b> / 500 MB</span>`) : '<div class="help">Size not reported yet.</div>'}
       <div class="um"><div class="um-top"><span>Leads in this browser</span><span class="num"><b>${fmt(ST.leads.length)}</b></span></div><div class="um-sub"><span>Filtering and export run here, using no Cloudflare quota.</span></div></div></div></div>
