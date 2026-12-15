@@ -2262,3 +2262,14 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
   .nt-acts > .btn.primary{flex:1 1 100%;margin-left:0;justify-content:center}
 }
 @media (prefers-reduced-motion:reduce){.paper,.pacts{transition:none!important}}
+
+/* ---------- Email address filter: Business / Personal under Found ---------- */
+.ek-row{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:-2px;padding-left:12px;position:relative}
+.ek-row::before{content:"";position:absolute;left:3px;top:-4px;width:6px;height:18px;border-left:1.5px solid var(--line);border-bottom:1.5px solid var(--line);border-bottom-left-radius:6px}
+.ek-pill{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:34px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font-size:12.5px;font-weight:550;text-align:left;cursor:pointer}
+.ek-pill:hover{border-color:var(--faint)}
+.ek-pill.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text)}
+.ek-pill.on .fseg-n{color:var(--accent-text)}
+.ek-pill.zero{color:var(--faint)}
+.ek-pill:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media (max-width:960px){.ek-pill{min-height:40px;font-size:13.5px}}

@@ -2,6 +2,7 @@
 import { buildCells, cityRadiusKm } from './shared/grid.js';
 import { parseAddress, prettyPhone } from './shared/normalize.js';
 import { cleanCompanyName, adName, adNames } from './shared/personalize.js';
+import { emailKind, EK_PERSONAL } from './shared/emailkind.js';
 import { installSelects } from './nselect.js';
 import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto } from './outreach.js';
 
@@ -102,6 +103,7 @@ function rowToLead(row) {
   o.li = locKey(o);
   o.pf = o.platform ? Math.max(0, PF.indexOf(o.platform)) : 10;
   if (o.platform && PF.indexOf(o.platform) < 0) o.pf = 9;
+  o.ek = !o.email ? 0 : emailKind(o.email) === EK_PERSONAL ? 2 : 1;   // email kind: 0 none, 1 business, 2 personal
   o.dom = o.website ? o.website.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') : '';
   return o;
 }
@@ -311,11 +313,13 @@ const YR_STOPS = [0, 5, 10, 15, 20, 30, 50, Infinity];   // years in business bu
 const ROWH = 54;
 
 function facetArrays() {
-  return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(2), 10: new Int32Array(5), 12: new Map(), 15: new Map(), 16: new Map(), 17: new Int32Array(7), 18: new Int32Array(1) };
+  return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(3), 10: new Int32Array(5), 12: new Map(), 15: new Map(), 16: new Map(), 17: new Int32Array(7), 18: new Int32Array(1) };
 }
 /* Signal picks: 'none' (looked, found none), 'any' (has one), or a tool / platform name. A lead not checked yet (null) matches nothing. */
 function pickHit(sel, vals) { if (vals == null) return false; return (sel.has('none') && !vals.length) || (sel.has('any') && vals.length > 0) || vals.some(v => sel.has(v)); }
 function pickCount(m, vals) { const k = vals.length ? 'any' : 'none'; m.set(k, (m.get(k) || 0) + 1); for (const v of vals) m.set(v, (m.get(v) || 0) + 1); }
+/* Email address filter: 'yes' is any found email; 'biz' and 'personal' narrow it by kind. */
+const emHit = (em, ek) => em === 'no' ? ek === 0 : em === 'yes' ? ek > 0 : em === 'biz' ? ek === 1 : em === 'personal' ? ek === 2 : true;
 function runFilter() {
   const t0 = performance.now(), F = L$.F, q = F.q.trim().toLowerCase();
   const C = facetArrays(), res = [], now = Date.now();
@@ -331,7 +335,7 @@ function runFilter() {
     if (F.form.size && !F.form.has(L.form_status)) { n++; g = 6; }
     if (F.pf.size && !F.pf.has(L.pf)) { n++; g = 7; }
     if (F.ph !== 'any' && ((F.ph === 'yes') !== !!L.phone)) { n++; g = 8; }
-    if (F.em !== 'any' && ((F.em === 'yes') !== !!L.email)) { n++; g = 9; }
+    if (F.em !== 'any' && !emHit(F.em, L.ek)) { n++; g = 9; }
     if (F.st.size && !F.st.has(L.status)) { n++; g = 10; }
     if (addMs && now - L.created_at > addMs) { n++; g = 11; }
     if (F.src.size && !inLists(L, F.src)) { n++; g = 12; }
@@ -354,7 +358,7 @@ function runFilter() {
     if (all || g === 6) C[6][L.form_status]++;
     if (all || g === 7) C[7][L.pf]++;
     if (all || g === 8) C[8][L.phone ? 1 : 0]++;
-    if (all || g === 9) C[9][L.email ? 1 : 0]++;
+    if (all || g === 9) C[9][L.ek]++;
     if (all || g === 10) C[10][L.status]++;
     if ((all || g === 15) && L.chat != null) pickCount(C[15], L.chat ? [L.chat] : []);
     if ((all || g === 16) && L.ads != null) pickCount(C[16], L.ads ? L.ads.split(', ') : []);
@@ -462,6 +466,15 @@ const infoTip = tip => `<span class="finfo" tabindex="0" role="img" aria-label="
 function segF(key, label, opts, counts, tip) {
   return `<div class="field"><span class="flabel">${label}${tip ? infoTip(tip) : ''}</span><div class="seg-c fseg" role="radiogroup" aria-label="${label}">${opts.map(([v, l, ci]) => `<button type="button" role="radio" aria-checked="${String(L$.F[key]) === String(v)}" class="${String(L$.F[key]) === String(v) ? 'on' : ''}" data-fseg="${key}:${v}">${l}${counts && ci != null ? `<span class="fseg-n">${fmt(counts[ci])}</span>` : ''}</button>`).join('')}</div></div>`;
 }
+/** Email address: Any / Found / None, with Business and Personal under Found to narrow it. Tapping a kind again goes back to Found. */
+function emailF(c) {
+  const em = L$.F.em, kind = em === 'biz' || em === 'personal', found = c[1] + c[2];
+  const seg = (v, l, n) => { const on = v === em || (v === 'yes' && kind); return `<button type="button" role="radio" aria-checked="${on}" class="${on ? 'on' : ''}" data-fseg="em:${v}">${l}${n != null ? `<span class="fseg-n">${fmt(n)}</span>` : ''}</button>`; };
+  const pill = (v, l, n, sub) => { const on = em === v; return `<button type="button" class="ek-pill ${on ? 'on' : ''} ${n ? '' : 'zero'}" aria-pressed="${on}" data-fseg="em:${on ? 'yes' : v}" title="${sub}"><span class="ek-l">${l}</span><span class="fseg-n">${fmt(n)}</span></button>`; };
+  return `<div class="field"><span class="flabel">Email address${infoTip('Business: on the company’s own domain, like info@joesplumbing.com. Personal: Gmail, Outlook, Yahoo, iCloud, AOL or internet-provider email like Comcast.')}</span>
+    <div class="seg-c fseg" role="radiogroup" aria-label="Email address">${seg('any', 'Any')}${seg('yes', 'Found', found)}${seg('no', 'None', c[0])}</div>
+    <div class="ek-row ${kind ? 'set' : ''}" role="group" aria-label="Kind of email">${pill('biz', 'Business', c[1], 'Company domain, like info@joesplumbing.com')}${pill('personal', 'Personal', c[2], 'Gmail, Outlook, Yahoo, iCloud and similar')}</div></div>`;
+}
 function selF(key, label, opts, counts) {
   return `<div class="field"><label class="flabel" for="fs-${key}">${label}</label><select class="input" id="fs-${key}" data-fsel="${key}">${opts.map(([v, l, ci]) => `<option value="${v}" ${String(L$.F[key]) === String(v) ? 'selected' : ''}>${l}${counts && ci != null ? ` (${fmt(counts[ci])})` : ''}</option>`).join('')}</select></div>`;
 }
@@ -509,7 +522,7 @@ function renderPanel() {
       <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
     <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
     <div class="fp-sec"><h5>Signals</h5>${dd('chat', 'Chat widget', 'Any')}${dd('ads', 'Ad tags', 'Any', 'Google Ads, Meta Ads or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}${rngYears()}</div>
-    <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${segF('em', 'Email address', [['any', 'Any'], ['yes', 'Found', 1], ['no', 'None', 0]], C[9])}</div>
+    <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${emailF(C[9])}</div>
     <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
   });
 }
@@ -524,7 +537,7 @@ function summaryParts() {
   if (F.site.size) p.push('site ' + names(F.site, i => SS[i].toLowerCase()));
   if (F.pf.size) p.push('on ' + names(F.pf, i => PF[i]));
   if (F.form.size) p.push(names(F.form, i => FM[i].toLowerCase()));
-  if (F.em !== 'any') p.push(F.em === 'yes' ? 'email found' : 'no email');
+  if (F.em !== 'any') p.push({ yes: 'email found', no: 'no email', biz: 'business email', personal: 'personal email' }[F.em] || 'email found');
   if (F.ph !== 'any') p.push(F.ph === 'yes' ? 'has phone' : 'no phone');
   const pickTxt = (set, fn = v => v) => names(set, v => v === 'none' ? 'none' : v === 'any' ? 'any' : fn(v));
   if (F.chat.size) p.push('chat widget: ' + pickTxt(F.chat));
