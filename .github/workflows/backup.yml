@@ -1,0 +1,22 @@
+name: Back up leads
+
+# Copies every lead (live and hidden) to a gzipped CSV in the app's KV storage, apart from the database. Download it in
+# the app at /api/backups/leads-backup-YYYY-MM-DD.csv. Prints counts only.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/backup-leads.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

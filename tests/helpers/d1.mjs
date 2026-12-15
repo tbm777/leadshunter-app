@@ -22,6 +22,7 @@ export function d1() {
     first: async () => exec(q, args).results[0] ?? null,
     all: async () => exec(q, args),
     run: async () => exec(q, args),
+    raw: async () => exec(q, args).results.map(r => Object.values(r)),
     _exec: () => exec(q, args),
   });
   const DB = {

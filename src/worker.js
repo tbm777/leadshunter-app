@@ -12,6 +12,7 @@ export const LEAD_COLS = ['id', 'seq', 'name', 'industry_id', 'city', 'region', 
   'site_status', 'form_status', 'captcha', 'platform', 'email', 'status', 'closed', 'created_at', 'search_id', 'category', 'address',
   'postal', 'maps_url', 'notes', 'deleted', 'checked_at', 'form_url', 'site_ms', 'lat', 'lon', 'hours', 'founded', 'chat', 'ads', 'tagmgr', 'short_name'];
 const COLS_SQL = LEAD_COLS.join(', ');
+const PURGE_COLS = LEAD_COLS.map(c => (c === 'id' || c === 'seq' ? c : c === 'deleted' ? '1' : 'NULL')).join(', ');
 
 export const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {
   status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
@@ -32,7 +33,11 @@ export default {
       return fail(500, 'Something went wrong on the server. Try again in a moment.');
     }
   },
-  async scheduled(_evt, env, ctx) {
+  async scheduled(evt, env, ctx) {
+    // Once a day: forget erase markers older than 90 days (a browser that hasn't synced since then reloads its list).
+    // Also erases a batch of the leads that were hidden before deleting meant erasing (a one-time clean-up, spread out).
+    const at = new Date(evt?.scheduledTime || Date.now());
+    if (at.getUTCHours() === 3 && at.getUTCMinutes() < 10) ctx.waitUntil((async () => { await prunePurges(env); await eraseOldHidden(env); })().catch(e => console.error('Erase old leads', e && e.message)));
     // Business names for messages, on their own so a problem elsewhere never holds them up.
     ctx.waitUntil(O.cleanPendingNames(env).catch(e => console.error('Name cleaning', e && e.message)));
     ctx.waitUntil((async () => {
@@ -121,6 +126,12 @@ async function route(req, env, url, ctx) {
   if (p === '/api/usage' && m === 'GET') return usage(env);
   if (p === '/api/scorecard' && m === 'GET') return json(await scorecard(env, Math.min(90, Math.max(1, +url.searchParams.get('days') || 7))));
   if (p === '/api/snapshot' && m === 'GET') return getSnapshot(env);
+  // Backups made before a clean-up (stored apart from the database; the app never reads them back into Leads).
+  if ((mm = p.match(/^\/api\/backups\/([\w.-]+\.csv)$/)) && m === 'GET') {
+    const v = await env.KV.get('backup:' + mm[1], { type: 'stream' });
+    if (!v) throw new HttpError(404, 'Backup not found.');
+    return new Response(v, { encodeBody: 'manual', headers: { 'content-type': 'text/csv; charset=utf-8', 'content-encoding': 'gzip', 'content-disposition': `attachment; filename="${mm[1]}"`, 'cache-control': 'no-store' } });
+  }
   if (p === '/api/changes' && m === 'GET') return getChanges(env, url);
   if ((mm = p.match(/^\/api\/leads\/(\d+)$/)) && m === 'PATCH') return patchLead(env, +mm[1], await body(req));
   if (p === '/api/leads/bulk' && m === 'POST') return bulkLeads(env, await body(req));
@@ -468,12 +479,17 @@ async function getSnapshot(env) {
   const meta = r.metadata || {};
   return new Response(r.value, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-seq': String(meta.seq || 0), 'x-count': String(meta.count || 0), 'x-cols': (meta.cols || LEAD_COLS).join(',') } });
 }
-async function getChanges(env, url) {
+export async function getChanges(env, url) {
   const since = Math.max(0, +url.searchParams.get('since') || 0);
   const limit = Math.min(5000, Math.max(1, +url.searchParams.get('limit') || 2000));
-  const r = await env.DB.prepare(`SELECT ${COLS_SQL} FROM leads WHERE seq > ? ORDER BY seq LIMIT ?`).bind(since, limit).raw();
-  const last = r.length ? r[r.length - 1][1] : since;
-  return json({ cols: LEAD_COLS, rows: r, seq: last, more: r.length === limit });
+  // Erased leads come back as rows marked deleted (id and sync number only), so every browser drops them. A browser that
+  // last synced before the oldest erase still remembered starts over from scratch (cheap: a full list of live leads).
+  const floor = +((await env.DB.prepare("SELECT v FROM meta WHERE k = 'purge_floor'").first())?.v || 0);
+  if (since > 0 && since < floor) return json({ cols: LEAD_COLS, rows: [], seq: 0, more: true, reset: true });
+  const r = await env.DB.prepare(`SELECT ${COLS_SQL} FROM leads WHERE seq > ? UNION ALL SELECT ${PURGE_COLS} FROM lead_purges WHERE seq > ? ORDER BY seq LIMIT ?`).bind(since, since, limit).raw();
+  const more = r.length === limit, last = r.length ? r[r.length - 1][1] : since;
+  // Caught up: the browser now has every live lead, so it's past the floor even if no row carries that number.
+  return json({ cols: LEAD_COLS, rows: r, seq: more ? last : Math.max(last, floor), more });
 }
 // 1 (in campaign) is set by campaigns only, never by hand.
 const LEAD_STATUS = [0, 2, 3, 4];   // 4 = replied: stops follow-ups
@@ -502,21 +518,74 @@ async function bulkLeads(env, b) {
   return json({ ok: true, updated: ids.length, requeued: moved.size, removed: co.removed, marked: co.marked });
 }
 
-/** Delete leads: they disappear from every browser on the next sync. Unsent campaign items and scheduled follow-ups go too;
- *  what was already sent stays in the campaign history. A later search that finds the same business adds it back. */
-async function deleteLeads(env, b) {
+/** Delete leads. A lead you never contacted is erased for good, so a later search that finds the business again brings it
+ *  in as a fresh scrape. A business you really reached (Contacted, Replied, Do not contact, or a message sent) keeps a
+ *  small hidden record: its name, that mark, its Google Maps link and place id, and its website domain and phone as
+ *  match keys, so it's never emailed twice; its reviews and other scraped details are cleared. Every browser drops the
+ *  deleted leads on its next sync. Unsent campaign items and scheduled follow-ups go too; sent history stays. */
+export async function deleteLeads(env, b) {
   const ids = [...new Set((b.ids || []).map(Number).filter(Number.isInteger))].slice(0, 20000);
   if (!ids.length) throw new HttpError(400, 'Select the leads to delete.');
-  let seq = await reserveSeq(env, ids.length);
-  const t = now(), stmts = [];
-  for (const id of ids) stmts.push(env.DB.prepare('UPDATE leads SET deleted = 1, seq = ?, updated_at = ? WHERE id = ?').bind(seq++, t, id));
+  const found = [], sent = new Set();
   for (const part of chunk(ids, 90)) {
+    found.push(...(await env.DB.prepare(`SELECT id, status FROM leads WHERE id IN (${inList(part.length)})`).bind(...part).all()).results);
+    for (const r of (await env.DB.prepare(`SELECT DISTINCT lead_id FROM outreach WHERE lead_id IN (${inList(part.length)}) AND sent_at IS NOT NULL`).bind(...part).all()).results) sent.add(r.lead_id);
+  }
+  const keep = found.filter(l => REACHED.includes(l.status) || sent.has(l.id)).map(l => l.id), keepSet = new Set(keep);
+  const erase = found.map(l => l.id).filter(id => !keepSet.has(id));
+  let seq = found.length ? await reserveSeq(env, found.length) : 0;
+  const t = now(), stmts = [];
+  for (const id of keep) stmts.push(env.DB.prepare(`UPDATE leads SET ${SLIM_SET}, deleted = 1, seq = ?, updated_at = ? WHERE id = ?`).bind(seq++, t, id));
+  for (const id of erase) stmts.push(env.DB.prepare('INSERT INTO lead_purges (seq, id, at) VALUES (?, ?, ?)').bind(seq++, id, t));
+  for (const part of chunk(erase, 90)) {
+    stmts.push(env.DB.prepare(`DELETE FROM outreach WHERE lead_id IN (${inList(part.length)})`).bind(...part));
+    stmts.push(env.DB.prepare(`DELETE FROM outreach_events WHERE lead_id IN (${inList(part.length)})`).bind(...part));
+    stmts.push(env.DB.prepare(`DELETE FROM list_leads WHERE lead_id IN (${inList(part.length)})`).bind(...part));
+    stmts.push(env.DB.prepare(`DELETE FROM leads WHERE id IN (${inList(part.length)})`).bind(...part));
+  }
+  for (const part of chunk(keep, 90)) {
     stmts.push(env.DB.prepare(`DELETE FROM outreach WHERE lead_id IN (${inList(part.length)}) AND status IN ('queued','manual','failed','skipped')`).bind(...part));
     stmts.push(env.DB.prepare(`UPDATE outreach SET next_at = NULL WHERE lead_id IN (${inList(part.length)}) AND next_at IS NOT NULL`).bind(...part));
     stmts.push(env.DB.prepare(`DELETE FROM list_leads WHERE lead_id IN (${inList(part.length)})`).bind(...part));
   }
   for (const part of chunk(stmts, 400)) await env.DB.batch(part);
-  return json({ ok: true, deleted: ids.length });
+  return json({ ok: true, deleted: found.length, erased: erase.length, kept: keep.length });
+}
+// Lead statuses that mean the business was really reached: 2 contacted, 3 do not contact, 4 replied.
+const REACHED = [2, 3, 4];
+// What a deleted lead you reached keeps: id, place_id, name, maps_url, domain, phone_e164, status, search_id, timestamps.
+// Everything scraped (reviews, rating, hours, open or closed, website findings) and your notes are cleared.
+export const SLIM_SET = `category = NULL, industry_id = NULL, address = NULL, city = NULL, region = NULL, postal = NULL, country = NULL,
+  lat = NULL, lon = NULL, phone = NULL, website = NULL, rating = NULL, reviews = 0, hours = NULL, closed = 0, site_status = 3, site_ms = NULL,
+  form_status = 3, form_url = NULL, captcha = NULL, platform = NULL, email = NULL, checked_at = NULL, notes = NULL, founded = NULL,
+  chat = NULL, ads = NULL, tagmgr = NULL, short_name = NULL, name_src = NULL`;
+
+/** One-time clean-up: leads hidden before deleting meant erasing go for good, `per` a day, so the daily allowance of rows
+ *  written isn't used up (each index entry of a deleted row counts). A business you reached keeps its small record. */
+export async function eraseOldHidden(env, per = 5000) {
+  const cut = (await env.DB.prepare("SELECT v FROM meta WHERE k = 'erase_hidden_before'").first())?.v;
+  if (!cut) return 0;
+  const pick = `SELECT id FROM leads WHERE deleted = 1 AND status NOT IN (${REACHED.join(', ')}) AND updated_at < ? AND id NOT IN (SELECT lead_id FROM outreach WHERE sent_at IS NOT NULL) ORDER BY id LIMIT ?`;
+  const r = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM outreach WHERE lead_id IN (${pick})`).bind(+cut, per),
+    env.DB.prepare(`DELETE FROM outreach_events WHERE lead_id IN (${pick})`).bind(+cut, per),
+    env.DB.prepare(`DELETE FROM list_leads WHERE lead_id IN (${pick})`).bind(+cut, per),
+    env.DB.prepare(`DELETE FROM leads WHERE id IN (${pick}) RETURNING id`).bind(+cut, per),
+  ]);
+  const n = r[3].results.length;
+  if (n < per) await env.DB.prepare("DELETE FROM meta WHERE k = 'erase_hidden_before'").run();
+  return n;
+}
+/** Erase markers let browsers drop erased leads. After 90 days they go, and the newest one removed becomes the floor:
+ *  a browser whose last sync is older than that starts its list over. */
+export async function prunePurges(env, at = now()) {
+  const m = (await env.DB.prepare('SELECT MAX(seq) AS m FROM lead_purges WHERE at < ?').bind(at - 90 * 864e5).first())?.m;
+  if (!m) return 0;
+  const r = await env.DB.batch([
+    env.DB.prepare("INSERT INTO meta (k, v) VALUES ('purge_floor', ?) ON CONFLICT(k) DO UPDATE SET v = CAST(MAX(CAST(v AS INTEGER), CAST(excluded.v AS INTEGER)) AS TEXT)").bind(String(m)),
+    env.DB.prepare('DELETE FROM lead_purges WHERE seq <= ?').bind(m),
+  ]);
+  return r[1].meta.changes;
 }
 
 /* ------------------------------------------------------------------ runner API */
@@ -651,7 +720,7 @@ const isTollFree = e164 => !!e164 && /^\+1(800|833|844|855|866|877|888)\d{7}$/.t
 function realSite(url) { if (!url) return false; try { return !isSocialHost(new URL(url).hostname); } catch { return false; } }
 
 /** Save the places found in one map search. Called once per cell by the runner, in order. */
-async function ingestCell(env, s, params, b) {
+export async function ingestCell(env, s, params, b) {
   const cellIdx = Math.floor(+b.cell);
   let nCells = params.nCells;
   if (!nCells) nCells = parse((await env.DB.prepare('SELECT cells FROM searches WHERE id = ?').bind(s.id).first()).cells, []).length;
@@ -738,12 +807,15 @@ async function ingestCell(env, s, params, b) {
   }
   // Leads hidden by an earlier search's form filter come back as new for this search and get checked again.
   for (const l of revives) {
-    // Found again after being deleted: website findings start fresh (this search's options decide what's collected, emails
-    // included); only your own status and notes carry over.
-    stmts.push(env.DB.prepare(`UPDATE leads SET deleted = 0, search_id = ?, industry_id = ?, rating = COALESCE(?, rating), reviews = MAX(reviews, ?), hours = COALESCE(?, hours), checked_at = NULL,
-        site_status = CASE WHEN COALESCE(website, '') != '' THEN 3 ELSE 4 END, form_status = CASE WHEN COALESCE(website, '') != '' THEN 3 ELSE 2 END, site_ms = NULL,
-        email = NULL, platform = NULL, form_url = NULL, captcha = NULL, founded = NULL, chat = NULL, ads = NULL, tagmgr = NULL, seq = ?, updated_at = ? WHERE place_id = ? RETURNING id, website`)
-      .bind(s.id, s.industry_id, l.rating, l.reviews, l.hours, seq++, t, l.place_id));
+    // Found again after being hidden or deleted: everything comes from this fresh scrape (name, address, phone, website,
+    // reviews, rating, hours, open or closed) and website findings start over (this search's options decide what's
+    // collected, emails included). Only your own status and notes carry over, so a business you reached stays marked.
+    stmts.push(env.DB.prepare(`UPDATE leads SET deleted = 0, search_id = ?, industry_id = ?, name = ?, category = ?, address = ?, city = ?, region = ?, postal = ?, country = ?,
+        lat = ?, lon = ?, phone = ?, phone_e164 = ?, website = ?, domain = ?, rating = ?, reviews = ?, hours = ?, maps_url = ?, closed = ?, checked_at = NULL,
+        site_status = ?, form_status = ?, site_ms = NULL, email = NULL, platform = NULL, form_url = NULL, captcha = NULL, founded = NULL, chat = NULL, ads = NULL, tagmgr = NULL,
+        short_name = NULL, name_src = NULL, seq = ?, updated_at = ? WHERE place_id = ? RETURNING id, website`)
+      .bind(s.id, s.industry_id, l.name, l.category, l.address, l.city, l.region, l.postal, l.country, l.lat, l.lon, l.phone, l.phone_e164, l.website, l.domain,
+        l.rating, l.reviews, l.hours, l.maps_url, l.closed, l.website ? 3 : 4, l.website ? 3 : 2, seq++, t, l.place_id));
   }
   for (const l of updates) {
     stmts.push(env.DB.prepare('UPDATE leads SET rating = COALESCE(?, rating), reviews = MAX(reviews, ?), hours = COALESCE(?, hours), closed = ?, phone = COALESCE(phone, ?), phone_e164 = COALESCE(phone_e164, ?), seq = ?, updated_at = ? WHERE place_id = ?')

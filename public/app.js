@@ -175,6 +175,8 @@ async function sync({ quiet = true } = {}) {
     let total = 0, more = true, guard = 0;
     while (more && guard++ < 200) {
       const r = await api('GET', `/api/changes?since=${ST.seq}&limit=5000`);
+      // This browser last synced before the oldest erased lead the server still remembers: start the list over.
+      if (r.reset) { if (ST.byId.size) total++; ST.byId.clear(); ST.leads = []; ST.seq = 0; more = true; continue; }
       total += applyRows(r.cols, r.rows);
       ST.seq = Math.max(ST.seq, r.seq);
       more = r.more;
@@ -1560,7 +1562,7 @@ document.addEventListener('click', async (e) => {
     case 'bdelask': {
       const n = L$.sel.size; L$.selMore = false;
       $('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete leads">
-        <div class="card-h"><div><h2>Delete ${fmt(n)} lead${n === 1 ? '' : 's'}?</h2><p>They're removed from your leads, lists and any campaign items not yet sent. What was already sent stays in the campaign history. This can't be undone, though a new search that finds the same business adds it back.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${ic('x')}</button></div>
+        <div class="card-h"><div><h2>Delete ${fmt(n)} lead${n === 1 ? '' : 's'}?</h2><p>They're erased for good, with their lists and any campaign items not yet sent. A business you've contacted keeps a small hidden record (name, status and Maps link) so it's never emailed twice. This can't be undone, though a new search that finds the same business adds it back with fresh details.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${ic('x')}</button></div>
         <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn danger" data-act="bdel">${ic('trash', 14)}Delete ${fmt(n)} lead${n === 1 ? '' : 's'}</button></div></div></div>`;
       break;
     }
