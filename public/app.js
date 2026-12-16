@@ -4,6 +4,7 @@ import { parseAddress, prettyPhone } from './shared/normalize.js';
 import { cleanCompanyName, adName, adNames } from './shared/personalize.js';
 import { emailKind, EK_PERSONAL } from './shared/emailkind.js';
 import { clickSelect } from './shared/rangesel.js';
+import { defaultExportName, exportFileName } from './shared/filename.js';
 import { installSelects } from './nselect.js';
 import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto } from './outreach.js';
 
@@ -692,16 +693,20 @@ const XP = (() => { const d = { scope: 'view', src: null, preset: 'standard', co
 function saveXP() { try { localStorage.setItem('lh-export2', JSON.stringify({ skipDnc: XP.skipDnc, fmt: XP.fmt })); } catch { /* ignore */ } }
 const phoneOut = L => L.phone || '';
 const xCols = () => XCOLS.filter(c => XP.cols.has(c[0]));
+// Default file name, e.g. "LeadsHunter - Law Firms in Texas - 2026-12-16". Follows the leads picked until the name is typed over.
 function defaultFile() {
-  const base = XP.scope === 'search' ? searchName(XP.src) : XP.scope === 'sel' ? 'selected' : XP.scope === 'view' && summaryParts().length ? summaryParts().slice(0, 2).join(' ') : 'all';
-  return ('leads ' + base).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) + '-' + dayKey.format(new Date());
+  const n = L$.sel.size, parts = summaryParts();
+  const what = XP.scope === 'search' ? searchName(XP.src) : XP.scope === 'sel' ? `${fmt(n)} selected lead${n === 1 ? '' : 's'}` : XP.scope === 'view' && parts.length ? parts.slice(0, 2).join(' ') : 'All leads';
+  return defaultExportName(what, dayKey.format(new Date()));
 }
+const fileName = ext => exportFileName(XP.name, defaultFile(), ext);
 function openExport(scope, src) {
   XP.src = scope === 'search' ? src : null;
   XP.scope = scope || 'view';
   if (XP.scope === 'sel' && !L$.sel.size) XP.scope = 'view';
   if (XP.scope === 'view' && !$('#vt')) runFilter();
   XP.preset = 'standard'; XP.cols = new Set(XPRESETS.standard); XP.custom = false;   // always opens on Standard
+  XP.name = null;   // null = use the default name, which follows the leads picked; a string = what they typed
   exportModal();
 }
 function xBase(scope) { return scope === 'sel' ? [...L$.sel].map(id => ST.byId.get(id)).filter(Boolean) : scope === 'view' ? L$.res : scope === 'search' ? ST.leads.filter(L => L.search_id === XP.src) : ST.leads; }
@@ -729,6 +734,9 @@ function exportModal() {
       ${XP.custom ? `<div class="xcols">${groups.map(g => `<div><h6>${g}</h6>${XCOLS.filter(c => c[2] === g).map(c => `<label class="ck"><input type="checkbox" data-xcol="${c[0]}" ${XP.cols.has(c[0]) ? 'checked' : ''}>${c[1]}</label>`).join('')}</div>`).join('')}</div>` : ''}</div>
     <div class="xm-sec"><span class="fx-k">Format</span>
       <div class="seg-c xm-seg">${[['csv', 'CSV'], ['xlsx', 'Excel'], ['copy', 'Copy for Google Sheets']].map(([k, l]) => `<button type="button" class="${XP.fmt === k ? 'on' : ''}" data-xfmt="${k}">${l}</button>`).join('')}</div></div>
+    ${XP.fmt === 'copy' ? '' : `<div class="xm-sec"><div class="xm-row"><label class="fx-k" for="xname">File name</label>${XP.name != null ? '<button type="button" class="linkbtn" data-act="xnamereset">Use default name</button>' : ''}</div>
+      <div class="sset-suffix xm-name"><input class="input" id="xname" maxlength="160" spellcheck="false" autocomplete="off" value="${esc(XP.name ?? defaultFile())}" placeholder="${esc(defaultFile())}" aria-describedby="xname-h"><span>.${XP.fmt}</span></div>
+      <span class="help" id="xname-h">${XP.name != null && !XP.name.trim() ? 'Left empty, the file gets the name shown in grey.' : 'Filled in from the leads you picked. Type over it to name the file yourself.'}</span></div>`}
    </div>
    <div class="xm-f"><span class="xm-count num"><b>${fmt(rows.length)}</b> lead${rows.length === 1 ? '' : 's'} · ${cols.length} column${cols.length === 1 ? '' : 's'}</span>
      <button class="btn primary" style="margin-left:auto" data-xact="go" ${ok ? '' : 'disabled'}>${go}</button></div>
@@ -748,19 +756,19 @@ function loadXLSX() {
 }
 async function doExport(kind) {
   saveXP();
-  const n = xRows().length, file = defaultFile();
+  const n = xRows().length;
   if (XP.fmt === 'copy') {
     try { await navigator.clipboard.writeText(delimited('\t')); closeOverlay(); toast(`Copied ${fmt(n)} rows. Paste into Google Sheets or Excel`); } catch { toast('Your browser blocked copying. Choose CSV instead', 'alert'); }
     return;
   }
-  if (XP.fmt === 'csv') { saveFile(new Blob(['﻿' + delimited(',')], { type: 'text/csv;charset=utf-8' }), file + '.csv'); }
+  if (XP.fmt === 'csv') { saveFile(new Blob(['﻿' + delimited(',')], { type: 'text/csv;charset=utf-8' }), fileName('csv')); }
   else {
     try {
       const X = await loadXLSX(), cols = xCols();
       const data = [cols.map(c => c[1]), ...xRows().map(L => cols.map(c => c[3](L)))];
       const ws = X.utils.aoa_to_sheet(data), wb = X.utils.book_new();
       X.utils.book_append_sheet(wb, ws, 'Leads');
-      X.writeFile(wb, file + '.xlsx');
+      X.writeFile(wb, fileName('xlsx'));
     } catch (e) { toast(e.message, 'alert'); return; }
   }
   closeOverlay(); toast(`Exported ${fmt(n)} leads`, 'download');
@@ -1574,6 +1582,7 @@ document.addEventListener('click', async (e) => {
     case 'selall': { const allIn = L$.res.length && L$.res.every(l => L$.sel.has(l.id)); if (allIn && t.closest('#cb-all')) L$.sel.clear(); else L$.res.forEach(l => L$.sel.add(l.id)); renderSel(); renderRows(); break; }
     case 'clearsel': L$.sel.clear(); L$.anchor = null; renderSel(); renderRows(); break;
     case 'export': openExport(L$.sel.size ? 'sel' : 'view'); break;
+    case 'xnamereset': XP.name = null; exportModal(); break;
     case 'checkmodal': checkModal([...L$.sel]); break;
     case 'addcamp': addToCampaign([...L$.sel]); break;
     case 'addlist': listModal([...L$.sel]); break;
@@ -1724,6 +1733,7 @@ function applyView(id) {
 document.addEventListener('keydown', (e) => {
   const t = e.target;
   if (t.id === 'lm-edit' && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); e.stopPropagation(); if (e.key === 'Enter') listRename(); else { LM.editing = null; listModal(LM.ids); } return; }
+  if (t.id === 'xname' && e.key === 'Enter') { e.preventDefault(); if (!$('[data-xact="go"]')?.disabled) doExport('go'); return; }
   if (t.id === 'lm-name' && e.key === 'Enter') { e.preventDefault(); document.querySelector(LM.ids.length ? '[data-act="listgo"]' : '[data-act="listcreate"]')?.click(); return; }
   if (t.dataset && t.dataset.tok && (e.key === 'Enter' || e.key === ',')) { e.preventDefault(); const v = t.value.trim(); if (!v) return; EDIT.name = $('#ind-name').value; EDIT[t.dataset.tok].push(v); const k = t.dataset.tok; indModal(); setTimeout(() => $('#tok-' + k)?.focus(), 0); return; }
   if (t.dataset && t.dataset.tok && e.key === 'Backspace' && !t.value && EDIT[t.dataset.tok].length) { EDIT.name = $('#ind-name').value; EDIT[t.dataset.tok].pop(); const k = t.dataset.tok; indModal(); setTimeout(() => $('#tok-' + k)?.focus(), 0); return; }
@@ -1761,6 +1771,8 @@ document.addEventListener('input', (e) => {
   if (t.id === 'fs-loc') { FS.q = t.value; FS.hi = 0; FS.open = true; renderPop(); return; }
   if (t.id === 'fxs-q') { FX.q = t.value; FX.hi = 0; const id = FX.open; const pos = t.selectionStart; fxsRerender(id); const n = $('#fxs-q'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } return; }
   if (t.id === 'fs-name') { FS.name = t.value; FS.nameEdited = !!t.value.trim(); return; }
+  if (t.id === 'xname') { const was = XP.name, now = t.value === defaultFile() ? null : t.value; XP.name = now;
+    if ((was == null) !== (now == null) || (was != null && !was.trim()) !== (now != null && !now.trim())) { const pos = t.selectionStart; exportModal(); const n = $('#xname'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } } return; }
   if (t.id === 'fs-rmin' || t.id === 'fs-rmax') { const v = t.value === '' ? null : Math.max(0, parseInt(t.value, 10) || 0); if (t.id === 'fs-rmin') FS.minRev = v || 0; else FS.maxRev = v; refreshFind([]); return; }
   if (t.id === 'fs-limit') { const v = parseInt(t.value, 10); FS.limit = v > 0 ? v : 0; refreshFind([]); return; }
   if (t.dataset.lnote) { clearTimeout(noteTimer); $('#dnote-h').textContent = 'Saving…'; noteTimer = setTimeout(() => saveLead(+t.dataset.lnote, { notes: t.value }, () => { const h = $('#dnote-h'); if (h) h.textContent = 'Saved.'; }), 700); return; }

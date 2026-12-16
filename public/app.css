@@ -2273,3 +2273,5 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .ek-pill.zero{color:var(--faint)}
 .ek-pill:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 @media (max-width:960px){.ek-pill{min-height:40px;font-size:13.5px}}
+.xm-name{max-width:100%}
+.xm-name .input{flex:1;width:auto;min-width:0}
