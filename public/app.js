@@ -3,6 +3,7 @@ import { buildCells, cityRadiusKm } from './shared/grid.js';
 import { parseAddress, prettyPhone } from './shared/normalize.js';
 import { cleanCompanyName, adName, adNames } from './shared/personalize.js';
 import { emailKind, EK_PERSONAL } from './shared/emailkind.js';
+import { clickSelect } from './shared/rangesel.js';
 import { installSelects } from './nselect.js';
 import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto } from './outreach.js';
 
@@ -306,7 +307,7 @@ function onLeadsChanged() {
 
 /* ================================================================ leads page */
 const defaultF = () => ({ ind: new Set(), loc: new Set(), rMin: 1, rMax: 5, noRating: true, vMin: 0, vMax: Infinity, web: 'any', site: new Set(), form: new Set(), pf: new Set(), ph: 'any', em: 'any', st: new Set(), add: 0, src: new Set(), hideClosed: true, chat: new Set(), ads: new Set(), yMin: 0, yMax: Infinity, noYears: true, q: '' });
-const L$ = { F: defaultF(), view: null, openDD: null, ddq: '', sort: 'reviews', sel: new Set(), res: [], C: null, ms: 0, fopen: false };
+const L$ = { F: defaultF(), view: null, openDD: null, ddq: '', sort: 'reviews', sel: new Set(), anchor: null, res: [], C: null, ms: 0, fopen: false };
 const RV_STOPS = [0, 1, 10, 25, 50, 100, 250, 500, 1000, Infinity];
 const STRKEYS = new Set(['chat', 'ads']);   // dropdown filters whose values are names, not numbers
 const YR_STOPS = [0, 5, 10, 15, 20, 30, 50, Infinity];   // years in business buckets: 0–4, 5–9, … 50+
@@ -1398,6 +1399,8 @@ function usageHTML() {
 }
 
 /* ================================================================ events */
+// Shift-clicking lead rows selects a range; stop the browser from also highlighting the text in between.
+document.addEventListener('mousedown', e => { if (e.shiftKey && e.target.closest('.vbody .vrow')) e.preventDefault(); });
 document.addEventListener('click', async (e) => {
   const lp = e.target.closest('[data-pick]'); if (lp) { lmPick(+lp.dataset.pick); return; }
   if (L$.selMore && !e.target.closest('.selmore')) { L$.selMore = false; renderSel(); }
@@ -1447,7 +1450,8 @@ document.addEventListener('click', async (e) => {
   }
   if ((v = ds('view')) !== undefined) { applyView(v); return; }
   if ((v = ds('viewdel')) !== undefined) { try { await api('DELETE', `/api/views/${v}`); ST.views = ST.views.filter(x => String(x.id) !== v); renderViews(); toast('View deleted'); } catch (err) { toast(err.message, 'alert'); } return; }
-  if ((v = ds('lsel')) !== undefined) { e.stopPropagation(); const id = +v; L$.sel.has(id) ? L$.sel.delete(id) : L$.sel.add(id); renderSel(); renderRows(); return; }
+  // Shift-click (on the checkbox or anywhere on the row) selects every lead between the last clicked one and this one.
+  if ((v = ds('lsel')) !== undefined || (e.shiftKey && (v = ds('lead')) !== undefined)) { e.stopPropagation(); L$.anchor = clickSelect(L$.res.map(l => l.id), L$.sel, L$.anchor, +v, e.shiftKey); renderSel(); renderRows(); return; }
   if ((v = ds('lead')) !== undefined) { leadDrawer(+v); return; }
   if ((v = ds('lnav')) !== undefined) { navDrawer(+v); return; }
   if ((v = ds('lstat')) !== undefined) {
@@ -1568,7 +1572,7 @@ document.addEventListener('click', async (e) => {
     case 'reset': L$.F = defaultF(); L$.view = null; if ($('#lq')) $('#lq').value = ''; leadsUpdate(); break;
     case 'fopen': L$.fopen = !L$.fopen; $('#lf-panel').classList.toggle('open', L$.fopen); break;
     case 'selall': { const allIn = L$.res.length && L$.res.every(l => L$.sel.has(l.id)); if (allIn && t.closest('#cb-all')) L$.sel.clear(); else L$.res.forEach(l => L$.sel.add(l.id)); renderSel(); renderRows(); break; }
-    case 'clearsel': L$.sel.clear(); renderSel(); renderRows(); break;
+    case 'clearsel': L$.sel.clear(); L$.anchor = null; renderSel(); renderRows(); break;
     case 'export': openExport(L$.sel.size ? 'sel' : 'view'); break;
     case 'checkmodal': checkModal([...L$.sel]); break;
     case 'addcamp': addToCampaign([...L$.sel]); break;
