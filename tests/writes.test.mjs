@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { saveCampaign, saveVariants, addLeads } from '../src/outreach.js';
 
-const CAMPAIGN = { id: 1, name: 'Manual test', sender_id: 7, subject: 'Hello', message: 'Hi there, a quick idea for your website.', file_template: 'bat-marketing',
+const CAMPAIGN = { id: 1, name: 'Manual test', sender_id: 7, subject: 'Hello', message: 'Hi there, a quick idea for your website.', file_template: 'plain',
   mode: 'manual', daily_limit: 100, window_start: 8, window_end: 18, weekdays: '12345', status: 'draft', msg_version: 1, start_at: null };
 
 function fakeEnv(rows = {}) {

@@ -7,7 +7,6 @@ const schip = (label, ins, attr) => `<button type="button" class="vchip sig" dat
 // Signals row: what the Google listing and website check know. The word after | is used when a business doesn't have it.
 const sigbar = attr => `<div class="tagbar"><span class="tagbar-l" title="From the Google listing and the website check. The word after | is used when a business doesn't have it, for example [Reviews|many].">Signals</span>${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, attr)).join('')}</div>`;
 const vchip = (t, attr) => `<button type="button" class="vchip" data-${attr}="[${t}]" title="Insert [${t}]"><span class="vchip-plus">+</span>${t.charAt(0) + t.slice(1).toLowerCase()}</button>`;
-import { render as renderBat, ASSETS } from './shared/templates/bat-marketing.js';
 import { render as renderPlain } from './shared/templates/plain.js';
 import { dropZone, folderName, MERGE_MS } from './shared/playbook.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
@@ -208,16 +207,33 @@ function senderPicker(sel, key, chosenBiz) {
   const groups = byBusiness(OS.senders).filter(g => g.items.length || g.id != null);
   const biz = pickerBiz(sel, chosenBiz), g = groups.find(x => String(x.id) === String(biz)) || { id: null, items: [] };
   const bizRow = groups.length > 1 || !groups.length ? `<div class="bizpick" role="radiogroup" aria-label="Business">${groups.map(x => { const on = String(x.id) === String(biz); return `<button type="button" role="radio" aria-checked="${on}" class="bizopt ${on ? 'on' : ''}" data-pickbiz="${key}:${x.id ?? ''}"><i class="bizav">${A.esc(x.id == null ? '–' : bizInitials(x.name))}</i><span><b>${A.esc(x.name)}</b><small>${x.items.length ? `${x.items.length} profile${x.items.length === 1 ? '' : 's'}` : 'No profiles yet'}</small></span></button>`; }).join('')}<button type="button" class="bizopt add" data-o="newbiz">${A.ic('plus', 14)}<span><b>Add business</b></span></button></div>` : '';
-  const chips = g.items.map(s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}><span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span><i class="spck">${A.ic('check', 11)}</i></label>`; }).join('');
   const many = g.items.length > 6, nOn = sel.filter(id => g.items.some(s => s.id === id)).length;
-  const tools = many ? `<div class="sptools"><div class="lsearch">${A.ic('find', 14)}<input data-spq="${key}" placeholder="Search ${g.items.length} profiles" autocomplete="off"></div><span class="help" data-spcount="${key}">${nOn} of ${g.items.length} picked</span><button type="button" class="linkbtn" data-spall="${key}:1">Select all</button><button type="button" class="linkbtn muted" data-spall="${key}:0">Clear</button></div>` : '';
-  return `${bizRow}${tools}<div class="spick ${many ? 'many' : ''}" data-spick="${key}" data-spbiz="${g.id ?? ''}" role="group" aria-label="Sender profiles">${chips}<button type="button" class="spchip spadd" data-o="newsender" ${g.id ? `data-bid="${g.id}"` : ''}>${A.ic('plus', 14)}<span class="sptx"><b>New ${g.id ? A.esc(bizName(g.id)) + ' ' : ''}profile</b></span></button></div>
-    <span class="help" data-spickhelp="${key}">${g.items.length ? spickHelp(sel.filter(id => g.items.some(s => s.id === id)).length) : 'This business has no sender profile yet. Forms need a name, email and phone.'}</span>`;
+  const chips = g.items.map(s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}" title="${A.esc(`${s.label} · ${s.email}`)}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}>${many ? '<i class="spbox-ck" aria-hidden="true"></i>' : ''}<span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span>${many ? '' : `<i class="spck">${A.ic('check', 11)}</i>`}</label>`; }).join('');
+  const addBtn = `data-o="newsender" ${g.id ? `data-bid="${g.id}"` : ''}`, addLbl = `New ${g.id ? A.esc(bizName(g.id)) + ' ' : ''}profile`;
+  const help = `<span class="help" data-spickhelp="${key}">${g.items.length ? spickHelp(nOn) : 'This business has no sender profile yet. Forms need a name, email and phone.'}</span>`;
+  if (!many) return `${bizRow}<div class="spick" data-spick="${key}" data-spbiz="${g.id ?? ''}" role="group" aria-label="Sender profiles">${chips}<button type="button" class="spchip spadd" ${addBtn}>${A.ic('plus', 14)}<span class="sptx"><b>${addLbl}</b></span></button></div>${help}`;
+  // Many profiles: a list with search, a picked/not picked filter and select all, so 60+ profiles stay easy to scan.
+  const show = [['all', 'All'], ['on', 'Picked'], ['off', 'Not picked']];
+  return `${bizRow}<div class="sppanel">
+    <div class="sptools"><div class="lsearch">${A.ic('find', 14)}<input data-spq="${key}" placeholder="Search ${g.items.length} profiles by name or email" autocomplete="off" aria-label="Search profiles"></div>
+      <div class="seg-c spshow" role="group" aria-label="Show">${show.map(([v, l], i) => `<button type="button" class="${i ? '' : 'on'}" data-spshow="${key}:${v}" aria-pressed="${!i}">${l}</button>`).join('')}</div></div>
+    <div class="spbar"><span class="spcount" data-spcount="${key}"><b>${nOn}</b> of ${g.items.length} picked</span><span class="spbar-r"><button type="button" class="linkbtn muted" data-spall="${key}:1">Select all</button><button type="button" class="linkbtn muted" data-spall="${key}:0">Clear</button></span></div>
+    <div class="spick many" data-spick="${key}" data-spbiz="${g.id ?? ''}" data-show="all" role="group" aria-label="Sender profiles">${chips}<p class="spnone" data-spnone="${key}" hidden>No profiles match.</p></div>
+    <div class="spfoot"><button type="button" class="btn ghost sm" ${addBtn}>${A.ic('plus', 13)}${addLbl}</button>${help}</div></div>`;
+}
+/** Shows the profiles that match the search and the All / Picked / Not picked filter (ticked ones stay ticked while hidden). */
+function spFilter(key) {
+  const box = A.$(`[data-spick="${key}"]`); if (!box) return;
+  const q = (A.$(`[data-spq="${key}"]`)?.value || '').trim().toLowerCase(), show = box.dataset.show || 'all';
+  let n = 0;
+  box.querySelectorAll('label.spchip').forEach(l => { const on = l.querySelector('input').checked;
+    const vis = (!q || l.textContent.toLowerCase().includes(q)) && (show === 'all' || (show === 'on') === on); l.hidden = !vis; n += vis; });
+  const none = A.$(`[data-spnone="${key}"]`); if (none) none.hidden = n > 0;
 }
 /** After ticking: the help line and the "n of m picked" count. */
 function spickRefresh(key, n) {
   const h = A.$(`[data-spickhelp="${key}"]`); if (h) h.textContent = spickHelp(n);
-  const ct = A.$(`[data-spcount="${key}"]`); if (ct) ct.textContent = `${n} of ${document.querySelectorAll(`[data-spick="${key}"] input`).length} picked`;
+  const ct = A.$(`[data-spcount="${key}"]`); if (ct) ct.innerHTML = `<b>${n}</b> of ${document.querySelectorAll(`[data-spick="${key}"] input`).length} picked`;
 }
 const spickHelp = n => (n > 1 ? `Leads are shared evenly between the ${n} profiles, so no single profile sends too many.` : 'Pick more than one to share the leads between them, so no single profile sends too many.');
 /** The ticked profiles, keeping the order they had (the first one is the main profile) and adding new ticks at the end. */
@@ -635,20 +651,20 @@ function variantTabs(c) {
 function messageTab(c) {
   const P = cp(c.id), v = curVar(c), isA = v.variant === 'A', multi = variantsOfC(c).length > 1;
   return `<div class="msgrid">
-    <div class="card"><div class="card-h varhead"><div><h3>Message${multi ? ` ${v.variant}` : ''}</h3><p>${multi ? `Leads are split evenly between the ${variantsOfC(c).length} variants, about 1 in ${variantsOfC(c).length} each. Each lead’s follow-ups come from the same sender.` : 'Sent through each business’s contact form.'}</p></div>
+    <div class="card mcomp"><div class="card-h varhead"><div><h3>Message${multi ? ` ${v.variant}` : ''}</h3><p>${multi ? `Leads are split evenly between the ${variantsOfC(c).length} variants, about 1 in ${variantsOfC(c).length} each. Each lead’s follow-ups come from the same sender.` : 'Sent through each business’s contact form.'}</p></div>
       <div class="st-head-r"><span class="help" id="m-save"></span>${variantsOfC(c).length < MAX_VARIANTS ? `<button class="btn ghost sm" data-o="dupvariant" title="A new variant that starts as a copy of this one">${A.ic('copy', 13)}Duplicate</button>` : ''}${isA ? '' : `<button class="iconbtn sm st-rm" data-o="rmvariant" title="Remove variant ${v.variant}" aria-label="Remove variant ${v.variant}">${A.ic('trash', 14)}</button>`}</div></div>
       ${variantTabs(c)}
-      <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
-        ${isA && sendersOf(c).length > 1
-          ? `<div class="field"><span class="flabel">Send as</span><div class="sset-inline"><span class="help" style="flex:1">The campaign's ${sendersOf(c).length} profiles, sharing the leads evenly: ${A.esc(sendersOf(c).map(x => x.label).join(', '))}</span><button class="btn" data-ctab="settings">Change</button></div></div>`
-          : `<div class="field"><label for="m-sender">Send as</label><div class="sset-inline"><select class="input" id="m-sender">${isA ? '<option value="">Choose a sender profile</option>' : `<option value="">Same as the campaign${sendersOf(c).length ? ` (${A.esc(sendersOf(c).map(x => x.label).join(', '))})` : ''}</option>`}${OS.senders.map(s => `<option value="${s.id}" ${s.id === (isA ? c.sender_id : v.sender_id) ? 'selected' : ''}>${A.esc(s.label)} · ${A.esc(s.email)}</option>`).join('')}</select><button class="btn" data-o="newsender">${A.ic('plus', 13)}New</button></div></div>`}
-        <div class="field"><label for="m-subj">Subject</label><input class="input big" id="m-subj" data-msave value="${A.esc(v.subject)}" maxlength="200" placeholder="${isA ? 'Quick question about [Company Name]' : A.esc(c.subject ? `Same as A: ${c.subject}` : 'Same as variant A')}"></div>
-        <div class="field"><div class="row" style="justify-content:space-between"><label for="m-body">Message</label><span class="help num" id="m-count">${v.message.length} characters</span></div>
-          <textarea class="input mbody" id="m-body" data-msave maxlength="5000" placeholder="Hi [Company Name] team,&#10;&#10;…&#10;&#10;Best,&#10;Your name&#10;Your company">${A.esc(v.message)}</textarea></div>
-        <div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}
-        <div id="m-warn">${checkHTML(v.subject || c.subject, v.message, c)}</div>
-      </div></div>
-    <div class="card pvcard"><div class="card-h"><div class="seg-c"><button class="${P.previewMode === 'text' ? 'on' : ''}" data-pvmode="text">Form text</button><button class="${P.previewMode === 'file' ? 'on' : ''}" data-pvmode="file">File</button></div>
+      <div class="mfields">
+        <div class="mrow">${isA && sendersOf(c).length > 1
+          ? `<span class="mrow-l">From</span><div class="mrow-r"><span class="mfrom" title="${A.esc(sendersOf(c).map(x => x.label).join(', '))}"><b>${sendersOf(c).length} profiles</b> sharing the leads evenly</span><button class="btn ghost sm" data-ctab="settings">Change</button></div>`
+          : `<label class="mrow-l" for="m-sender">From</label><div class="mrow-r"><select class="input mrow-in" id="m-sender">${isA ? '<option value="">Choose a sender profile</option>' : `<option value="">Same as the campaign${sendersOf(c).length ? ` (${A.esc(sendersOf(c).map(x => x.label).join(', '))})` : ''}</option>`}${OS.senders.map(s => `<option value="${s.id}" ${s.id === (isA ? c.sender_id : v.sender_id) ? 'selected' : ''}>${A.esc(s.label)} · ${A.esc(s.email)}</option>`).join('')}</select><button class="btn ghost sm" data-o="newsender">${A.ic('plus', 13)}New</button></div>`}</div>
+        <div class="mrow"><label class="mrow-l" for="m-subj">Subject</label><input class="input mrow-in" id="m-subj" data-msave value="${A.esc(v.subject)}" maxlength="200" placeholder="${isA ? 'Quick question about [Company Name]' : A.esc(c.subject ? `Same as A: ${c.subject}` : 'Same as variant A')}"></div>
+      </div>
+      <textarea class="input mbody mbare" id="m-body" data-msave maxlength="5000" aria-label="Message" placeholder="Hi [Company Name] team,&#10;&#10;…&#10;&#10;Best,&#10;Your name&#10;Your company">${A.esc(v.message)}</textarea>
+      <div class="mtools"><div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}<span class="help num mcount" id="m-count">${v.message.length} characters</span></div>
+      <div id="m-warn" class="mwarn">${checkHTML(v.subject || c.subject, v.message, c)}</div>
+    </div>
+    <div class="card pvcard"><div class="card-h"><div class="pvtitle"><h3>Preview</h3><div class="seg-c"><button class="${P.previewMode === 'text' ? 'on' : ''}" data-pvmode="text">Form text</button><button class="${P.previewMode === 'file' ? 'on' : ''}" data-pvmode="file">File</button></div></div>
       <div class="row pvnav"><button class="iconbtn sm" data-pvnav="-1" aria-label="Previous lead">${A.ic('back', 14)}</button><span id="pv-who" class="help"></span><button class="iconbtn sm" data-pvnav="1" aria-label="Next lead">${A.ic('arrow', 14)}</button></div></div>
       <div id="pv" class="card-b"></div></div></div>`;
 }
@@ -667,12 +683,10 @@ function renderPreview(c) {
   A.$('#pv-who').textContent = (lead._sample ? 'Sample business' : `${cleanCompanyName(lead.name, lead)}${leads.length > 1 ? ` · ${P.previewIdx + 1}/${leads.length}` : ''}`) + from;
   const s = personalize(subj, lead, lead._snd), m = personalize(body, lead, lead._snd);
   if (P.previewMode === 'file') {
-    const tpl = fileTpl(c.file_template);
-    if (tpl === 'none') { el.innerHTML = `<div class="empty" style="padding:28px 10px"><b>Attachment is off</b>No file is sent. A form that requires one goes to your Manual queue. Turn it on in Settings.</div>`; return; }
-    const assets = Object.fromEntries(Object.entries(ASSETS).map(([k, f]) => [k, `/templates/assets/${f}`]));
-    el.innerHTML = `<div class="pvfile" data-pages="${tpl === 'plain' ? 1 : 2}"><div class="pvscale"><iframe title="File preview" sandbox="allow-scripts" id="pv-frame"></iframe></div></div><p class="help" style="margin:10px 0 0">Uploaded only when a form requires a file. Image-only forms get page 1 as an image.</p>`;
+    if (fileTpl(c.file_template) === 'none') { el.innerHTML = `<div class="empty" style="padding:28px 10px"><b>Attachment is off</b>No file is sent. A form that requires one goes to your Manual queue. Turn it on in Settings.</div>`; return; }
+    el.innerHTML = `<div class="pvfile" data-pages="1"><div class="pvscale"><iframe title="File preview" sandbox="allow-scripts" id="pv-frame"></iframe></div></div><p class="help" style="margin:10px 0 0">Uploaded only when a form requires a file. Image-only forms get it as an image.</p>`;
     const snd = lead._snd || senderOf(c);
-    const fr = A.$('#pv-frame'); fr.srcdoc = tpl === 'plain' ? renderPlain({ subject: s, message: m, website: snd ? engineProfile(snd).website : '' }) : renderBat({ subject: s, message: m }, assets);
+    A.$('#pv-frame').srcdoc = renderPlain({ subject: s, message: m, website: snd ? engineProfile(snd).website : '' });
     scalePreview();
   } else {
     const snd = A.$('#m-body') ? vSender(c, curVar(c)) : senderOf(c);
@@ -764,20 +778,17 @@ function stepEditor(c, st) {
   const showSubj = st.channel === 'form' || st.channel === 'email';
   const contact = st.channel === 'email' ? `${A.ic('mail', 15)}${A.esc(lead.email || 'office@' + (domain(lead.website) || 'their-website.com'))}` : `${A.ic('phone', 15)}(512) 555-0142`;
   return `<div class="msgrid">
-    <div class="card"><div class="card-h st-head"><h3>Step ${st.step} · ${ch.title}</h3><div class="st-head-r"><span class="help" id="st-save"></span><button class="iconbtn sm st-rm" data-o="rmstep" title="Remove this step" aria-label="Remove this step">${A.ic('trash', 14)}</button></div></div>
-      <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
-        <div class="st-row">
-          <div class="field"><label class="flabel" for="st-ch">Type</label><select class="input" id="st-ch">${Object.entries(CH).map(([k, v]) => `<option value="${k}" ${k === (st.channel || 'form') ? 'selected' : ''}>${v.label}${k === 'form' ? '' : ' (manual)'}</option>`).join('')}</select></div>
-          <div class="field"><label class="flabel" for="st-delay">Wait</label><div class="sset-suffix"><input class="input" id="st-delay" type="number" min="1" max="30" value="${st.delay_days}"><span>business days</span></div></div>
-        </div>
-        ${task ? `<p class="help st-task">${A.ic('manual', 13)}A task in your Manual queue when it's due. You send it, then mark it done.</p>` : ''}
-        ${showSubj ? `<div class="field"><label for="st-subj">Subject</label><input class="input big" id="st-subj" value="${A.esc(st.subject)}" maxlength="200" placeholder="Same as step 1"></div>` : ''}
-        <div class="field"><div class="row" style="justify-content:space-between"><label for="st-body">${ch.body}</label><button class="linkbtn muted" data-o="frombook">${A.ic('playbook', 13)} Use from Playbook</button></div>
-          <textarea class="input mbody${st.channel === 'sms' ? ' sms' : ''}" id="st-body" maxlength="${st.channel === 'sms' ? 480 : 5000}" placeholder="${ch.ph}">${A.esc(st.message)}</textarea>
-          ${st.channel === 'sms' ? `<span class="help num" id="st-count">${(st.message || '').length} / 160 characters (one text)</span>` : ''}</div>
-        <div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}
-        ${showSubj ? `<div id="st-warn">${checkHTML(st.subject || c.subject, st.message, c)}</div>` : ''}
-      </div></div>
+    <div class="card mcomp"><div class="card-h st-head"><div><h3>Step ${st.step} · ${ch.title}</h3><p>${task ? 'A task in your Manual queue when it’s due. You send it, then mark it done.' : 'Sent through the same contact form, to leads that haven’t replied.'}</p></div><div class="st-head-r"><span class="help" id="st-save"></span><button class="iconbtn sm st-rm" data-o="rmstep" title="Remove this step" aria-label="Remove this step">${A.ic('trash', 14)}</button></div></div>
+      <div class="mfields">
+        <div class="mrow"><label class="mrow-l" for="st-ch">Type</label><div class="mrow-r"><select class="input mrow-in" id="st-ch">${Object.entries(CH).map(([k, v]) => `<option value="${k}" ${k === (st.channel || 'form') ? 'selected' : ''}>${v.label}${k === 'form' ? '' : ' (manual)'}</option>`).join('')}</select></div></div>
+        <div class="mrow"><label class="mrow-l" for="st-delay">Wait</label><div class="mrow-r"><div class="sset-suffix"><input class="input" id="st-delay" type="number" min="1" max="30" value="${st.delay_days}"><span>business days after the last step</span></div></div></div>
+        ${showSubj ? `<div class="mrow"><label class="mrow-l" for="st-subj">Subject</label><input class="input mrow-in" id="st-subj" value="${A.esc(st.subject)}" maxlength="200" placeholder="Same as step 1"></div>` : ''}
+      </div>
+      <textarea class="input mbody mbare${st.channel === 'sms' ? ' sms' : ''}" id="st-body" aria-label="${ch.body}" maxlength="${st.channel === 'sms' ? 480 : 5000}" placeholder="${ch.ph}">${A.esc(st.message)}</textarea>
+      <div class="mtools"><div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}
+        <span class="mcount"><button class="linkbtn muted" data-o="frombook">${A.ic('playbook', 13)} Use from Playbook</button>${st.channel === 'sms' ? `<span class="help num" id="st-count">${(st.message || '').length} / 160 characters (one text)</span>` : ''}</span></div>
+      ${showSubj ? `<div id="st-warn" class="mwarn">${checkHTML(st.subject || c.subject, st.message, c)}</div>` : ''}
+    </div>
     ${task ? `<div class="card pvcard"><div class="card-h"><h3>How it looks in your queue</h3></div><div class="card-b"><div class="callprev"><span class="pill" style="--c:var(--info)">${ch.label}</span><b>${A.esc(cleanCompanyName(lead.name, lead))}</b><a class="callnum">${contact}</a>${st.channel === 'email' ? `<p><b>${A.esc(personalize(st.subject || c.subject, lead, lead._snd))}</b></p>` : ''}<p>${A.esc(personalize(st.message || 'Your text appears here.', lead, lead._snd))}</p><div class="row" style="gap:6px">${st.channel === 'call' ? '<span class="btn sm">Talked</span><span class="btn sm">Voicemail</span><span class="btn sm">No answer</span>' : `<span class="btn sm">${st.channel === 'email' ? 'Mark sent' : st.channel === 'sms' ? 'Mark texted' : 'Mark dropped'}</span>`}<span class="btn sm">They replied</span></div></div></div></div>`
       : `<div class="card pvcard"><div class="card-h"><div class="seg-c"><button class="${cp(c.id).previewMode === 'text' ? 'on' : ''}" data-pvmode="text">Form text</button><button class="${cp(c.id).previewMode === 'file' ? 'on' : ''}" data-pvmode="file">File</button></div>
       <div class="row pvnav"><button class="iconbtn sm" data-pvnav="-1" aria-label="Previous lead">${A.ic('back', 14)}</button><span id="pv-who" class="help"></span><button class="iconbtn sm" data-pvnav="1" aria-label="Next lead">${A.ic('arrow', 14)}</button></div></div><div id="pv" class="card-b"></div></div>`}
@@ -804,10 +815,9 @@ async function playbookPicker(c) {
 }
 
 /* settings tab */
-// The file for forms that require one. Plain is the default: no branding, just the message.
+// The file for forms that require one: a plain document (no branding, just the message), or none.
 const FILE_OPTS = [['plain', 'Plain document', 'The subject, your message for that business, and your website at the bottom. No logo, colors or offer.'],
-  ['none', 'Off', 'No file is sent. A form that requires one goes to your Manual queue instead.'],
-  ['bat-marketing', 'The Bat Marketing design', 'Two pages: your message, then The Bat Marketing’s offer. Only for Bat Marketing campaigns.']];
+  ['none', 'Off', 'No file is sent. A form that requires one goes to your Manual queue instead.']];
 const fileTpl = t => (FILE_OPTS.some(x => x[0] === t) ? t : 'plain');
 function fileOpts(cur) {
   cur = fileTpl(cur);
@@ -817,24 +827,32 @@ function fileOpts(cur) {
 }
 function settingsTab(c) {
   const hours = (sel, from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${hourLbl(h)}</option>`).join('');
-  const sec = (title, desc, body, cls = '') => `<section class="sset-row ${cls}"><div class="sset-l"><h4>${title}</h4><p>${desc}</p></div><div class="sset-r">${body}</div></section>`;
-  return `<div class="card sset">
-    <div class="sset-top"><span class="help">Changes save automatically</span><span class="help" id="s-save"></span></div>
-    ${sec('Basics', 'Name and who it\'s sent from.', `
-      <div class="field"><label for="s-name">Campaign name</label><input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80"></div>
-      <div class="field"><span class="flabel">Business and sender profiles</span><div id="set-who">${senderPicker(campSenderIds(c), 'settings', cp(c.id).biz)}</div></div>`)}
-    ${sec('How it sends', 'The robot, or you from the Manual queue.', modeOpts(c.mode || 'auto', 'smode'))}
-    ${c.mode === 'manual' ? '' : sec('Schedule', 'Pacific time. Limits reset at midnight.', `
-      <div class="field"><label>Pace${paceTip(c)}</label>${paceOpts(c.pace)}</div>
-      <div class="sset-sched">
-        <div class="field"><label>Daily limit</label>${limitPick('settings', campSenderIds(c), c.daily_limit)}</div>
+  const auto = c.mode !== 'manual', ids = campSenderIds(c), nProf = ids.filter(id => OS.senders.some(s => s.id === id)).length;
+  // One card per subject, with a short list of the sections beside them to jump to (it sits on top on narrow screens).
+  const card = (id, icon, title, desc, body, cls = '') => `<section class="card scard ${cls}" id="ss-${id}"><div class="scard-h"><span class="scard-ic">${A.ic(icon, 16)}</span><div><h3>${title}</h3><p>${desc}</p></div></div><div class="scard-b">${body}</div></section>`;
+  const secs = [['basics', 'Basics'], ['senders', 'Sender profiles'], ['sending', 'Sending'], ...(auto ? [['schedule', 'Schedule']] : []), ['file', 'Attachment'], ['manage', 'Manage']];
+  return `<div class="sset2">
+    <nav class="snav" aria-label="Settings sections">${secs.map(([k, l], i) => `<button type="button" class="${i ? '' : 'on'}" data-sjump="${k}">${l}</button>`).join('')}
+      <div class="snav-save"><span class="help">Changes save automatically</span><span class="help" id="s-save"></span></div></nav>
+    <div class="sstack">
+    ${card('basics', 'edit', 'Basics', 'What you call this campaign. Only you see the name.', `
+      <div class="field"><label for="s-name">Campaign name</label><input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80"></div>`)}
+    ${card('senders', 'senders', 'Sender profiles', `Who the forms come from. ${nProf > 1 ? `Leads are split evenly between the ${nProf} profiles you pick.` : 'Pick more than one to share the leads between them.'}`, `
+      <div id="set-who">${senderPicker(ids, 'settings', cp(c.id).biz)}</div>`)}
+    ${card('sending', 'campaigns', 'Sending', auto ? 'How forms go out and how many a day.' : 'How forms go out.', `
+      <div class="field"><span class="flabel">How it sends</span>${modeOpts(c.mode || 'auto', 'smode')}</div>
+      ${auto ? `<div class="field"><label>Pace${paceTip(c)}</label>${paceOpts(c.pace)}</div>
+      <div class="field"><label>Daily limit</label>${limitPick('settings', ids, c.daily_limit)}</div>` : ''}`)}
+    ${auto ? card('schedule', 'clock', 'Schedule', 'Pacific time. Daily limits reset at midnight.', `
+      <div class="sgrid">
         <div class="field"><label>Sending hours</label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
-      </div>
-      <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>`)}
-    ${sec('Attachment', 'Only for forms that require a file. Forms that don’t ask for one never get it.', fileOpts(c.file_template))}
-    ${sec('Duplicate campaign', 'A new draft with the same message, follow-ups, variants, sender profiles and schedule.', `<div><button class="btn" data-o="dupcamp">${A.ic('copy', 14)}Duplicate</button></div>`)}
-    ${sec('Delete campaign', 'Removes the campaign and its results.', `<div><button class="btn danger-out" data-o="delcamp">${A.ic('trash', 14)}Delete campaign</button></div>`, 'sset-danger')}
-  </div>`;
+        <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
+      </div>`) : ''}
+    ${card('file', 'folder', 'Attachment', 'Only for forms that require a file. Forms that don’t ask for one never get it.', fileOpts(c.file_template))}
+    ${card('manage', 'dots', 'Manage', 'Copy or remove this campaign.', `
+      <div class="srow"><div><b>Duplicate campaign</b><span>A new draft with the same message, follow-ups, variants, sender profiles and schedule.</span></div><button class="btn" data-o="dupcamp">${A.ic('copy', 14)}Duplicate</button></div>
+      <div class="srow sset-danger"><div><b>Delete campaign</b><span>Removes the campaign and its results. This can’t be undone.</span></div><button class="btn danger-out" data-o="delcamp">${A.ic('trash', 14)}Delete</button></div>`)}
+    </div></div>`;
 }
 async function saveSetting(c, patch) {
   const sv = A.$('#s-save'); if (sv) sv.textContent = 'Saving…';
@@ -2103,12 +2121,20 @@ async function onClick(e) {
   const spa = t.closest('[data-spall]');
   if (spa) {
     const [key, on] = spa.dataset.spall.split(':'), c = curCampaign();
-    const boxes = [...document.querySelectorAll(`[data-spick="${key}"] input`)];
-    boxes.forEach((x, i) => { x.checked = on === '1' || (key === 'settings' && i === 0); x.closest('.spchip')?.classList.toggle('on', x.checked); });
+    // Only the rows on show: with a search or filter, Select all and Clear act on what you can see.
+    const rows = [...document.querySelectorAll(`[data-spick="${key}"] label.spchip`)], tick = (l, v) => { l.querySelector('input').checked = v; l.classList.toggle('on', v); };
+    rows.filter(l => !l.hidden).forEach(l => tick(l, on === '1'));
+    if (key === 'settings' && rows.length && !rows.some(l => l.querySelector('input').checked)) tick(rows[0], true);   // a campaign keeps at least one profile
+    spFilter(key);
     if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); limitRefresh('nc', NC.order); ncSum(); }
     else if (c) { const next = pickedSenders('settings', campSenderIds(c)); spickRefresh('settings', next.length); saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign())); }
     return;
   }
+  const sj = t.closest('[data-sjump]');
+  if (sj) { A.$(`#ss-${sj.dataset.sjump}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); document.querySelectorAll('[data-sjump]').forEach(b => b.classList.toggle('on', b === sj)); return; }
+  const spsh = t.closest('[data-spshow]');
+  if (spsh) { const [key, v] = spsh.dataset.spshow.split(':'), box = A.$(`[data-spick="${key}"]`); if (box) box.dataset.show = v;
+    spsh.parentElement.querySelectorAll('button').forEach(b => { b.classList.toggle('on', b === spsh); b.setAttribute('aria-pressed', b === spsh); }); spFilter(key); return; }
   const pb = t.closest('[data-pickbiz]');
   if (pb) {
     const [key, id] = pb.dataset.pickbiz.split(':'), biz = id ? +id : null;
@@ -2477,8 +2503,7 @@ function onInput(e) {
   if (e.target.dataset?.spf && SP_CHECKED.includes(e.target.dataset.spf) && e.target.classList.contains('bad')) spCheckField(e.target.dataset.spf, false);
   if (e.target.id === 'sp-q') { SP.q = e.target.value; spRefresh(); return; }
   if (e.target.dataset && e.target.dataset.spq) {   // filter a long profile list (ticked ones stay ticked while hidden)
-    const q = e.target.value.trim().toLowerCase();
-    document.querySelectorAll(`[data-spick="${e.target.dataset.spq}"] label.spchip`).forEach(l => { l.style.display = !q || l.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+    spFilter(e.target.dataset.spq);
     return;
   }
   if (['dl-nc-n', 'nc-from', 'nc-until'].includes(e.target.id)) ncSum();

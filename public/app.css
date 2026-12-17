@@ -2397,3 +2397,96 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 @media (max-width:1100px){.dk-row1{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.dk-core{grid-column:1/-1;grid-row:1}}
 @media (max-width:860px){.dk-row2{grid-template-columns:1fr}}
 @media (max-width:620px){.dk-row1{grid-template-columns:1fr}.dk-panel{padding:14px}.dk-pct{font-size:34px}}
+
+/* ------------------------------------------------------------------ campaign settings: one card per subject */
+.sset2{display:grid;grid-template-columns:180px minmax(0,1fr);gap:20px;align-items:start}
+.snav{position:sticky;top:76px;display:flex;flex-direction:column;gap:2px}
+.snav button{border:0;background:none;text-align:left;padding:8px 12px;border-radius:8px;font:inherit;font-size:13.5px;font-weight:550;color:var(--muted);cursor:pointer}
+.snav button:hover{background:var(--surface-2);color:var(--ink)}
+.snav button.on{background:var(--surface);color:var(--ink);box-shadow:inset 2px 0 0 var(--accent),var(--shadow)}
+.snav-save{display:flex;flex-direction:column;gap:4px;margin-top:14px;padding:12px 12px 0;border-top:1px solid var(--line)}
+.sstack{display:flex;flex-direction:column;gap:16px;min-width:0}
+.scard{scroll-margin-top:80px}
+.scard-h{display:flex;gap:12px;align-items:flex-start;padding:16px 20px;border-bottom:1px solid var(--line)}
+.scard-h h3{margin:0;font-size:15px;font-weight:650}
+.scard-h p{margin:3px 0 0;font-size:12.5px;color:var(--muted);line-height:1.5}
+.scard-ic{flex:none;width:32px;height:32px;border-radius:9px;display:grid;place-items:center;background:var(--surface-2);border:1px solid var(--line);color:var(--muted)}
+.scard-b{padding:18px 20px;display:flex;flex-direction:column;gap:18px;min-width:0}
+.scard-b .field>.flabel,.scard-b .field>label{color:var(--ink);font-size:13px;font-weight:600}
+.scard .modeopts{max-width:560px}
+.sgrid{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:18px 28px;align-items:start}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-top:1px solid var(--line)}
+.srow:first-child{border-top:0;padding-top:0}.srow:last-child{padding-bottom:0}
+.srow b{display:block;font-size:13.5px;font-weight:600}
+.srow span{display:block;font-size:12.5px;color:var(--muted);margin-top:2px}
+.srow .btn{flex:none}
+.srow.sset-danger b{color:var(--bad)}
+@media (max-width:900px){
+  .sset2{grid-template-columns:1fr;gap:12px}
+  .snav{position:static;flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px}
+  .snav button{padding:6px 10px;font-size:13px}
+  .snav-save{flex-direction:row;margin:0 0 0 auto;padding:0;border:0}
+  .sgrid{grid-template-columns:1fr}
+}
+@media (max-width:560px){.srow{flex-direction:column;align-items:stretch}.scard-h,.scard-b{padding-left:16px;padding-right:16px}.snav-save{margin:4px 0 0;width:100%}}
+
+/* sender profiles: business tabs, then a searchable list when a business has many profiles */
+.bizpick{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.bizopt{flex:0 1 auto;min-width:0;padding:8px 14px 8px 8px}
+.bizopt.add{border-style:dashed;color:var(--muted);padding:8px 14px}
+.bizopt.add b{font-weight:550}
+.sppanel{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden}
+.sppanel .sptools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0;padding:10px;border-bottom:1px solid var(--line);background:var(--surface-2)}
+.sppanel .sptools .lsearch{flex:1;min-width:200px;max-width:none}
+.spshow{align-self:auto}
+.spshow button{padding:6px 11px;font-size:12.5px}
+.spbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 14px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+.spcount b{color:var(--ink);font-variant-numeric:tabular-nums}
+.spbar-r{display:inline-flex;gap:14px}
+.spick.many{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:0;max-height:340px;overflow-y:auto;margin:0;padding:6px;overscroll-behavior:contain}
+.spick.many .spchip{border:0;border-radius:8px;padding:8px 10px;gap:10px;background:transparent}
+.spick.many .spchip:hover{background:var(--surface-2)}
+.spick.many .spchip.on{background:color-mix(in srgb,var(--accent) 6%,var(--surface))}
+.spick.many .spchip[hidden]{display:none}
+.spick.many .sptx b{font-size:13px}
+.spick.many .sptx small{font-size:12px}
+.spbox-ck{flex:none;width:18px;height:18px;border-radius:5px;border:1.5px solid color-mix(in srgb,var(--ink) 28%,var(--line));background:var(--surface);display:grid;place-items:center}
+.spchip.on .spbox-ck{background:var(--accent);border-color:var(--accent)}
+.spchip.on .spbox-ck::after{content:"";width:9px;height:5px;border-left:2px solid var(--accent-ink);border-bottom:2px solid var(--accent-ink);transform:translateY(-1px) rotate(-45deg)}
+.spick.many .spav{width:28px;height:28px;font-size:10.5px}
+.spnone{grid-column:1/-1;margin:0;padding:22px;text-align:center;font-size:13px;color:var(--muted)}
+.spfoot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 10px 8px 6px;border-top:1px solid var(--line);background:var(--surface-2)}
+.spfoot .help{flex:1;min-width:200px}
+@media (max-width:560px){.sppanel .sptools .lsearch{min-width:100%}.spshow{width:100%;display:grid;grid-template-columns:repeat(3,1fr)}.spick.many{max-height:300px}}
+
+/* message tab: a compose card (From, Subject, then the message), with the insert chips under it */
+.mcomp{overflow:hidden}
+.mfields{display:flex;flex-direction:column;border-bottom:1px solid var(--line)}
+.mrow{display:grid;grid-template-columns:84px minmax(0,1fr);align-items:center;gap:10px;padding:6px 18px;min-height:48px;border-bottom:1px solid var(--line)}
+.mrow:last-child{border-bottom:0}
+.mrow-l{font-size:12.5px;font-weight:600;color:var(--muted)}
+.mrow-r{display:flex;align-items:center;gap:8px;min-width:0}
+.mrow-r .mrow-in{flex:1;min-width:0}
+.mrow .mrow-in{border-color:transparent;background:transparent;padding:7px 8px;margin-left:-8px;font-size:14px}
+.mrow .mrow-in:hover{border-color:var(--line)}
+.mrow .mrow-in:focus{border-color:var(--accent);background:var(--surface)}
+.mrow input.mrow-in{font-weight:550}
+.mrow .sset-suffix{display:inline-flex;margin-left:-1px}
+.mfrom{flex:1;min-width:0;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mfrom b{color:var(--ink);font-weight:600}
+.mcomp .mbody.mbare{display:block;border:0;border-radius:0;box-shadow:none!important;padding:16px 18px;min-height:320px;font-size:14px;background:var(--surface)}
+.mcomp .mbody.mbare:focus{background:color-mix(in srgb,var(--accent) 2%,var(--surface))}
+.mtools{display:flex;flex-direction:column;gap:8px;padding:12px 18px;border-top:1px solid var(--line);background:var(--surface-2)}
+.mtools .tagbar-l{min-width:76px}
+.mcount{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:2px}
+.mtools>.mcount.help{display:block;text-align:right}
+.mwarn:empty{display:none}
+.mwarn{padding:12px 18px;border-top:1px solid var(--line)}
+.mwarn .mcheck{background:var(--surface)}
+.mcomp .vtabs{background:var(--surface)}
+.mcomp .vtab{min-width:0;padding:6px 12px 6px 6px}
+.mcomp .vtab>i{width:26px;height:26px}
+.pvtitle{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pvtitle h3{margin:0}
+@media (max-width:560px){.mrow{grid-template-columns:1fr;gap:2px;padding:8px 14px}.mrow .mrow-in{margin-left:0}.mtools,.mcomp .mbody.mbare,.mwarn{padding-left:14px;padding-right:14px}.mtools .tagbar-l{min-width:0;width:100%}}
+.mrow-r .ns-btn.mrow-in{flex:0 1 auto;width:auto;min-width:220px;max-width:100%;font-weight:500}

@@ -1,15 +1,14 @@
-// Files for forms that require an upload. Each campaign picks a template: 'plain' (the default: subject, message and the
-// sender's website, no branding), 'bat-marketing', or 'none' (no file: such forms go to the Manual queue).
+// Files for forms that require an upload. Each campaign picks 'plain' (the default: subject, message and the sender's
+// website, no branding) or 'none' (no file: such forms go to the Manual queue).
 // PDF → every page. Image-only forms → page 1 as PNG/JPG. Plain text when only .txt is allowed.
 import fs from 'node:fs';
-import * as bat from '../../public/shared/templates/bat-marketing.js';
 import * as plain from '../../public/shared/templates/plain.js';
 
 const TYPES = { woff2: 'font/woff2', webp: 'image/webp', png: 'image/png' };
 const DATA = new Map();
 const dataAssets = (tpl) => DATA.get(tpl) || DATA.set(tpl, Object.fromEntries(Object.entries(tpl.ASSETS).map(([k, f]) => [k, `data:${TYPES[f.split('.').pop()]};base64,${fs.readFileSync(new URL(`../../public/templates/assets/${f}`, import.meta.url)).toString('base64')}`]))).get(tpl);
 
-const TEMPLATES = { plain, 'bat-marketing': bat };
+const TEMPLATES = { plain };   // anything else (an old design name) falls back to the plain document
 
 function wanted(accept) {
   const a = (accept || '').toLowerCase();
