@@ -57,3 +57,15 @@ test('[Sender Name] is the first name of the sender profile a message goes out a
   assert.ok(MERGE_TAGS.includes('Sender Name'));
   assert.equal(personalize('Hi [Company Name] team', lead), 'Hi Summit Roofing team', 'old calls without a sender still work');
 });
+
+test('variables: category, website, website platform, site speed and sender first name', async () => {
+  const { personalize, VARIABLES, unknownTags, signalTags } = await import('../public/shared/personalize.js');
+  const lead = { name: 'Acme Plumbing', category: 'Plumber', website: 'https://www.acme.com/contact', platform: 'WordPress', site_ms: 3240, site_status: 1 };
+  assert.equal(personalize('[Category] · [Website] · [Website Platform] · [Site Speed] · [Sender First Name]', lead, { first_name: 'Dustin Lee' }), 'Plumber · acme.com · WordPress · 3.2 seconds · Dustin');
+  // "Custom" is no known builder, and a site that didn't load has no speed: the fallback is used.
+  assert.equal(personalize('[Website platform|a template] and [Site speed|a while]', { platform: 'Custom', site_ms: 900, site_status: 2 }), 'a template and a while');
+  assert.equal(personalize('[Load time]', { site_ms: 1000, site_status: 0 }), '1 second');
+  assert.deepEqual(unknownTags(VARIABLES.map(v => v[1]).join(' ')), []);
+  assert.ok(VARIABLES.some(v => v[0] === 'Sender first name'));
+  assert.deepEqual(signalTags('[Site Speed] [Website Platform]').map(t => t.label), ['Site speed', 'Website platform']);
+});

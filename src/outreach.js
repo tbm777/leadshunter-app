@@ -799,7 +799,7 @@ export async function listItems(env, url) {
   const order = q.get('order') === 'sent' ? 'o.sent_at DESC, o.id DESC' : q.get('order') === 'recent' ? 'o.updated_at DESC, o.id DESC' : 'o.id';
   const limit = Math.min(500, +q.get('limit') || 200), offset = Math.max(0, +q.get('offset') || 0);
   const sql = `SELECT o.id, o.campaign_id, o.lead_id, o.status, o.reason, o.evidence, o.form_url, o.test_status, o.test_reason, o.test_at, o.shot_at, o.review, o.answers, o.sent_at, o.updated_at, o.step, o.next_at, o.variant, o.sender_id, l.status AS lead_status, l.form_status, l.captcha,
-      l.name, l.short_name, l.website, l.city, l.region, l.postal, l.country, l.phone, l.email, l.category, l.industry_id, c.name AS campaign
+      l.name, l.short_name, l.website, l.city, l.region, l.postal, l.country, l.phone, l.email, l.category, l.platform, l.site_ms, l.site_status, l.industry_id, c.name AS campaign
     FROM campaigns c CROSS JOIN outreach o ON o.campaign_id = c.id JOIN leads l ON l.id = o.lead_id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;   // campaigns first: each campaign's rows come from its (campaign, status) index, never a pass over all outreach
   const r = await env.DB.prepare(sql).bind(...vals, limit + 1, offset).all();
@@ -887,7 +887,10 @@ export async function bulkItems(env, b) {
 // Playbook cards. kind 'folder' rows hold other notes (their folder_id); folders don't nest.
 // Order: pinned first, then position; equal positions keep the older card first (a copy lands right after its original).
 const TAGS = ['idea', 'draft', 'ready', 'flow'];
-const noteOut = n => ({ id: n.id, kind: n.kind === 'folder' ? 'folder' : 'note', folder_id: n.folder_id || null, business_id: n.business_id || null, title: n.title, subject: n.subject, body: n.body, memo: n.memo || '', tag: n.tag, pinned: !!n.pinned, position: n.position || 0, created_at: n.created_at, updated_at: n.updated_at });
+const noteOut = n => ({ id: n.id, kind: n.kind === 'folder' ? 'folder' : 'note', folder_id: n.folder_id || null, business_id: n.business_id || null, title: n.title, subject: n.subject, body: n.body, memo: n.memo || '', tag: n.tag, pinned: !!n.pinned, position: n.position || 0, variations: noteVars(n.variations), created_at: n.created_at, updated_at: n.updated_at });
+/** A note's extra variations (besides its own subject and message): [{ subject, body }], at most 9. */
+const MAX_NOTE_VARS = 9;
+function noteVars(raw) { let a; try { a = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw; } catch { a = []; } return (Array.isArray(a) ? a : []).slice(0, MAX_NOTE_VARS).map(x => ({ subject: str(x?.subject, 200), body: String(x?.body ?? '').slice(0, 20000) })); }
 const noteById = (env, id) => env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first();
 export async function listNotes(env) { return json({ notes: (await env.DB.prepare('SELECT * FROM notes ORDER BY pinned DESC, position, id LIMIT 1000').all()).results.map(noteOut) }); }
 export async function saveNote(env, b, id) {
@@ -901,6 +904,7 @@ export async function saveNote(env, b, id) {
     pinned: b.pinned !== undefined ? (b.pinned ? 1 : 0) : cur?.pinned ?? 0,
     business_id: b.business_id !== undefined ? await businessId(env, b.business_id) : cur?.business_id ?? null,
     folder_id: cur?.folder_id ?? null,
+    variations: b.variations !== undefined ? JSON.stringify(noteVars(b.variations)) : cur?.variations ?? '[]',
   };
   let pos = null;   // a new position when the note moves into or out of a folder
   if (kind === 'note' && b.folder_id !== undefined && (+b.folder_id || null) !== v.folder_id) {
@@ -947,8 +951,8 @@ async function folderFromNotes(env, b) {
 }
 /** A copy of a note, right after the original (same position; ties keep the older card first). One statement. */
 export async function duplicateNote(env, id) {
-  const r = await env.DB.prepare(`INSERT INTO notes (title, subject, body, memo, tag, pinned, business_id, folder_id, kind, position, created_at, updated_at)
-    SELECT substr(CASE WHEN title = '' THEN 'Untitled' ELSE title END, 1, 113) || ' (copy)', subject, body, memo, tag, pinned, business_id, folder_id, 'note', position, ?, ? FROM notes WHERE id = ? AND kind = 'note' RETURNING *`).bind(now(), now(), id).first();
+  const r = await env.DB.prepare(`INSERT INTO notes (title, subject, body, memo, tag, pinned, business_id, folder_id, variations, kind, position, created_at, updated_at)
+    SELECT substr(CASE WHEN title = '' THEN 'Untitled' ELSE title END, 1, 113) || ' (copy)', subject, body, memo, tag, pinned, business_id, folder_id, variations, 'note', position, ?, ? FROM notes WHERE id = ? AND kind = 'note' RETURNING *`).bind(now(), now(), id).first();
   if (!r) throw new HttpError(404, 'Note not found.');
   return json({ note: noteOut(r) });
 }
@@ -1288,7 +1292,7 @@ export async function runnerItems(env, s, params) {
   const sender = c && c.sender_id ? await env.DB.prepare('SELECT * FROM senders WHERE id = ?').bind(c.sender_id).first() : null;
   if (!c || !sender) throw new HttpError(409, 'The campaign or its sender profile is missing.');
   const where = params.mode === 'test' ? 'o.test_job = ?' : "o.job_id = ? AND o.status = 'sending'";
-  const r = await env.DB.prepare(`SELECT o.id AS oid, o.step, o.variant, o.msg_version, o.sender_id, l.id AS lead_id, l.name, l.short_name, l.city, l.region, l.postal, l.country, l.website, COALESCE(o.form_url, l.form_url) AS form_url, l.category, l.rating, l.reviews, l.founded, l.hours, l.chat, l.ads, i.name AS industry
+  const r = await env.DB.prepare(`SELECT o.id AS oid, o.step, o.variant, o.msg_version, o.sender_id, l.id AS lead_id, l.name, l.short_name, l.city, l.region, l.postal, l.country, l.website, COALESCE(o.form_url, l.form_url) AS form_url, l.category, l.platform, l.site_ms, l.site_status, l.rating, l.reviews, l.founded, l.hours, l.chat, l.ads, i.name AS industry
     FROM outreach o JOIN leads l ON l.id = o.lead_id LEFT JOIN industries i ON i.id = l.industry_id WHERE ${where} ORDER BY o.id`).bind(s.id).all();
   // Names not cleaned yet (a lead added right after its search): clean them now, so the message uses the cleaned name.
   await fillNames(env, r.results);

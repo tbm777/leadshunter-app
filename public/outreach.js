@@ -1,12 +1,11 @@
 // LeadsHunter outreach pages: campaigns, manual queue, messages, sender profiles. Plugs into app.js through install().
-import { personalize, TAG_RE, tagParts, isMergeTag, cleanCompanyName, MERGE_TAGS, SIGNAL_TAGS, SIGNAL_HINTS, tagHint, signalTags, hasTag, unknownTags, usesSender } from './shared/personalize.js';
+import { personalize, TAG_RE, tagParts, isMergeTag, cleanCompanyName, VARIABLES, tagHint, signalTags, hasTag, unknownTags, usesSender } from './shared/personalize.js';
 import './shared/taghl.js';
 import { checkMessage } from './shared/msgcheck.js';
-// A merge tag button: friendly label, inserts the bracketed tag at the cursor.
-const schip = (label, ins, attr) => `<button type="button" class="vchip sig" data-${attr}="${ins}" title="${SIGNAL_HINTS[label] ? `${SIGNAL_HINTS[label]}. Inserts ${ins}` : `Insert ${ins}`}"><span class="vchip-plus">+</span>${label}</button>`;
-// Signals row: what the Google listing and website check know. The word after | is used when a business doesn't have it.
-const sigbar = attr => `<div class="tagbar"><span class="tagbar-l" title="From the Google listing and the website check. The word after | is used when a business doesn't have it, for example [Reviews|many].">Signals</span>${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, attr)).join('')}</div>`;
-const vchip = (t, attr) => `<button type="button" class="vchip" data-${attr}="[${t}]" title="Insert [${t}]"><span class="vchip-plus">+</span>${t.charAt(0) + t.slice(1).toLowerCase()}</button>`;
+import { installVarPicker } from './varpick.js';
+// Variables: what a message fills in for each business. A chip inserts one at the cursor; typing / in a message box offers the same list.
+const varchip = ([label, ins, hint], attr) => `<button type="button" class="vchip" data-${attr}="${ins}" title="${A.esc(hint)}. Inserts ${ins}"><span class="vchip-plus">+</span>${label}</button>`;
+const varbar = attr => `<div class="tagbar varbar"><span class="tagbar-l" title="Filled in for each business. The word after | is used when a business doesn't have it, for example [Reviews|many].">Variables</span>${VARIABLES.map(v => varchip(v, attr)).join('')}<span class="tagbar-k">or type <kbd>/</kbd> in the message</span></div>`;
 import { render as renderPlain } from './shared/templates/plain.js';
 import { dropZone, folderName, MERGE_MS } from './shared/playbook.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
@@ -96,9 +95,10 @@ function leadFor(it) {
   const L = A.ST.byId.get(it.lead_id);
   const ind = A.ST.industries.find(d => d.id === (L?.industry_id ?? it.industry_id));
   return { name: it.name || L?.name, short_name: (L ? L.short_name : it.short_name) || null, city: it.city || L?.city, state: it.region || L?.region, industry: ind?.name || '', website: it.website || L?.website,
+    category: L?.category ?? it.category, platform: L?.platform ?? it.platform, site_ms: L?.site_ms ?? it.site_ms, site_status: L?.site_status ?? it.site_status,
     rating: L?.rating ?? it.rating, reviews: L?.reviews ?? it.reviews, founded: L?.founded ?? it.founded, hours: L?.hours ?? it.hours, chat: L?.chat ?? it.chat, ads: L?.ads ?? it.ads };
 }
-const SAMPLE = { name: 'Summit Roofing Co. - #1 Roofer in Austin', city: 'Austin', state: 'TX', industry: 'Roofing', rating: 4.8, reviews: 212, founded: 2009, hours: 'Mon–Fri 7 AM–6 PM, Sat 8 AM–2 PM, Sun closed', chat: '', ads: 'Google Ads' };
+const SAMPLE = { name: 'Summit Roofing Co. - #1 Roofer in Austin', city: 'Austin', state: 'TX', industry: 'Roofing', category: 'Roofing contractor', website: 'https://www.summitroofingatx.com/', platform: 'Wix', site_ms: 4200, site_status: 1, rating: 4.8, reviews: 212, founded: 2009, hours: 'Mon–Fri 7 AM–6 PM, Sat 8 AM–2 PM, Sun closed', chat: '', ads: 'Google Ads' };
 
 /* ------------------------------------------------------------------ data */
 export async function loadOutreach() {
@@ -623,11 +623,11 @@ function coverage(c, text) {
 function senderCheck(c, text) {
   if (!c || !usesSender(text)) return [];
   const ss = [...new Map([...sendersOf(c), ...(c.variants || []).map(v => vSender(c, v))].filter(Boolean).map(x => [x.id, x])).values()];
-  if (!ss.length) return [{ level: 'warn', text: 'Sender name needs a sender profile on this campaign. Pick one in its settings.' }];
+  if (!ss.length) return [{ level: 'warn', text: 'Sender first name needs a sender profile on this campaign. Pick one in its settings.' }];
   const blank = ss.filter(x => !String(x.first_name || '').trim());
-  if (blank.length) return [{ level: 'warn', text: `${blank.map(x => x.label).join(', ')} ${blank.length === 1 ? 'has' : 'have'} no first name, so Sender name would be left out. Add one in Sender profiles, or write a fallback like [Sender Name|Alex].` }];
+  if (blank.length) return [{ level: 'warn', text: `${blank.map(x => x.label).join(', ')} ${blank.length === 1 ? 'has' : 'have'} no first name, so Sender first name would be left out. Add one in Sender profiles, or write a fallback like [Sender First Name|Alex].` }];
   const names = [...new Set(ss.map(x => x.first_name.trim().split(/\s+/)[0]))];
-  return [{ level: 'ok', text: names.length > 1 ? `Sender name is filled in with the first name of the profile each lead goes out as: ${names.join(', ')}.` : `Sender name is filled in as ${names[0]}.` }];
+  return [{ level: 'ok', text: names.length > 1 ? `Sender first name is filled in with the first name of the profile each lead goes out as: ${names.join(', ')}.` : `Sender first name is filled in as ${names[0]}.` }];
 }
 function checkHTML(subject, message, c) {
   const r = checkMessage({ subject, message }).filter(x => x.level === 'warn');   // only real problems; tips stay out of the way
@@ -661,7 +661,7 @@ function messageTab(c) {
         <div class="mrow"><label class="mrow-l" for="m-subj">Subject</label><input class="input mrow-in" id="m-subj" data-msave value="${A.esc(v.subject)}" maxlength="200" placeholder="${isA ? 'Quick question about [Company Name]' : A.esc(c.subject ? `Same as A: ${c.subject}` : 'Same as variant A')}"></div>
       </div>
       <textarea class="input mbody mbare" id="m-body" data-msave maxlength="5000" aria-label="Message" placeholder="Hi [Company Name] team,&#10;&#10;…&#10;&#10;Best,&#10;Your name&#10;Your company">${A.esc(v.message)}</textarea>
-      <div class="mtools"><div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}<span class="help num mcount" id="m-count">${v.message.length} characters</span></div>
+      <div class="mtools">${varbar('tag')}<span class="help num mcount" id="m-count">${v.message.length} characters</span></div>
       <div id="m-warn" class="mwarn">${checkHTML(v.subject || c.subject, v.message, c)}</div>
     </div>
     <div class="card pvcard"><div class="card-h"><div class="pvtitle"><h3>Preview</h3><div class="seg-c"><button class="${P.previewMode === 'text' ? 'on' : ''}" data-pvmode="text">Form text</button><button class="${P.previewMode === 'file' ? 'on' : ''}" data-pvmode="file">File</button></div></div>
@@ -785,7 +785,7 @@ function stepEditor(c, st) {
         ${showSubj ? `<div class="mrow"><label class="mrow-l" for="st-subj">Subject</label><input class="input mrow-in" id="st-subj" value="${A.esc(st.subject)}" maxlength="200" placeholder="Same as step 1"></div>` : ''}
       </div>
       <textarea class="input mbody mbare${st.channel === 'sms' ? ' sms' : ''}" id="st-body" aria-label="${ch.body}" maxlength="${st.channel === 'sms' ? 480 : 5000}" placeholder="${ch.ph}">${A.esc(st.message)}</textarea>
-      <div class="mtools"><div class="tagbar"><span class="tagbar-l">Personalize</span>${MERGE_TAGS.map(t => vchip(t, 'tag')).join('')}</div>${sigbar('tag')}
+      <div class="mtools">${varbar('tag')}
         <span class="mcount"><button class="linkbtn muted" data-o="frombook">${A.ic('playbook', 13)} Use from Playbook</button>${st.channel === 'sms' ? `<span class="help num" id="st-count">${(st.message || '').length} / 160 characters (one text)</span>` : ''}</span></div>
       ${showSubj ? `<div id="st-warn" class="mwarn">${checkHTML(st.subject || c.subject, st.message, c)}</div>` : ''}
     </div>
@@ -811,7 +811,7 @@ async function playbookPicker(c) {
   if (!NT.loaded) await loadNotes();
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Use from Playbook">
     <div class="card-h"><div><h2>Use from Playbook</h2><p>Copies the note's subject and message into this step.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <div class="card-b" style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto">${noteOnly().length ? noteOnly().map(n => `<button class="opt sm pbpick" data-pbnote="${n.id}"><div style="text-align:left"><b>${A.esc(n.title || 'Untitled')}</b><span>${folderOf(n) ? `${A.esc(noteLabel(folderOf(n)))} · ` : ''}${A.esc((n.subject || n.body || '').replace(/\s+/g, ' ').slice(0, 90))}</span></div></button>`).join('') : '<p class="help" style="margin:0">Your Playbook is empty. Write notes there first.</p>'}</div></div></div>`;
+    <div class="card-b" style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto">${noteOnly().length ? noteOnly().map(n => noteVars(n).map((v, i, all) => `<button class="opt sm pbpick" data-pbnote="${n.id}" data-pbvar="${i}"><div style="text-align:left"><b>${A.esc(n.title || 'Untitled')}${all.length > 1 ? ` · variation ${vLetter(i)}` : ''}</b><span>${folderOf(n) ? `${A.esc(noteLabel(folderOf(n)))} · ` : ''}${A.esc((v.subject || v.body || '').replace(/\s+/g, ' ').slice(0, 90))}</span></div></button>`).join('')).join('') : '<p class="help" style="margin:0">Your Playbook is empty. Write notes there first.</p>'}</div></div></div>`;
 }
 
 /* settings tab */
@@ -1327,7 +1327,12 @@ async function mqBulk(act) {
 
 /* ------------------------------------------------------------------ messages: notes for drafting outreach */
 // Playbook cards are notes; a folder is a card that holds notes (kind 'folder', its notes carry folder_id). Folders don't nest.
-const NT = { notes: [], loaded: false, sel: null, q: '', tag: 'all', folder: null };
+const NT = { notes: [], loaded: false, sel: null, q: '', tag: 'all', folder: null, vi: 0 };   // vi: the variation open in the editor
+/* Variations: a note's own subject and message are the first (A); note.variations holds the others, B to J. */
+const MAX_NOTE_VARS = 10;
+const vLetter = i => String.fromCharCode(65 + i);
+const noteVars = n => [{ subject: n.subject || '', body: n.body || '' }, ...(n.variations || [])];
+const curNoteVar = n => noteVars(n)[Math.min(NT.vi, noteVars(n).length - 1)];
 const NOTE_TAGS = [['idea', 'Idea', 'var(--info)'], ['draft', 'Draft', 'var(--warn)'], ['ready', 'Ready', 'var(--ok)'], ['flow', 'Flow', 'var(--manual)']];
 /* Businesses: the brands you do outreach for. Sender profiles and Playbook notes are grouped by them. */
 const bizName = id => (OS.businesses || []).find(b => b.id === id)?.name || '';
@@ -1350,7 +1355,7 @@ const noteLabel = n => n.title || (isFolder(n) ? 'Untitled folder' : 'Untitled')
 async function loadNotes() { try { NT.notes = (await A.api('GET', '/api/notes')).notes.sort(byOrder); NT.loaded = true; if (NT.sel == null) NT.sel = noteOnly()[0]?.id ?? null; if (A.currentView() === 'playbook') A.render(); } catch (e) { A.toast(e.message, 'alert'); } }
 const inBiz = n => NT.biz === 'all' || (NT.biz === 'none' ? !n.business_id || !bizName(n.business_id) : n.business_id === +NT.biz);
 const ntFiltering = () => !!NT.q.trim() || NT.tag !== 'all';
-const ntMatch = n => { const q = NT.q.trim().toLowerCase(); return !isFolder(n) && (NT.tag === 'all' || n.tag === NT.tag) && (!q || `${n.title} ${n.subject} ${n.body} ${n.memo}`.toLowerCase().includes(q)); };
+const ntMatch = n => { const q = NT.q.trim().toLowerCase(); return !isFolder(n) && (NT.tag === 'all' || n.tag === NT.tag) && (!q || `${n.title} ${n.subject} ${n.body} ${n.memo} ${(n.variations || []).map(v => `${v.subject} ${v.body}`).join(' ')}`.toLowerCase().includes(q)); };
 const ntFiltered = () => noteOnly().filter(n => inBiz(n) && ntMatch(n));
 /** What the board shows without a search: folders and the notes that aren't in one. */
 const ntTop = () => NT.notes.filter(n => inBiz(n) && (isFolder(n) || !folderOf(n)));
@@ -1361,7 +1366,7 @@ function previewHTML(text, max = 420) {
   let html = '', last = 0;
   for (const m of s.matchAll(TAG_RE)) {
     const { name, fallback } = tagParts(m), ok = isMergeTag(name);
-    html += A.esc(s.slice(last, m.index)) + `<span class="ptag ${ok ? '' : 'bad'}" title="${ok ? `${usesSender(m[0]) ? 'Filled in with the first name of the sender profile it goes out as' : A.esc(tagHint(name)) || 'Filled in for each business'}${fallback ? `, or “${A.esc(fallback.trim())}” when unknown` : ''}` : 'Not a merge tag: sent exactly as written'}">${A.esc(ok ? name.trim() : m[0])}</span>`;
+    html += A.esc(s.slice(last, m.index)) + `<span class="ptag ${ok ? '' : 'bad'}" title="${ok ? `${usesSender(m[0]) ? 'Filled in with the first name of the sender profile it goes out as' : A.esc(tagHint(name)) || 'Filled in for each business'}${fallback ? `, or “${A.esc(fallback.trim())}” when unknown` : ''}` : 'Not a variable: sent exactly as written'}">${A.esc(ok ? name.trim() : m[0])}</span>`;
     last = m.index + m[0].length;
   }
   return html + A.esc(s.slice(last));
@@ -1374,7 +1379,7 @@ function filledHTML(text, lead = SAMPLE, sender = null) {
   let html = '', last = 0;
   for (const m of s.matchAll(TAG_RE)) {
     const ok = isMergeTag(tagParts(m).name), v = ok ? personalize(m[0], lead, sender) : m[0];
-    html += A.esc(s.slice(last, m.index)) + (ok ? (v ? `<mark class="pv-fill">${A.esc(v)}</mark>` : '') : `<mark class="pv-bad" title="Not a merge tag: sent exactly as written">${A.esc(v)}</mark>`);
+    html += A.esc(s.slice(last, m.index)) + (ok ? (v ? `<mark class="pv-fill">${A.esc(v)}</mark>` : '') : `<mark class="pv-bad" title="Not a variable: sent exactly as written">${A.esc(v)}</mark>`);
     last = m.index + m[0].length;
   }
   return html + A.esc(s.slice(last));
@@ -1394,7 +1399,7 @@ function messagesView() {
   : `<div class="desk desk-empty">
       <button class="paper paper-new" data-o="newnote"><span class="tape" style="--tape:var(--accent)"></span><b class="ptitle">A blank page</b><span>Start from scratch</span></button>
       ${[['Missed calls angle', 'idea', 'When a homeowner calls and nobody picks up, they call the next contractor…'], ['Website refresh pitch', 'draft', 'I spotted a few quick wins on your website that could bring you more calls…'], ['3-touch follow-up flow', 'flow', 'Day 1: contact form, website angle\nDay 4: follow-up\nDay 9: last touch']].map(([t, g, b]) => `<button class="paper" data-o="newnote" data-title="${t}" data-ntype="${g}" data-body="${A.esc(b)}"><span class="tape" style="--tape:${tagOf(g)[2]}"></span><b class="ptitle">${t}</b><p class="pbody">${A.esc(b)}</p><span class="pfoot"><span class="stamp" style="--c:${tagOf(g)[2]}">${tagOf(g)[1]}</span></span></button>`).join('')}
-    </div><p class="help" style="text-align:center;margin-top:-6px">Pick a starter or a blank page. Merge tags like [Company Name] work here too.</p>`}`;
+    </div><p class="help" style="text-align:center;margin-top:-6px">Pick a starter or a blank page. Variables like [Company Name] work here too. Type / to add one.</p>`}`;
 }
 const ntTabs = () => { const pool = noteOnly().filter(inBiz); return [['all', 'All stages'], ...NOTE_TAGS].map(([k, l]) => `<option value="${k}" ${NT.tag === k ? 'selected' : ''}>${l} (${k === 'all' ? pool.length : pool.filter(n => n.tag === k).length})</option>`).join(''); };
 /** Business tabs over the board: all notes grouped by business, or one business's notes. The open business can be renamed or deleted. */
@@ -1421,7 +1426,7 @@ function paperHTML(n, opt = {}) {
       ${n.subject ? `<span class="psubj" title="${A.esc(n.subject)}">${previewHTML(n.subject, 200)}</span>` : ''}
       <p class="pbody">${previewHTML(n.body) || '<span class="faint">Empty page</span>'}</p>
       ${n.memo ? `<span class="pmemo" title="${A.esc(n.memo)}">${A.esc(n.memo.slice(0, 90))}</span>` : ''}
-      <span class="pfoot"><span class="stamp" style="--c:${c}">${l}</span>${f ? `<span class="pwhere">${A.ic('folder', 12)}${A.esc(noteLabel(f))}</span>` : ''}<small>${A.esc(ago(n.updated_at))}</small></span></div>`;
+      <span class="pfoot"><span class="stamp" style="--c:${c}">${l}</span>${n.variations?.length ? `<span class="pvars" title="This page has ${n.variations.length + 1} variations">${n.variations.length + 1} variations</span>` : ''}${f ? `<span class="pwhere">${A.ic('folder', 12)}${A.esc(noteLabel(f))}</span>` : ''}<small>${A.esc(ago(n.updated_at))}</small></span></div>`;
 }
 const newTile = (bid, fid) => `<button class="paper paper-new" data-o="newnote" ${bid ? `data-bid="${bid}"` : ''} ${fid ? `data-fid="${fid}"` : ''}><span class="plus">${A.ic('plus', 22)}</span><b class="ptitle">New note</b></button>`;
 const desk = (key, items, extra = '') => `<div class="desk" data-desk="${key}">${items.map(n => paperHTML(n, { where: ntFiltering() })).join('')}${extra}</div>`;
@@ -1463,25 +1468,44 @@ const folderOpts = n => NT.notes.filter(f => isFolder(f) && (f.business_id || nu
 const folderSelect = n => { const fs = folderOpts(n); return `<option value="">No folder</option>${fs.map(f => `<option value="${f.id}" ${n.folder_id === f.id ? 'selected' : ''}>${A.esc(noteLabel(f))}</option>`).join('')}`; };
 function ntEditor() {
   const n = NT.notes.find(x => x.id === NT.sel); if (!n || isFolder(n)) return '';
-  const warn = unknownTags(n.subject + ' ' + n.body);
+  const warn = ntUnknown(n), v = curNoteVar(n);
   return `<div class="scrim modal-scrim sheet-scrim" data-act="close"><div class="sheet-wrap" data-stop role="dialog" aria-label="${A.esc(noteLabel(n))}">
-    ${ntBar(n)}
     <div class="sheet">
       <span class="tape tape-l" style="--tape:${tagOf(n.tag)[2]}"></span><span class="tape tape-r" style="--tape:${tagOf(n.tag)[2]}"></span>
       <div class="sheet-top"><input class="sheet-title" id="nt-title" value="${A.esc(n.title)}" placeholder="Untitled note" maxlength="120" aria-label="Title">
         <div class="row" style="gap:6px;flex-wrap:nowrap"><span class="help" id="nt-save"></span><button class="iconbtn sm" data-act="close" aria-label="Close">${A.ic('x', 14)}</button></div></div>
+      <div class="sheet-vars" id="nt-vars">${ntVarTabs(n)}</div>
       <div class="sheet-lblrow"><label class="sheet-lbl" for="nt-subj">Subject</label><span class="sheet-mode" role="tablist" aria-label="Show"><button role="tab" aria-selected="true" class="on" data-ntmode="write">Write</button><button role="tab" aria-selected="false" data-ntmode="preview" title="See it with a sample business filled in">Preview</button></span></div>
       <div class="sheet-write">
-        <textarea class="sheet-subj" id="nt-subj" rows="1" placeholder="Quick question about [Company Name]" maxlength="200">${A.esc(n.subject)}</textarea>
+        <textarea class="sheet-subj" id="nt-subj" rows="1" placeholder="Quick question about [Company Name]" maxlength="200">${A.esc(v.subject)}</textarea>
         <label class="sheet-lbl" for="nt-body">Message</label>
-        <textarea class="sheet-body" id="nt-body" placeholder="Hi [Company Name] team,&#10;&#10;…">${A.esc(n.body)}</textarea>
-        <div class="sheet-tags"><span class="tagbar-l">Insert</span>${MERGE_TAGS.map(t => vchip(t, 'ntag')).join('')}${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, 'ntag')).join('')}<span class="help num" id="nt-count">${n.body.length} characters</span></div>
+        <textarea class="sheet-body" id="nt-body" placeholder="Hi [Company Name] team,&#10;&#10;…">${A.esc(v.body)}</textarea>
+        <div class="sheet-tags">${varbar('ntag')}<span class="help num" id="nt-count">${v.body.length} characters</span></div>
         <div id="nt-warn">${ntWarn(warn)}</div>
       </div>
       <div class="sheet-pv" hidden></div>
     </div>
-    <div class="sticky"><span class="sticky-h hand">Notes</span><textarea id="nt-memo" placeholder="The angle, who it's for, what worked…">${A.esc(n.memo || '')}</textarea></div>
+    <aside class="nt-side">${ntBar(n)}
+      <div class="sticky"><span class="sticky-h hand">Notes</span><textarea id="nt-memo" placeholder="The angle, who it's for, what worked…">${A.esc(n.memo || '')}</textarea></div></aside>
   </div></div>`;
+}
+/** Words in brackets that aren't variables, across every variation of a note. */
+const ntUnknown = n => unknownTags(noteVars(n).map(v => `${v.subject} ${v.body}`).join(' '));
+/** The variation tabs above the subject: A, B, C… and a plus to add one. One variation shows only the plus. */
+function ntVarTabs(n) {
+  const vs = noteVars(n), add = vs.length < MAX_NOTE_VARS;
+  if (vs.length === 1) return `<button type="button" class="nt-vadd solo" data-ntvadd title="Write another version of this subject and message">${A.ic('plus', 13)}Add a variation</button>`;
+  return `<div class="nt-vtabs" role="tablist" aria-label="Variations">${vs.map((v, i) => `<button type="button" role="tab" aria-selected="${i === NT.vi}" class="nt-vtab ${i === NT.vi ? 'on' : ''}" data-ntvar="${i}" title="Variation ${vLetter(i)}${v.body.trim() ? '' : ' (empty)'}">${vLetter(i)}</button>`).join('')}${add ? `<button type="button" class="nt-vtab nt-vplus" data-ntvadd aria-label="Add a variation" title="Add a variation">${A.ic('plus', 14)}</button>` : ''}</div>
+    <button type="button" class="nt-vdel" data-ntvdel title="Delete variation ${vLetter(NT.vi)}">${A.ic('trash', 13)}<span>Delete ${vLetter(NT.vi)}</span></button>`;
+}
+/** Show the open variation in the editor (after switching, adding or deleting one). */
+function ntShowVar(n) {
+  const v = curNoteVar(n), subj = A.$('#nt-subj'), body = A.$('#nt-body');
+  A.$('#nt-vars').innerHTML = ntVarTabs(n);
+  subj.value = v.subject; body.value = v.body; grow(subj); grow(body);
+  A.$('#nt-count').textContent = `${v.body.length} characters`;
+  const use = document.querySelector('.nt-bar [data-o="notetocamp"]'); if (use) use.disabled = !v.body.trim();
+  const box = A.$('.sheet-pv'); if (box && !box.hidden) box.innerHTML = ntPreview();
 }
 /** The editor's toolbar: where the note lives, its stage, and what you can do with it. One row on wide screens; it wraps by group. */
 function ntBar(n) {
@@ -1493,36 +1517,39 @@ function ntBar(n) {
       <div class="nt-bar-g nt-stages" role="radiogroup" aria-label="Stage">${NOTE_TAGS.map(([k, l, c]) => `<button type="button" role="radio" aria-checked="${n.tag === k}" class="nt-stage ${n.tag === k ? 'on' : ''}" style="--c:${c}" data-notetag="${k}"><i></i>${l}</button>`).join('')}</div>
       <div class="nt-bar-g nt-acts">
         <span class="nt-icons"><button type="button" class="iconbtn ${n.pinned ? 'on' : ''}" data-o="pinnote" aria-pressed="${n.pinned}" title="${n.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="Pin to the top">${A.ic('pin', 15)}</button><button type="button" class="iconbtn" data-o="dupnote" title="Duplicate" aria-label="Duplicate note">${A.ic('copy', 15)}</button><button type="button" class="iconbtn nt-del" data-o="delnote" title="Delete" aria-label="Delete note">${A.ic('trash', 15)}</button></span>
-        <button type="button" class="btn" data-o="notecopy">${A.ic('copy', 14)}Copy text</button><button type="button" class="btn primary" data-o="notetocamp" ${n.body.trim() ? '' : 'disabled'}>${A.ic('campaigns', 14)}Use in a campaign</button>
+        <button type="button" class="btn" data-o="notecopy">${A.ic('copy', 14)}Copy text</button><button type="button" class="btn primary" data-o="notetocamp" ${curNoteVar(n).body.trim() ? '' : 'disabled'}>${A.ic('campaigns', 14)}Use in a campaign</button>
       </div></div>`;
 }
-const ntWarn = warn => warn.length ? `<div class="note" style="margin-top:8px">${A.ic('alert')}<div>${warn.map(w => `<b>${A.esc(w)}</b>`).join(', ')} ${warn.length === 1 ? "isn't a merge tag and would" : "aren't merge tags and would"} be sent exactly as written.</div></div>` : '';
+const ntWarn = warn => warn.length ? `<div class="note" style="margin-top:8px">${A.ic('alert')}<div>${warn.map(w => `<b>${A.esc(w)}</b>`).join(', ')} ${warn.length === 1 ? "isn't a variable and would" : "aren't variables and would"} be sent exactly as written.</div></div>` : '';
 /** Message boxes grow with the text, so the whole message is always in view (no box inside a box). */
 const grow = el => { if (!el) return; el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; };
 function openNote(id) {
   const n = NT.notes.find(x => x.id === id); if (!n) return;
   if (isFolder(n)) { openFolder(id); return; }
-  NT.sel = id; ntSetBase(n); A.$('#overlay').innerHTML = ntEditor();
+  NT.sel = id; NT.vi = 0; ntSetBase(n); A.$('#overlay').innerHTML = ntEditor();
   requestAnimationFrame(() => { grow(A.$('#nt-subj')); grow(A.$('#nt-body')); A.$('#nt-body')?.focus(); });
 }
 function openFolder(id) { NT.folder = id; A.closeOverlay(); A.render(); scrollTo({ top: 0 }); }
 function ntPreview() {
   const n = NT.notes.find(x => x.id === NT.sel); if (!n) return '';
-  const snd = ntSender(n), from = usesSender(`${n.subject} ${n.body}`) ? `, sent by <b>${A.esc(snd.first_name)}</b>` : '';
+  const snd = ntSender(n), v = curNoteVar(n), from = usesSender(`${v.subject} ${v.body}`) ? `, sent by <b>${A.esc(snd.first_name)}</b>` : '';
   return `<div class="pv-who">${A.ic('building', 14)}<span>Shown as <b>${A.esc(cleanCompanyName(SAMPLE.name, SAMPLE))}</b> in ${A.esc(SAMPLE.city)}, ${A.esc(SAMPLE.state)} would get it${from}</span></div>
-    ${n.subject ? `<div class="pv-subj">${filledHTML(n.subject, SAMPLE, snd)}</div>` : '<div class="pv-subj faint">No subject</div>'}
-    <div class="pv-body">${filledHTML(n.body, SAMPLE, snd) || '<span class="faint">Nothing written yet.</span>'}</div>`;
+    ${v.subject ? `<div class="pv-subj">${filledHTML(v.subject, SAMPLE, snd)}</div>` : '<div class="pv-subj faint">No subject</div>'}
+    <div class="pv-body">${filledHTML(v.body, SAMPLE, snd) || '<span class="faint">Nothing written yet.</span>'}</div>`;
 }
 let ntT = 0, ntPending = null, ntLast = 'nt-body', ntBase = null;   // ntBase: the open note's text as last saved
-const NT_TEXT = ['title', 'subject', 'body', 'memo'];
-const ntSetBase = n => { ntBase = n ? { id: n.id, ...Object.fromEntries(NT_TEXT.map(k => [k, n[k] ?? ''])) } : null; };
+const NT_TEXT = ['title', 'subject', 'body', 'memo', 'variations'];   // variations are compared as JSON text
+const ntText = (n, k) => k === 'variations' ? JSON.stringify(n.variations || []) : n[k] ?? '';
+const ntSetBase = n => { ntBase = n ? { id: n.id, ...Object.fromEntries(NT_TEXT.map(k => [k, ntText(n, k)])) } : null; };
 function ntQueueSave() {
   const n = NT.notes.find(x => x.id === NT.sel); if (!n) return;
-  n.title = A.$('#nt-title').value; n.subject = A.$('#nt-subj').value.replace(/\n/g, ' '); n.body = A.$('#nt-body').value; n.memo = A.$('#nt-memo').value;
-  ntPending = { id: n.id, title: n.title, subject: n.subject, body: n.body, memo: n.memo };
-  A.$('#nt-save').textContent = 'Saving…'; A.$('#nt-count').textContent = `${n.body.length} characters`;
-  const use = document.querySelector('.nt-bar [data-o="notetocamp"]'); if (use) use.disabled = !n.body.trim();
-  const w = A.$('#nt-warn'); if (w) w.innerHTML = ntWarn(unknownTags(n.subject + ' ' + n.body));
+  const subject = A.$('#nt-subj').value.replace(/\n/g, ' '), body = A.$('#nt-body').value;
+  n.title = A.$('#nt-title').value; n.memo = A.$('#nt-memo').value;
+  if (NT.vi > 0 && n.variations?.[NT.vi - 1]) n.variations[NT.vi - 1] = { subject, body }; else { n.subject = subject; n.body = body; }
+  ntPending = { id: n.id, ...Object.fromEntries(NT_TEXT.map(k => [k, ntText(n, k)])) };
+  A.$('#nt-save').textContent = 'Saving…'; A.$('#nt-count').textContent = `${body.length} characters`;
+  const use = document.querySelector('.nt-bar [data-o="notetocamp"]'); if (use) use.disabled = !body.trim();
+  const w = A.$('#nt-warn'); if (w) w.innerHTML = ntWarn(ntUnknown(n));
   clearTimeout(ntT); ntT = setTimeout(ntFlush, 600);
 }
 /** Save the open note: only the fields that changed since the last save (typing then undoing sends nothing). */
@@ -1530,7 +1557,7 @@ async function ntFlush(extra) {
   clearTimeout(ntT);
   const ps = ntPending; ntPending = null;
   const id = ps?.id ?? NT.sel, base = ntBase?.id === id ? ntBase : null;
-  const diff = ps ? Object.fromEntries(NT_TEXT.filter(k => !base || ps[k] !== base[k]).map(k => [k, ps[k]])) : {};
+  const diff = ps ? Object.fromEntries(NT_TEXT.filter(k => !base || ps[k] !== base[k]).map(k => [k, k === 'variations' ? JSON.parse(ps[k]) : ps[k]])) : {};
   const sv = A.$('#nt-save'), saved = () => { if (sv) sv.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; };
   if (!Object.keys(diff).length && !extra) { if (ps) saved(); return ps ? NT.notes.find(x => x.id === id) : null; }
   try {
@@ -1639,10 +1666,11 @@ function delNoteModal(n) {
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete note" style="width:min(420px,100%)"><div class="card-h"><div><h2>Delete “${A.esc(noteLabel(n))}”?</h2><p>This can't be undone. Campaigns that used it keep their message.</p></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="delnoteok">${A.ic('trash', 14)}Delete</button></div></div></div>`;
 }
-function noteToCampaignModal(n) {
+function noteToCampaignModal(n0) {
+  const n = { ...n0, ...curNoteVar(n0) }, multi = noteVars(n0).length > 1;
   const live = OS.campaigns.filter(c => c.status !== 'archived');
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Use in a campaign">
-    <div class="card-h"><div><h2>Use “${A.esc(n.title || 'this note')}” in a campaign</h2><p>Replaces the campaign's subject and message. Sends already made keep the version they used.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-h"><div><h2>Use “${A.esc(n.title || 'this note')}”${multi ? ` (variation ${vLetter(NT.vi)})` : ''} in a campaign</h2><p>Replaces the campaign's subject and message. Sends already made keep the version they used.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:8px">
       ${live.map((c, i) => `<label class="opt sm ${i === 0 ? 'on' : ''}"><input type="radio" name="ntcamp" value="${c.id}" ${i === 0 ? 'checked' : ''}><div><b>${A.esc(c.name)}</b><span>${CSTATUS[c.status][0]} · subject now: ${A.esc((c.subject || '—').slice(0, 60))}</span></div></label>`).join('')}
       <label class="opt sm ${live.length ? '' : 'on'}"><input type="radio" name="ntcamp" value="new" ${live.length ? '' : 'checked'}><div><b>New campaign</b><span>Creates a draft campaign with this message</span></div></label>
@@ -2104,7 +2132,7 @@ async function onClick(e) {
   const sst = t.closest('[data-seqstep]');
   if (sst) { const c = curCampaign(); await flushSave(); flushSteps(); cp(c.id).step = +sst.dataset.seqstep; A.$('#c-tab').innerHTML = tabHTML(c); renderPreview(c); return; }
   const pbn = t.closest('[data-pbnote]');
-  if (pbn) { const c = curCampaign(), n = NT.notes.find(x => x.id === +pbn.dataset.pbnote), P = cp(c.id); A.closeOverlay();
+  if (pbn) { const c = curCampaign(), n0 = NT.notes.find(x => x.id === +pbn.dataset.pbnote), n = noteVars(n0)[+pbn.dataset.pbvar || 0] || n0, P = cp(c.id); A.closeOverlay();
     if (P.step === 1) { A.$('#m-subj').value = n.subject || A.$('#m-subj').value; A.$('#m-body').value = n.body; queueSave(c); }
     else { const st = c.steps.find(x => x.step === P.step); st.subject = n.subject || st.subject; st.message = n.body; A.$('#c-tab').innerHTML = tabHTML(c); queueSteps(c, true); }
     renderPreview(c); A.toast(`Used “${n.title || 'note'}”`); return; }
@@ -2199,6 +2227,23 @@ async function onClick(e) {
   if (ntg) { NT.tag = ntg.dataset.nttag; A.render(); return; }
   const ntt = t.closest('[data-notetag]');
   if (ntt) { if (NT.notes.find(x => x.id === NT.sel)?.tag === ntt.dataset.notetag) return; await ntFlush({ tag: ntt.dataset.notetag }); const n = NT.notes.find(x => x.id === NT.sel); if (n) n.tag = ntt.dataset.notetag; document.querySelectorAll('[data-notetag]').forEach(x => { x.classList.toggle('on', x === ntt); x.setAttribute('aria-checked', x === ntt); }); document.querySelectorAll('.sheet .tape').forEach(t => t.style.setProperty('--tape', tagOf(ntt.dataset.notetag)[2])); ntRefresh(); return; }
+  const nvt = t.closest('[data-ntvar]');
+  if (nvt) { const n = NT.notes.find(x => x.id === NT.sel), i = +nvt.dataset.ntvar; if (!n || i === NT.vi) return; NT.vi = i; ntShowVar(n); A.$('#nt-body')?.focus(); return; }
+  if (t.closest('[data-ntvadd]')) {
+    const n = NT.notes.find(x => x.id === NT.sel); if (!n || noteVars(n).length >= MAX_NOTE_VARS) return;
+    const from = curNoteVar(n); n.variations = [...(n.variations || []), { subject: from.subject, body: from.body }];
+    const was = vLetter(NT.vi); NT.vi = noteVars(n).length - 1; ntShowVar(n); ntQueueSave(); A.$('#nt-body')?.focus();
+    A.toast(`Variation ${vLetter(NT.vi)} added as a copy of ${was}. Change what you want to try.`); return;
+  }
+  const nvd = t.closest('[data-ntvdel]');
+  if (nvd) {
+    const n = NT.notes.find(x => x.id === NT.sel), vs = n ? noteVars(n) : []; if (vs.length < 2) return;
+    // Two clicks: the first asks, so a stray click doesn't lose a variation's text.
+    if (!nvd.dataset.armed) { nvd.dataset.armed = '1'; nvd.classList.add('armed'); nvd.querySelector('span').textContent = `Delete ${vLetter(NT.vi)}? Click again`; setTimeout(() => { if (nvd.isConnected) { delete nvd.dataset.armed; nvd.classList.remove('armed'); nvd.querySelector('span').textContent = `Delete ${vLetter(NT.vi)}`; } }, 3500); return; }
+    const gone = vLetter(NT.vi), rest = vs.filter((_, i) => i !== NT.vi);
+    n.subject = rest[0].subject; n.body = rest[0].body; n.variations = rest.slice(1);
+    NT.vi = Math.max(0, NT.vi - 1); ntShowVar(n); ntQueueSave(); A.toast(`Variation ${gone} deleted. The others moved up a letter.`); return;
+  }
   const nmt = t.closest('[data-ntag]');
   if (nmt) { const el = A.$(ntLast === 'nt-subj' ? '#nt-subj' : '#nt-body'); const s0 = el.selectionStart ?? el.value.length, e0 = el.selectionEnd ?? s0; el.value = el.value.slice(0, s0) + nmt.dataset.ntag + el.value.slice(e0); el.focus(); el.setSelectionRange(s0 + nmt.dataset.ntag.length, s0 + nmt.dataset.ntag.length); ntQueueSave(); return; }
   const osel = t.closest('[data-osel]');
@@ -2384,10 +2429,10 @@ async function onClick(e) {
       break;
     }
     case 'delnoteok': { ntPending = null; await A.api('DELETE', `/api/notes/${NT.sel}`).catch(() => {}); NT.notes = NT.notes.filter(x => x.id !== NT.sel); NT.sel = noteOnly()[0]?.id ?? null; A.closeOverlay(); A.render(); A.toast('Note deleted'); break; }
-    case 'notecopy': { const n = NT.notes.find(x => x.id === NT.sel); try { await navigator.clipboard.writeText((n.subject ? n.subject + '\n\n' : '') + n.body); A.toast('Copied'); } catch { A.toast('Copy failed. Select the text instead.', 'alert'); } break; }
+    case 'notecopy': { const v = curNoteVar(NT.notes.find(x => x.id === NT.sel)); try { await navigator.clipboard.writeText((v.subject ? v.subject + '\n\n' : '') + v.body); A.toast('Copied'); } catch { A.toast('Copy failed. Select the text instead.', 'alert'); } break; }
     case 'notetocamp': { await ntFlush(); if (!OS.loaded) await loadOutreach(); noteToCampaignModal(NT.notes.find(x => x.id === NT.sel)); break; }
     case 'notetocampok': {
-      const n = NT.notes.find(x => x.id === NT.sel), v = document.querySelector('[name="ntcamp"]:checked')?.value; b.disabled = true;
+      const n0 = NT.notes.find(x => x.id === NT.sel), n = { ...n0, ...curNoteVar(n0) }, v = document.querySelector('[name="ntcamp"]:checked')?.value; b.disabled = true;
       try {
         let cid;
         if (v === 'new') { const r = await A.api('POST', '/api/campaigns', { name: n.title || 'New campaign', sender_id: OS.senders[0]?.id || null, subject: n.subject || DEFAULT_SUBJECT, message: n.body }); cid = r.campaign.id; upsertCampaign(r.campaign); }
@@ -2671,6 +2716,7 @@ export function install(ctx) {
   Object.assign(ctx.TITLES, { campaigns: 'Campaigns', campaign: 'Campaign', manual: 'Manual queue', playbook: 'Playbook', messages: 'Playbook', senders: 'Sender profiles' });
   ctx.CRUMBS.campaign = (arg) => { const c = OS.campaigns.find(x => x.id === +arg); return `<a href="#campaigns">Campaigns</a><span>›</span><b>${A.esc(c ? c.name : 'Campaign')}</b>`; };
   ctx.NAV_ACTIVE.campaign = 'campaigns';
+  installVarPicker();
   document.addEventListener('click', onClick);
   document.addEventListener('input', onInput);
   document.addEventListener('focusin', onFocus);

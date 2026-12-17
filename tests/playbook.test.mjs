@@ -147,3 +147,18 @@ test('saving a note returns the saved note; saving only the title keeps the rest
   assert.equal(saved.subject, a.subject);
   assert.ok(saved.updated_at >= a.updated_at);
 });
+
+test('a note keeps its variations, cleaned and capped, and a copy keeps them too', async () => {
+  const { env } = d1();
+  const [a] = await notes(env);
+  assert.deepEqual(a.variations, []);   // existing notes start with none
+  const many = Array.from({ length: 12 }, (_, i) => ({ subject: `  Subject ${i}  `, body: `Body ${i}`, extra: 'x' }));
+  const n = await note(env, { variations: many }, a.id);
+  assert.equal(n.variations.length, 9);
+  assert.deepEqual(n.variations[0], { subject: 'Subject 0', body: 'Body 0' });
+  const kept = await note(env, { title: 'Renamed' }, a.id);   // other edits leave them alone
+  assert.equal(kept.variations.length, 9);
+  const copy = (await body(await duplicateNote(env, a.id))).note;
+  assert.deepEqual(copy.variations, n.variations);
+  assert.deepEqual((await note(env, { variations: [] }, a.id)).variations, []);
+});

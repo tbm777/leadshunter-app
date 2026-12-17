@@ -62,9 +62,21 @@ export const topAd = s => adsInOrder(s)[0] || '';
 const adTag = l => topAd(l.ads);
 const adsTag = l => andList(adsInOrder(l.ads).join(', '));
 const years = l => { const y = +l.founded, n = new Date().getFullYear() - y; return y && n >= 1 ? String(n) : ''; };
+/** A web address as people say it: "https://www.acme.com/contact" reads "acme.com". */
+const siteName = u => String(u || '').trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/[/?#].*$/, '').toLowerCase();
+// What the site is built on, from the website check. "Custom" means no known builder, so it says nothing.
+const platformTag = l => { const p = String(l.platform || '').trim(); return p && p.toLowerCase() !== 'custom' ? p : ''; };
+// How long the homepage took to load in the website check: "3.2 seconds". Empty when the site didn't load or wasn't checked.
+const speedTag = l => {
+  const ms = +l.site_ms; if (!(ms > 0) || (l.site_status != null && +l.site_status > 1)) return '';
+  const s = (ms / 1000).toFixed(1).replace(/\.0$/, '');
+  return `${s} second${s === '1' ? '' : 's'}`;
+};
 const TAGS = {
   'company name': l => cleanCompanyName(l.name, l), company: l => cleanCompanyName(l.name, l), business: l => cleanCompanyName(l.name, l), 'business name': l => cleanCompanyName(l.name, l),
-  city: l => l.city || '', state: l => l.state || '', industry: l => l.industry || '', category: l => l.category || '', website: l => l.domain || l.website || '',
+  city: l => l.city || '', state: l => l.state || '', industry: l => l.industry || '', category: l => l.category || '', website: l => siteName(l.domain || l.website),
+  'website platform': platformTag, platform: platformTag, 'site platform': platformTag, 'site builder': platformTag,
+  'site speed': speedTag, 'load time': speedTag, 'page speed': speedTag, 'website speed': speedTag,
   // Signals: from the Google listing and the website check. Empty when unknown, so write a fallback: [Reviews|many].
   rating: l => (+l.rating > 0 ? (+l.rating).toFixed(1) : ''), 'google rating': l => (+l.rating > 0 ? (+l.rating).toFixed(1) : ''),
   reviews: l => (+l.reviews > 0 ? num(l.reviews) : ''), 'review count': l => (+l.reviews > 0 ? num(l.reviews) : ''), 'google reviews': l => (+l.reviews > 0 ? num(l.reviews) : ''),
@@ -109,8 +121,32 @@ export const usesSender = text => [...String(text || '').matchAll(TAG_RE)].some(
 export const SIGNAL_TAGS = [['Rating', '[Rating|great]'], ['Reviews', '[Reviews|many]'], ['Years in business', '[Years in business|many]'], ['Hours', '[Hours]'], ['Chat tool', '[Chat tool]'], ['Ad platform', '[Ad platform]'], ['All ad platforms', '[All ad platforms]']];
 /** What a signal chip's tooltip says it inserts, when the tag name alone doesn't say it. */
 export const SIGNAL_HINTS = { 'Ad platform': 'Names one ad platform per business: Google Ads when they run it, otherwise Meta Ads, otherwise their next one', 'All ad platforms': 'Lists every ad platform a business runs, for example Google Ads, Meta Ads and TikTok Ads' };
+/**
+ * Variables: everything a message can fill in for each business, in the order the editor shows them.
+ * [label, what it inserts, what it fills in with]. Typing / in a message box offers the same list.
+ */
+export const VARIABLES = [
+  ['Company name', '[Company Name]', 'The business name, cleaned up'],
+  ['City', '[City]', 'The city it\u2019s in'],
+  ['State', '[State]', 'The state it\u2019s in'],
+  ['Industry', '[Industry]', 'Its industry in LeadsHunter, like Plumbing'],
+  ['Category', '[Category]', 'Its Google category, like Plumber'],
+  ['Website', '[Website]', 'Its web address, like acme.com'],
+  ['Website platform', '[Website Platform]', 'What its website is built on, like WordPress or Wix'],
+  ['Site speed', '[Site Speed]', 'How long its homepage took to load, like 3.2 seconds'],
+  ['Rating', '[Rating|great]', 'Its Google rating, like 4.8'],
+  ['Reviews', '[Reviews|many]', 'How many Google reviews it has'],
+  ['Years in business', '[Years in business|many]', 'How many years since it was founded'],
+  ['Hours', '[Hours]', 'Its opening hours'],
+  ['Chat tool', '[Chat tool]', 'The chat tool on its website, like Podium'],
+  ['Ad platform', '[Ad platform]', SIGNAL_HINTS['Ad platform']],
+  ['All ad platforms', '[All ad platforms]', SIGNAL_HINTS['All ad platforms']],
+  ['Sender first name', '[Sender First Name]', 'The first name of the sender profile it goes out as'],
+];
 /** Signal tags used in a text: [{ key, label, fallback }], for "known for N of M leads" notes. */
-const SIGNAL_KEYS = { rating: 'Rating', 'google rating': 'Rating', reviews: 'Reviews', 'review count': 'Reviews', 'google reviews': 'Reviews', 'years in business': 'Years in business', years: 'Years in business', 'year founded': 'Year founded', hours: 'Hours', 'opening hours': 'Hours', 'chat tool': 'Chat tool', 'chat widget': 'Chat tool', 'ad platform': 'Ad platform', 'ad platforms': 'Ad platform', ads: 'Ad platform', 'top ad platform': 'Ad platform', 'all ad platforms': 'All ad platforms' };
+const SIGNAL_KEYS = { rating: 'Rating', 'google rating': 'Rating', reviews: 'Reviews', 'review count': 'Reviews', 'google reviews': 'Reviews', 'years in business': 'Years in business', years: 'Years in business', 'year founded': 'Year founded', hours: 'Hours', 'opening hours': 'Hours', 'chat tool': 'Chat tool', 'chat widget': 'Chat tool', 'ad platform': 'Ad platform', 'ad platforms': 'Ad platform', ads: 'Ad platform', 'top ad platform': 'Ad platform', 'all ad platforms': 'All ad platforms',
+  category: 'Category', website: 'Website', 'website platform': 'Website platform', platform: 'Website platform', 'site platform': 'Website platform', 'site builder': 'Website platform',
+  'site speed': 'Site speed', 'load time': 'Site speed', 'page speed': 'Site speed', 'website speed': 'Site speed' };
 export function signalTags(text) {
   const out = new Map();
   for (const m of String(text || '').matchAll(TAG_RE)) {

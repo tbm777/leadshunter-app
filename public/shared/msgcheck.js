@@ -13,7 +13,7 @@ export function checkMessage({ subject = '', message = '' } = {}) {
   if (links > 2) out.push({ level: 'warn', text: `${links} links. Spam filters score messages with several links much higher. One link, or none, works best.` });
   if (SHORTENERS.test(text)) out.push({ level: 'warn', text: 'A link shortener (like bit.ly). Filters treat shortened links as a strong spam signal. Use your full website address.' });
   const tags = unknownTags(text);
-  if (tags.length) out.push({ level: 'warn', text: `${tags.join(', ')} ${tags.length === 1 ? "isn't a merge tag" : "aren't merge tags"}, so ${tags.length === 1 ? 'it' : 'they'} would be sent as written.` });
+  if (tags.length) out.push({ level: 'warn', text: `${tags.join(', ')} ${tags.length === 1 ? "isn't a variable" : "aren't variables"}, so ${tags.length === 1 ? 'it' : 'they'} would be sent as written.` });
   if (message.length > 1200) out.push({ level: 'warn', text: `${message.length.toLocaleString('en-US')} characters. Long messages read as mass mail, and many forms cut text off at 500 to 1,000 characters.` });
   const words = text.match(/\b[A-Z]{4,}\b/g) || [];
   if (words.length >= 3 || (text.match(/!/g) || []).length >= 3) out.push({ level: 'warn', text: 'Several words in capitals or exclamation marks. They look like shouting to readers and to filters.' });
