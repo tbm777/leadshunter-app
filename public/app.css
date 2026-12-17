@@ -2381,13 +2381,15 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .dk-cols i:hover u{filter:brightness(1.08)}
 
 /* Variants */
-.dk-varlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px 18px}
+.dk-varlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:8px 14px}
+.dk-kn{margin-left:6px;font-weight:500;letter-spacing:.02em;text-transform:none;color:var(--faint)}
+.dk-varmore{align-self:flex-start;font-size:12.5px}
 .dk-var{display:grid;grid-template-columns:26px minmax(0,1fr) auto;grid-template-areas:"l n s" "l b b" "l r r";gap:4px 10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
 .dk-vl{grid-area:l;width:26px;height:26px;display:grid;place-items:center;font-size:12px;font-weight:650;color:var(--muted);background:var(--surface);border:1px solid var(--line);border-radius:7px}
 .dk-vn{grid-area:n;font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dk-vs{grid-area:s;font-size:12.5px;font-weight:600}
+.dk-vs{grid-area:s;font-size:12.5px;font-weight:600;white-space:nowrap}
 .dk-var .dk-kb{grid-area:b;background:var(--surface)}
-.dk-vr{grid-area:r;font-size:12px;color:var(--faint)}
+.dk-vr{grid-area:r;font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dk-var.lead{border-color:color-mix(in srgb,var(--ok) 45%,var(--line))}
 .dk-var.lead .dk-vl{background:var(--ok);border-color:var(--ok);color:#fff}
 .dk-var.lead .dk-vr{color:var(--ok);font-weight:550}

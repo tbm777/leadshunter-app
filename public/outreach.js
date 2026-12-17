@@ -455,15 +455,22 @@ function profilesHTML(T) {
     <div class="dk-legend"><span class="lg-sent">Sent <b class="num">${f(sent)}</b> of ${f(cap)}</span>${full ? '<span class="lg-full">At limit</span>' : ''}<button class="linkbtn muted" data-o="limitsinfo">Each profile</button></div></div>`;
 }
 /** A/B variants: first messages sent and replies, per variant. Only for campaigns with more than one variant. */
+const VAR_SHOWN = 6;   // past this many variants the panel shows the top few and a "Show all" button
 function variantsHTML(c) {
   const vs = variantsOfC(c); if (vs.length < 2) return '';
   const S = c.vstats || {}, f = A.fmt, max = Math.max(1, ...vs.map(v => (S[v.variant] || {}).sent || 0));
-  const anySent = vs.some(v => (S[v.variant] || {}).sent);
-  const best = anySent && (c.steps || []).length ? vs.map(v => ({ v: v.variant, r: (S[v.variant] || {}).sent ? (S[v.variant].replied || 0) / S[v.variant].sent : 0 })).sort((a, z) => z.r - a.r)[0] : null;
+  const rate = v => { const st = S[v.variant] || {}; return st.sent ? (st.replied || 0) / st.sent : 0; };
+  const ranked = vs.some(v => (S[v.variant] || {}).sent) && (c.steps || []).length;
+  // With replies to compare, best first (more sent breaks a tie); otherwise A to Z.
+  const list = ranked ? [...vs].sort((x, y) => rate(y) - rate(x) || ((S[y.variant] || {}).sent || 0) - ((S[x.variant] || {}).sent || 0)) : vs;
+  const best = ranked && rate(list[0]) > 0 ? list[0].variant : null;
+  const all = cp(c.id).allVars, many = list.length > VAR_SHOWN, shown = many && !all ? list.slice(0, VAR_SHOWN) : list;
   const row = v => { const st = S[v.variant] || {}, sent = st.sent || 0, rep = st.replied || 0;
-    return `<div class="dk-var ${best && best.r > 0 && best.v === v.variant ? 'lead' : ''}"><b class="dk-vl">${v.variant}</b><span class="dk-vn" title="${A.esc(v.subject || c.subject || '')}">${A.esc(v.subject || c.subject || 'No subject')}</span>
+    return `<div class="dk-var ${best === v.variant ? 'lead' : ''}"><b class="dk-vl">${v.variant}</b><span class="dk-vn" title="${A.esc(v.subject || c.subject || '')}">${A.esc(v.subject || c.subject || 'No subject')}</span>
       <div class="dk-kb"><i style="width:${(sent / max * 100).toFixed(1)}%"></i></div><span class="num dk-vs">${f(sent)} sent</span><span class="num dk-vr">${sent ? `${f(rep)} repl${rep === 1 ? 'y' : 'ies'} · ${(rep / sent * 100).toFixed(1)}%` : `${f(st.leads || 0)} leads`}</span></div>`; };
-  return `<div class="dk-panel dk-vars">${dkHead('Variants', `<span class="dk-sub">${best && best.r > 0 ? `Variant ${best.v} leads on replies` : `${vs.length} variants`}</span>`)}<div class="dk-varlist">${vs.map(row).join('')}</div></div>`;
+  const sub = best ? `Variant ${best} leads on replies` : `${vs.length} variants`;
+  const more = many ? `<button class="linkbtn muted dk-varmore" data-o="varsall">${all ? 'Show fewer' : `Show all ${vs.length} variants`}</button>` : '';
+  return `<div class="dk-panel dk-vars">${dkHead(many && !all ? `Variants <span class="dk-kn">${ranked ? 'top' : 'first'} ${VAR_SHOWN} of ${vs.length}</span>` : 'Variants', `<span class="dk-sub">${sub}</span>`)}<div class="dk-varlist">${shown.map(row).join('')}</div>${more}</div>`;
 }
 function limitsInfoModal() {
   const c = curCampaign(), T = c && cp(c.id).today, f = A.fmt;
@@ -2188,6 +2195,7 @@ async function onClick(e) {
     case 'addvariant': await variantOp(c, 'add'); break;
     case 'dupvariant': await variantOp(c, 'dup'); break;
     case 'limitsinfo': limitsInfoModal(); break;
+    case 'varsall': { if (!c) break; const P = cp(c.id); P.allVars = !P.allVars; const el = A.$('#c-over'); if (el) el.innerHTML = overviewHTML(c); break; }
     case 'editallbiz': editAllModal(+b.dataset.bid); break;
     case 'dupsender': e.stopPropagation(); dupSender(+b.dataset.sid); break;
     case 'addpeople': apModal(+b.dataset.bid); break;
