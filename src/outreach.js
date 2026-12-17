@@ -316,14 +316,14 @@ export async function archiveSender(env, id) {
 }
 
 /* ------------------------------------------------------------------ campaigns */
-const TEMPLATES = ['bat-marketing'];
+const TEMPLATES = ['plain', 'none', 'bat-marketing'];   // the file for forms that require one: plain (default), none (off), or the Bat Marketing design
 export async function saveCampaign(env, b, id) {
   const cur = id ? await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first() : null;
   if (id && !cur) throw new HttpError(404, 'Campaign not found.');
   const v = {
     name: b.name !== undefined ? str(b.name, 80) : cur?.name, sender_id: b.sender_id !== undefined ? (+b.sender_id || null) : cur?.sender_id ?? null,
     subject: b.subject !== undefined ? str(b.subject, 200) : cur?.subject ?? '', message: b.message !== undefined ? String(b.message ?? '').slice(0, 5000) : cur?.message ?? '',
-    file_template: TEMPLATES.includes(b.file_template) ? b.file_template : cur?.file_template || 'bat-marketing',
+    file_template: TEMPLATES.includes(b.file_template) ? b.file_template : cur?.file_template || 'plain',
     mode: ['auto', 'manual'].includes(b.mode) ? b.mode : cur?.mode || 'auto',
     pace: ['fast', 'spread'].includes(b.pace) ? b.pace : cur?.pace || 'spread',   // spread (default): evenly through the sending hours; fast: as soon as the limits allow
     daily_limit: b.daily_limit !== undefined ? (+b.daily_limit > 0 ? Math.min(10000, Math.floor(+b.daily_limit)) : 0) : cur?.daily_limit ?? 0,   // 0 = automatic (its profiles' total)

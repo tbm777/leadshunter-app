@@ -38,9 +38,9 @@ await Promise.all(Array.from({ length: 4 }, async () => {
     const expect = fx.expect || 'confirmed';
     const sent = JSON.stringify(r.data || {});
     const tagsLeft = /\[Company Name\]|\{\{?\s*company/i.test(sent);
-    const filesOk = !(fx.files || []).length || (r.files || []).some(f => /^the-bat-marketing-for-[a-z0-9-]+\.(pdf|png|jpg)/.test(f));
+    const filesOk = !(fx.files || []).length || (r.files || []).some(f => /^quick-question-about-missed-calls(-[a-z0-9]+)*\.(pdf|png|jpg)$/.test(f));   // the plain file, named after the subject
     if (tagsLeft) out.reason = 'merge tag left unfilled';
-    if (!filesOk) out.reason = 'upload missing or not branded';
+    if (!filesOk) out.reason = 'upload missing or not the plain file';
     const pass = expect === 'failed' ? out.status === 'failed' && (!fx.reason || out.reason === fx.reason) && r.posts <= (fx.maxPosts ?? 1) && !r.valid : expect === 'skipped' ? out.status === 'skipped' && r.posts === 0 : expect === 'noform' ? out.status === 'failed' && out.reason === 'no-form' && r.posts === 0 : expect === 'manual' ? out.status === 'manual' && r.posts === 0 : out.status === 'confirmed' && r.valid === 1 && !r.trap && !r.wrongForm && !tagsLeft && filesOk;
     rows.push({ fx, out, r, pass, ms: Date.now() - s });
   }

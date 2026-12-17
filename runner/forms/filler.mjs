@@ -490,7 +490,7 @@ export async function submitForm(page, url, profile, opts = {}) {
       if (cls === 'file') {
         if (!f.required && !opts.alwaysUpload) return;
         const file = await brandedFile(page.context(), f.accept, profile);
-        if (!file) throw new Error('unsupported-file-type');
+        if (!file) throw new Error(profile.fileTemplate === 'none' ? 'file-upload-off' : 'unsupported-file-type');
         await el.setInputFiles(file); filled.set(f.id, file.name); answers.set('File attached', file.name); note(`file → ${file.name}`); return;
       }
       if (f.tag === 'select') {
@@ -536,7 +536,7 @@ export async function submitForm(page, url, profile, opts = {}) {
       if (!(await ok())) { await el.fill(''); await el.pressSequentially(String(v), { delay: 15 }); if (!(await ok()) && dv.length >= 7) { await el.fill(''); await el.pressSequentially(dv.replace(/^1(?=\d{10}$)/, ''), { delay: 15 }); } }
       await el.dispatchEvent('blur').catch(() => {});
       filled.set(f.id, v); if (!PROFILE_CLS.has(cls)) answers.set(String(f.label || f.placeholder || f.name || cls).replace(/\s*\*\s*/g, ' ').trim().slice(0, 60), String(v).slice(0, 80)); note(`${(f.label || f.name || cls).slice(0, 40)} [${cls}] → ${String(v).slice(0, 40)}`);
-    } catch (e) { note(`could not fill ${f.label || f.name}: ${e.message.split('\n')[0]}`); if (e.message === 'unsupported-file-type') throw e; }
+    } catch (e) { note(`could not fill ${f.label || f.name}: ${e.message.split('\n')[0]}`); if (e.message === 'unsupported-file-type' || e.message === 'file-upload-off') throw e; }
   };
   const fillRadios = async (fields) => {
     const groups = {};

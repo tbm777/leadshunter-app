@@ -53,6 +53,6 @@ export const OTHER_FIELDS = [
   ['Dates', 'Two business days from today, within any allowed range'],
   ['Times', '10:00 am, or the earliest allowed time'],
   ['Numbers and sliders', 'The lowest allowed value (at least 1); budgets use the middle of the range'],
-  ['Required file upload', 'Your branded PDF, or page 1 as an image for image-only forms'],
+  ['Required file upload', 'The campaign’s attachment (a plain PDF of the subject and message by default), or page 1 as an image for image-only forms. With the attachment off, the form goes to your Manual queue'],
   ['Anything else required', '“N/A”, adjusted to any length or format rule'],
 ];

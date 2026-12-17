@@ -54,7 +54,7 @@ export async function attempt(ctx, item, profile, dryRun, stat = {}, deadline = 
       if (noForm) { last = r; return { r, links: await contactPages(page, url) }; }
       return { r, done: true };
     } catch (e) {
-      last = e.message === 'unsupported-file-type' ? { status: 'manual', reason: 'file-type' } : { status: 'failed', reason: /timeout|Timeout/.test(e.message) ? 'site-too-slow' : /net::|ERR_/.test(e.message) ? 'site-unreachable' : 'page-error' };
+      last = e.message === 'unsupported-file-type' ? { status: 'manual', reason: 'file-type' } : e.message === 'file-upload-off' ? { status: 'manual', reason: 'file-required' } : { status: 'failed', reason: /timeout|Timeout/.test(e.message) ? 'site-too-slow' : /net::|ERR_/.test(e.message) ? 'site-unreachable' : 'page-error' };
       // Never report a plain failure for a form whose send button was already pressed: it may have gone out.
       if ((marks.clicked || marks.pressing) && !dryRun) last = marks.accepted ? { status: 'submitted', reason: 'sent-no-confirmation', evidence: 'The site accepted the request, then the page stopped responding' } : { status: 'failed', reason: 'unsure-if-sent' };
       return { r: last, done: !!(marks.clicked || marks.pressing) };

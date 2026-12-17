@@ -7,7 +7,8 @@ const schip = (label, ins, attr) => `<button type="button" class="vchip sig" dat
 // Signals row: what the Google listing and website check know. The word after | is used when a business doesn't have it.
 const sigbar = attr => `<div class="tagbar"><span class="tagbar-l" title="From the Google listing and the website check. The word after | is used when a business doesn't have it, for example [Reviews|many].">Signals</span>${SIGNAL_TAGS.map(([l, ins]) => schip(l, ins, attr)).join('')}</div>`;
 const vchip = (t, attr) => `<button type="button" class="vchip" data-${attr}="[${t}]" title="Insert [${t}]"><span class="vchip-plus">+</span>${t.charAt(0) + t.slice(1).toLowerCase()}</button>`;
-import { render as renderFile, ASSETS } from './shared/templates/bat-marketing.js';
+import { render as renderBat, ASSETS } from './shared/templates/bat-marketing.js';
+import { render as renderPlain } from './shared/templates/plain.js';
 import { dropZone, folderName, MERGE_MS } from './shared/playbook.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
 
@@ -26,7 +27,7 @@ const REASON = {
   'no-form': 'No contact form found on the site', 'site-too-slow': 'The site was too slow to load', 'site-unreachable': 'The site could not be reached',
   'page-error': 'The page broke while filling the form', 'no-submit-button': 'The form has no send button', 'fields-still-invalid': 'The form kept rejecting a field',
   'gave-up-after-retries': 'The site kept rejecting the form', 'sent-no-confirmation': 'Sent, but the site showed no confirmation', 'no-response': 'The site did not respond to the send',
-  'no-confirmation': 'The site showed no confirmation', 'validation-error': 'The form kept rejecting a field', 'file-type': 'The form only accepts Word files',
+  'no-confirmation': 'The site showed no confirmation', 'validation-error': 'The form kept rejecting a field', 'file-type': 'The form only accepts Word files', 'file-required': 'The form requires a file, and this campaign’s attachment is off',
   'blocked-by-spam-check': 'The site’s spam filter turned the robot away', 'site-error': 'The site’s own form is broken (it showed an error when sending)', 'email-only-form': 'The form only opens an email app',
   'unsure-if-sent': 'The robot pressed send but the site never answered. Check whether it went through.', 'submit-not-clickable': 'The send button could not be pressed', 'browser-crashed': 'The robot’s browser stopped working',
   'skipped by you': 'Skipped by you', 'do not contact': 'Marked do not contact', 'already contacted': 'You marked this lead as contacted', 'directory-page': 'The website is a directory or social profile, not their own site', manual: 'Manual campaign: you send this one yourself', 'no-contact-form': 'No contact form found',
@@ -568,9 +569,12 @@ function renderPreview(c) {
   A.$('#pv-who').textContent = (lead._sample ? 'Sample business' : `${cleanCompanyName(lead.name, lead)}${leads.length > 1 ? ` · ${P.previewIdx + 1}/${leads.length}` : ''}`) + from;
   const s = personalize(subj, lead, lead._snd), m = personalize(body, lead, lead._snd);
   if (P.previewMode === 'file') {
+    const tpl = fileTpl(c.file_template);
+    if (tpl === 'none') { el.innerHTML = `<div class="empty" style="padding:28px 10px"><b>Attachment is off</b>No file is sent. A form that requires one goes to your Manual queue. Turn it on in Settings.</div>`; return; }
     const assets = Object.fromEntries(Object.entries(ASSETS).map(([k, f]) => [k, `/templates/assets/${f}`]));
-    el.innerHTML = `<div class="pvfile"><div class="pvscale"><iframe title="File preview" sandbox="allow-scripts" id="pv-frame"></iframe></div></div><p class="help" style="margin:10px 0 0">Uploaded only when a form requires a file. Image-only forms get page 1 as an image.</p>`;
-    const fr = A.$('#pv-frame'); fr.srcdoc = renderFile({ subject: s, message: m }, assets);
+    el.innerHTML = `<div class="pvfile" data-pages="${tpl === 'plain' ? 1 : 2}"><div class="pvscale"><iframe title="File preview" sandbox="allow-scripts" id="pv-frame"></iframe></div></div><p class="help" style="margin:10px 0 0">Uploaded only when a form requires a file. Image-only forms get page 1 as an image.</p>`;
+    const snd = lead._snd || senderOf(c);
+    const fr = A.$('#pv-frame'); fr.srcdoc = tpl === 'plain' ? renderPlain({ subject: s, message: m, website: snd ? engineProfile(snd).website : '' }) : renderBat({ subject: s, message: m }, assets);
     scalePreview();
   } else {
     const snd = A.$('#m-body') ? vSender(c, curVar(c)) : senderOf(c);
@@ -584,7 +588,7 @@ function renderPreview(c) {
 }
 function scalePreview() {
   const box = document.querySelector('.pvfile'), sc = document.querySelector('.pvscale'); if (!box || !sc) return;
-  const k = box.clientWidth / 816; sc.style.transform = `scale(${k})`; box.style.height = (2112 * k) + 'px';
+  const k = box.clientWidth / 816, h = 1056 * (+box.dataset.pages || 2); sc.style.transform = `scale(${k})`; box.style.height = (h * k) + 'px';
 }
 window.addEventListener('resize', () => scalePreview());
 let saveT = 0, pendingSave = null;
@@ -702,6 +706,17 @@ async function playbookPicker(c) {
 }
 
 /* settings tab */
+// The file for forms that require one. Plain is the default: no branding, just the message.
+const FILE_OPTS = [['plain', 'Plain document', 'The subject, your message for that business, and your website at the bottom. No logo, colors or offer.'],
+  ['none', 'Off', 'No file is sent. A form that requires one goes to your Manual queue instead.'],
+  ['bat-marketing', 'The Bat Marketing design', 'Two pages: your message, then The Bat Marketing’s offer. Only for Bat Marketing campaigns.']];
+const fileTpl = t => (FILE_OPTS.some(x => x[0] === t) ? t : 'plain');
+function fileOpts(cur) {
+  cur = fileTpl(cur);
+  return `<div class="field"><div class="acseg" role="radiogroup" aria-label="Attachment">${FILE_OPTS.map(([v, l]) => `<label class="${cur === v ? 'on' : ''}"><input type="radio" name="ftpl" value="${v}" ${cur === v ? 'checked' : ''}>${l}</label>`).join('')}</div>
+    <span class="help" id="ftpl-help">${FILE_OPTS.find(x => x[0] === cur)[2]}</span></div>
+    ${cur === 'none' ? '' : `<div><button class="btn sm" data-o="previewfile">${A.ic('copy', 13)}Preview the file</button></div>`}`;
+}
 function settingsTab(c) {
   const hours = (sel, from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${hourLbl(h)}</option>`).join('');
   const sec = (title, desc, body, cls = '') => `<section class="sset-row ${cls}"><div class="sset-l"><h4>${title}</h4><p>${desc}</p></div><div class="sset-r">${body}</div></section>`;
@@ -718,8 +733,7 @@ function settingsTab(c) {
         <div class="field"><label>Sending hours</label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
       </div>
       <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>`)}
-    ${sec('Attachment', 'Only for forms that require a file.', `
-      <div class="sfile"><div class="sfile-ic">${A.ic('copy', 18)}</div><div><b>The Bat Marketing</b><span>PDF with your message and offer</span></div><button class="btn sm" data-o="previewfile">Preview</button></div>`)}
+    ${sec('Attachment', 'Only for forms that require a file. Forms that don’t ask for one never get it.', fileOpts(c.file_template))}
     ${sec('Duplicate campaign', 'A new draft with the same message, follow-ups, variants, sender profiles and schedule.', `<div><button class="btn" data-o="dupcamp">${A.ic('copy', 14)}Duplicate</button></div>`)}
     ${sec('Delete campaign', 'Removes the campaign and its results.', `<div><button class="btn danger-out" data-o="delcamp">${A.ic('trash', 14)}Delete campaign</button></div>`, 'sset-danger')}
   </div>`;
@@ -1009,7 +1023,7 @@ const MQ_REASONS = [['all', 'All'], ['call', 'Calls & messages'], ['followup', '
 const mqGroup = r => ['email', 'sms', 'voicedrop'].includes(r) ? 'call' : ['call', 'followup', 'manual', 'captcha', 'interrupted', 'login-required'].includes(r) ? r : 'other';
 const ageLbl = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${Math.max(1, m)}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
 const REASON_C = { call: 'var(--info)', followup: 'var(--ok)', manual: 'var(--accent)', captcha: 'var(--manual)', interrupted: 'var(--warn)', 'login-required': 'var(--info)', other: 'var(--idle)' };
-const REASON_SHORT = { other: 'Couldn’t send', call: 'Call', email: 'Email', sms: 'SMS', voicedrop: 'Voice drop', followup: 'Follow-up', manual: 'Manual', captcha: 'CAPTCHA', interrupted: 'Interrupted', 'login-required': 'Login', 'file-type': 'Word file', 'directory-page': 'Directory page', 'no-contact-form': 'No form', 'no-form': 'No form', 'no-solicitation': 'No pitching notice', 'blocked-by-spam-check': 'Spam filter', 'site-error': 'Site error', 'email-only-form': 'Email only' };
+const REASON_SHORT = { other: 'Couldn’t send', call: 'Call', email: 'Email', sms: 'SMS', voicedrop: 'Voice drop', followup: 'Follow-up', manual: 'Manual', captcha: 'CAPTCHA', interrupted: 'Interrupted', 'login-required': 'Login', 'file-type': 'Word file', 'file-required': 'File needed', 'directory-page': 'Directory page', 'no-contact-form': 'No form', 'no-form': 'No form', 'no-solicitation': 'No pitching notice', 'blocked-by-spam-check': 'Spam filter', 'site-error': 'Site error', 'email-only-form': 'Email only' };
 function mqFiltered() {
   const q = (MQ.q || '').trim().toLowerCase();
   return MQ.items.filter(it => (MQ.reason === 'all' || mqGroup(it.reason) === MQ.reason) && (!MQ.camp || it.campaign_id === MQ.camp) && (!q || `${it.name} ${it.website || ''}`.toLowerCase().includes(q)));
@@ -2247,6 +2261,7 @@ function onChange(e) {
   const t = e.target, c = curCampaign();
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (['nc-from', 'nc-until'].includes(t.id)) { ncSum(); return; }
+  if (t.name === 'ftpl' && c) { saveSetting(c, { file_template: t.value }).then(() => { const cc = curCampaign(); if (cc && cp(cc.id).tab === 'settings') A.$('#c-tab').innerHTML = tabHTML(cc); }); return; }
   if (t.name === 'pace' && c) { t.closest('.acseg').querySelectorAll('label').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); const h = A.$('#pace-help'); if (h) h.textContent = PACE_HELP[t.value]; saveSetting(c, { pace: t.value }); return; }
   const dl = t.closest && t.closest('[data-dl]');
   if (dl) {
