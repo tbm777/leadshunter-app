@@ -110,7 +110,7 @@ export async function outreachOverview(env) {
     // Per campaign, so each count reads only today's sends through the (campaign, sent time) index.
     env.DB.prepare(`SELECT c.id AS campaign_id, (SELECT COUNT(*) FROM outreach o WHERE o.campaign_id = c.id AND o.sent_at >= ? AND o.status IN ('sent','submitted','sent_manual')) AS n FROM campaigns c WHERE c.status != 'archived'`).bind(today),
     // The latest run of each campaign: one index lookup per campaign, not a pass over every run ever.
-    env.DB.prepare("SELECT s.id, s.campaign_id, s.status, s.params, s.to_check, s.checked, s.created_at, s.started_at, s.finished_at, s.error, s.run_url FROM campaigns c JOIN searches s ON s.id = (SELECT MAX(x.id) FROM searches x WHERE x.campaign_id = c.id AND x.kind = 'outreach') WHERE c.status != 'archived'"),
+    env.DB.prepare("SELECT s.id, s.campaign_id, s.status, s.params, s.to_check, s.checked, s.created_at, s.started_at, s.finished_at, s.error, s.run_url FROM campaigns c JOIN searches s ON s.id = (SELECT MAX(x.id) FROM searches x WHERE x.campaign_id = c.id AND x.kind = 'outreach' AND x.to_check > 0) WHERE c.status != 'archived'"),
     env.DB.prepare(LIVE_SQL()),
     env.DB.prepare('SELECT * FROM campaign_steps ORDER BY campaign_id, step'),
     env.DB.prepare(SEQ_SQL('')),
@@ -151,8 +151,8 @@ function jobOut(j) {
 // Runners sending for a campaign right now, counted from its oldest unfinished run on (so runners that finish early still count
 // toward the total). Reads only unfinished runs through the status index, then that campaign's runs since.
 const LIVE_SQL = (w = '') => `SELECT s.campaign_id, COUNT(*) AS runners, SUM(s.to_check) AS total, SUM(s.checked) AS done, SUM(s.status = 'running') AS running, SUM(s.status IN ('queued','running')) AS active
-  FROM (SELECT campaign_id, MIN(id) AS lo FROM searches WHERE status IN ('queued','running') AND kind = 'outreach'${w} GROUP BY campaign_id) a
-  JOIN searches s ON s.campaign_id = a.campaign_id AND s.kind = 'outreach' AND s.id >= a.lo GROUP BY s.campaign_id`;
+  FROM (SELECT campaign_id, MIN(id) AS lo FROM searches WHERE status IN ('queued','running') AND kind = 'outreach' AND NOT (status = 'queued' AND to_check = 0)${w} GROUP BY campaign_id) a
+  JOIN searches s ON s.campaign_id = a.campaign_id AND s.kind = 'outreach' AND s.id >= a.lo AND NOT (s.status IN ('queued','cancelled') AND s.to_check = 0) GROUP BY s.campaign_id`;   // a job that never claimed anything isn't a runner
 /** The campaign's latest run, or while several runners send together, all of them as one. */
 function liveJob(j, lv) {
   if (!j || !lv || !lv.active) return j;
@@ -188,7 +188,7 @@ async function campaignById(env, id) {
     env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id),
     env.DB.prepare('SELECT campaign_id, k, n FROM outreach_counts WHERE campaign_id = ? AND n != 0').bind(id),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM outreach WHERE campaign_id = ? AND sent_at >= ? AND status IN ('sent','submitted','sent_manual')`).bind(id, today),
-    env.DB.prepare("SELECT id, campaign_id, status, params, to_check, checked, created_at, started_at, finished_at, error, run_url FROM searches WHERE kind = 'outreach' AND campaign_id = ? ORDER BY id DESC LIMIT 1").bind(id),
+    env.DB.prepare("SELECT id, campaign_id, status, params, to_check, checked, created_at, started_at, finished_at, error, run_url FROM searches WHERE kind = 'outreach' AND campaign_id = ? AND to_check > 0 ORDER BY id DESC LIMIT 1").bind(id),
     env.DB.prepare('SELECT * FROM campaign_steps WHERE campaign_id = ? ORDER BY step').bind(id),
     env.DB.prepare(LIVE_SQL(' AND campaign_id = ?')).bind(id),
     env.DB.prepare(SEQ_SQL(' AND campaign_id = ?')).bind(id, id),
@@ -975,51 +975,87 @@ export async function listLeads(env, id, b) {
 }
 
 /* ------------------------------------------------------------------ runs */
+// A job left "queued" with nothing claimed never really started (the request that made it stopped part way): it doesn't count.
+const REAL_JOB = "NOT (status = 'queued' AND to_check = 0)";
 async function activeJob(env, cid) {
-  return env.DB.prepare("SELECT id, status FROM searches WHERE kind = 'outreach' AND campaign_id = ? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1").bind(cid).first();
+  return env.DB.prepare(`SELECT id, status FROM searches WHERE kind = 'outreach' AND campaign_id = ? AND status IN ('queued','running') AND ${REAL_JOB} ORDER BY id DESC LIMIT 1`).bind(cid).first();
 }
-/** Create an outreach job. Send: claims queued rows. Test: marks rows to try without sending. Returns an error string or null. */
-async function startJob(env, c, mode, count, perSender = null, parallel = false) {
+/** What every runner of one start needs, read and written once: skips, message versions, variants, follow-up steps, batches. */
+async function sendPrep(env, c) {
+  const t = now(), vs = await variantsOf(env, c.id);
+  await env.DB.batch([
+    // Driven by the few do-not-contact and directory-page leads (small partial indexes), not by every queued row.
+    env.DB.prepare("UPDATE outreach SET status = 'skipped', reason = 'do not contact', updated_at = ? WHERE id IN (SELECT o.id FROM leads l CROSS JOIN outreach o ON o.lead_id = l.id WHERE l.status = 3 AND o.campaign_id = ? AND o.status = 'queued')").bind(t, c.id),
+    env.DB.prepare("UPDATE outreach SET status = 'manual', reason = 'directory-page', updated_at = ? WHERE id IN (SELECT o.id FROM leads l CROSS JOIN outreach o ON o.lead_id = l.id WHERE l.site_status = 7 AND o.campaign_id = ? AND o.status = 'queued')").bind(t, c.id),
+    env.DB.prepare('INSERT OR IGNORE INTO campaign_messages (campaign_id, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, c.msg_version || 1, c.subject, c.message, t),
+    ...vs.map(v => env.DB.prepare('INSERT OR IGNORE INTO variant_messages (campaign_id, variant, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(c.id, v.variant, v.msg_version || 1, v.subject || c.subject, v.message, t)),
+  ]);
+  return { vs, formSteps: (await stepsOf(env, c.id)).filter(x => x.channel === 'form').map(x => x.step), plan: claimPlan(await batchesOf(env, c.id), t) };
+}
+/**
+ * Pick which waiting leads a run sends, and as which profile, in memory: rows come oldest first, so the variants are
+ * already evenly mixed (assignVariants spreads them by row id). Each lead goes out as its variant's profile with the most
+ * room left today (taking turns on a tie); a lead none of them can take waits. Pure, so it's tested without a database.
+ */
+export function pickClaims(rows, groups, k, room = null) {
+  const byVar = {};
+  for (const g of groups) (byVar[g.variant] ||= { version: g.version, senders: [], turn: 0 }).senders.push(g.sender_id);
+  const A = groups[0]?.variant || 'A', left = s => (room && s != null && s in room ? room[s] : Infinity);
+  const out = [];
+  for (const r of rows) {
+    if (out.length >= k) break;
+    const variant = byVar[r.variant || 'A'] ? r.variant || 'A' : A, v = byVar[variant], m = v.senders.length;
+    // The profile with the most room left today (so runners started together, and earlier sends, even out); ties take turns.
+    let best = -1;
+    for (let i = 0; i < m; i++) { const j = (v.turn + i) % m; if (left(v.senders[j]) > 0 && (best < 0 || left(v.senders[j]) > left(v.senders[best]))) best = j; }
+    if (best < 0) continue;   // every profile of this variant is full today
+    const sid = v.senders[best]; v.turn = (best + 1) % m;
+    if (room && sid != null && sid in room) room[sid]--;
+    out.push({ id: r.id, variant, version: v.version, sender_id: sid, moved: variant !== (r.variant || 'A') });
+  }
+  return out;
+}
+/** Create an outreach job. Send: claims queued rows. Test: marks rows to try without sending. Returns an error string or null.
+ *  A send claims its rows in a fixed number of queries, however many variants and sender profiles the campaign has: each
+ *  query used to cover one variant and profile, and with 60 profiles and 4 variants a run made hundreds of them, so the
+ *  request ran out of its query allowance before it could start the runner. */
+async function startJob(env, c, mode, count, perSender = null, parallel = false, prep = null) {
   if (!parallel && await activeJob(env, c.id)) return { error: 'A run is already in progress for this campaign.' };
   const t = now();
   const job = await env.DB.prepare("INSERT INTO searches (kind, name, params, status, to_check, created_at, campaign_id) VALUES ('outreach', ?, ?, 'queued', 0, ?, ?) RETURNING id")
     .bind(`${mode === 'test' ? 'Test' : 'Send'}: ${c.name}`.slice(0, 80), JSON.stringify({ mode, campaign_id: c.id }), t, c.id).first();
   let n;
-  const vs = await variantsOf(env, c.id);
   if (mode === 'test') {
     n = (await env.DB.prepare("UPDATE outreach SET test_job = ?, test_status = NULL, test_reason = NULL WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND status = 'queued' ORDER BY test_at IS NOT NULL, id LIMIT ?) RETURNING id").bind(job.id, c.id, count).all()).results.length;
   } else {
-    await env.DB.batch([
-      // Driven by the few do-not-contact and directory-page leads (small partial indexes), not by every queued row.
-      env.DB.prepare("UPDATE outreach SET status = 'skipped', reason = 'do not contact', updated_at = ? WHERE id IN (SELECT o.id FROM leads l CROSS JOIN outreach o ON o.lead_id = l.id WHERE l.status = 3 AND o.campaign_id = ? AND o.status = 'queued')").bind(t, c.id),
-      env.DB.prepare("UPDATE outreach SET status = 'manual', reason = 'directory-page', updated_at = ? WHERE id IN (SELECT o.id FROM leads l CROSS JOIN outreach o ON o.lead_id = l.id WHERE l.site_status = 7 AND o.campaign_id = ? AND o.status = 'queued')").bind(t, c.id),
-      env.DB.prepare('INSERT OR IGNORE INTO campaign_messages (campaign_id, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, c.msg_version || 1, c.subject, c.message, t),
-      ...vs.map(v => env.DB.prepare('INSERT OR IGNORE INTO variant_messages (campaign_id, variant, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(c.id, v.variant, v.msg_version || 1, v.subject || c.subject, v.message, t)),
-    ]);
+    const P = prep || await sendPrep(env, c);
     // Follow-ups that are due go first, so they're never stuck behind new leads.
-    const formSteps = (await stepsOf(env, c.id)).filter(x => x.channel === 'form').map(x => x.step);
     let fu = 0;
-    if (formSteps.length) fu = (await env.DB.prepare(`UPDATE outreach SET prev_status = status, status = 'sending', job_id = ?, next_at = NULL, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND next_at IS NOT NULL AND next_at <= ? AND status IN ('sent','submitted','sent_manual') AND step IN (${formSteps.join(',')}) AND lead_id NOT IN ${STOP} ORDER BY next_at LIMIT ?) RETURNING id`).bind(job.id, t, c.id, t, count).all()).results.length;   // RETURNING, not meta.changes: that also counts trigger writes
-    // New leads: an even share per variant, each within its sender profile's room today; then fill any space left.
-    const groups = variantGroups(c, vs), room = perSender || {};   // shared by runners started together, so together they stay within each profile's limit
-    let left = count - fu; n = fu;
-    // Queued leads in open batches only (oldest first); each part reads just its own id range.
-    const plan = claimPlan(await batchesOf(env, c.id), t);
-    const claim = async (g, k) => {
-      let got = 0;
-      for (const seg of plan) {
-        if (k - got <= 0) break;
+    if (P.formSteps.length) fu = (await env.DB.prepare(`UPDATE outreach SET prev_status = status, status = 'sending', job_id = ?, next_at = NULL, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND next_at IS NOT NULL AND next_at <= ? AND status IN ('sent','submitted','sent_manual') AND step IN (${P.formSteps.join(',')}) AND lead_id NOT IN ${STOP} ORDER BY next_at LIMIT ?) RETURNING id`).bind(job.id, t, c.id, t, count).all()).results.length;   // RETURNING, not meta.changes: that also counts trigger writes
+    n = fu;
+    const want = count - fu;
+    if (want > 0) {
+      // New leads, oldest first, from open batches only (each part reads just its own id range). A few extra rows are read
+      // in case some profiles are out of room today.
+      const groups = variantGroups(c, P.vs), room = perSender || null, rows = [];
+      for (const seg of P.plan) {
+        if (rows.length >= want * 3) break;
         const where = seg.batch == null ? 'batch_id IS NULL' : 'batch_id = ?';
-        got += (await env.DB.prepare(`UPDATE outreach SET status = 'sending', job_id = ?, msg_version = ?, sender_id = ?, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND status = 'queued' AND id BETWEEN ? AND ? AND ${where} AND COALESCE(variant, 'A') = ? ORDER BY id LIMIT ?) RETURNING id`)
-          .bind(job.id, g.version, g.sender_id, t, c.id, seg.lo, seg.hi, ...(seg.batch == null ? [] : [seg.batch]), g.variant, k - got).all()).results.length;   // RETURNING counts only outreach rows
+        rows.push(...(await env.DB.prepare(`SELECT id, variant, sender_id FROM outreach WHERE campaign_id = ? AND status = 'queued' AND id BETWEEN ? AND ? AND ${where} ORDER BY id LIMIT ?`)
+          .bind(c.id, seg.lo, seg.hi, ...(seg.batch == null ? [] : [seg.batch]), want * 3 - rows.length).all()).results);
       }
-      if (perSender && g.sender_id in room) room[g.sender_id] -= got;
-      left -= got; n += got; return got;
-    };
-    const roomOf = g => (perSender && g.sender_id in room ? Math.max(0, room[g.sender_id]) : Infinity);
-    const share = Math.ceil(left / groups.length);
-    for (const g of groups) await claim(g, Math.min(share, left, roomOf(g)));
-    for (const g of groups) if (left > 0) await claim(g, Math.min(left, roomOf(g)));
+      const picks = pickClaims(rows, groups, want, room ? { ...room } : null);
+      if (picks.length) {
+        // One write for the whole run. Ids and profile ids are integers from the database, so they're written into the
+        // statement (D1 allows only about 100 bound values per query).
+        const cs = (_, f) => `CASE id ${picks.map(p => `WHEN ${p.id} THEN ${f(p)}`).join(' ')} END`;
+        const got = (await env.DB.prepare(`UPDATE outreach SET status = 'sending', job_id = ?, variant = ${cs('variant', p => (p.moved ? `'${p.variant.replace(/[^A-Z]/g, '')}'` : 'variant'))},
+            msg_version = ${cs('v', p => +p.version || 1)}, sender_id = ${cs('s', p => (p.sender_id == null ? 'NULL' : +p.sender_id))}, attempt_at = NULL, attempts = attempts + 1, updated_at = ?
+          WHERE id IN (${picks.map(p => +p.id).join(',')}) AND status = 'queued' RETURNING id, sender_id`).bind(job.id, t).all()).results;   // RETURNING counts only outreach rows
+        if (room) for (const r of got) if (r.sender_id in room) room[r.sender_id]--;
+        n += got.length;
+      }
+    }
   }
   if (!n) { await env.DB.prepare('DELETE FROM searches WHERE id = ?').bind(job.id).run(); return { error: null, empty: true }; }
   await env.DB.prepare('UPDATE searches SET to_check = ? WHERE id = ?').bind(n, job.id).run();
@@ -1035,10 +1071,11 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false)
 }
 /** Start sending n forms now, split across GitHub runners that work at the same time (about 100 forms, 7 minutes, each). */
 async function startRunners(env, c, n, perSender) {
-  const busy = (await env.DB.prepare("SELECT COUNT(*) AS n FROM searches WHERE status IN ('queued','running') AND kind = 'outreach'").first()).n;
+  const busy = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM searches WHERE status IN ('queued','running') AND kind = 'outreach' AND ${REAL_JOB}`).first()).n;
   const room = { ...(perSender || {}) }, out = { error: null, empty: false, runners: 0, n: 0 };
+  const prep = await sendPrep(env, c);
   for (const k of runnerSplit(n, Math.max(1, MAX_RUNNERS - busy))) {
-    const r = await startJob(env, c, 'send', k, perSender ? room : null, true);
+    const r = await startJob(env, c, 'send', k, perSender ? room : null, true, prep);
     if (r.error) { out.error = r.error; break; }
     if (r.empty) { out.empty = !out.runners; break; }
     out.runners++; out.n += r.n;

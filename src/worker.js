@@ -464,6 +464,9 @@ async function reclaimStale(env) {
   const t = now();
   await env.DB.batch([
     env.DB.prepare("UPDATE searches SET status = 'failed', error = 'The runner stopped responding. Nothing was lost; press Retry to continue where it stopped.', finished_at = ? WHERE status = 'running' AND COALESCE(heartbeat_at, started_at, created_at) < ?").bind(t, t - STALE_MS),
+    // A send that claimed nothing and never started its runner (the request that made it stopped part way): close it quietly;
+    // settleJobs then puts any leads it had taken back in the queue.
+    env.DB.prepare("UPDATE searches SET status = 'cancelled', finished_at = ? WHERE kind = 'outreach' AND status = 'queued' AND to_check = 0 AND created_at < ?").bind(t, t - 120e3),
     env.DB.prepare("UPDATE searches SET status = 'failed', error = 'GitHub did not start the job within 15 minutes. Press Retry.', finished_at = ? WHERE status = 'queued' AND created_at < ?").bind(t, t - STALE_MS),
   ]);
 }
