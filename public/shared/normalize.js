@@ -108,13 +108,49 @@ const TRADE_NAMES = {
   'floor & carpet cleaning': /\bcarpet|\bsteam|\bgrout|\bupholster/, 'paving': /\bpav|\basphalt|\bsealcoat/, 'fence installers': /\bfenc/,
   'dog groomers': /\bgroom|\bpaws?\b|\bpups?\b|\bcanine|\bdoggie|\bdog\b/,
   'law firms': /\blaw\b|\blawyers?\b|\battorneys?\b|\blegal\b|\besq\b|\besquire/,
+  'financial advisors': /\bfinancial\b|\bwealth\b|\badvis[oe]rs?\b|\badvisory\b|\bretirement\b|\binvestments?\b|\bcfp\b/,
+  // A doctor's own practice: "Dr.", "MD", a physician, or a specialty in the name. Not "clinic" or "medical" alone (vets, supply shops, big centers).
+  'medical practices': /\bdr\.?\s|\bm\.?d\.?\b|\bphysicians?\b|\bdoctors?\b|family (medicine|practice)|internal medicine|primary care|\bpediatric|\bdermatolog|\bcardiolog|\bendocrinolog|\ballerg|\brheumatolog|\bgastroenterolog|\bneurolog|\bgyn|\burolog|\bpodiatr|\bpsychiatr|\botolaryngolog|\bent\b|\bpulmonolog|\bnephrolog|\bconcierge medicine|\bsports medicine|\bpain management/,
 };
+// Kept out even when a category or the name matches: big operators the industry isn't after, by category (main or
+// secondary) or by name. Medical practices aim at small doctor-run offices, so hospitals, health systems, urgent care,
+// labs and the national chains are left out; vets, dentists and chiropractors too. Financial advisors leave out banks.
+const BIG_OPERATORS = {
+  'medical practices': {
+    categories: ['hospital', 'general hospital', 'private hospital', "children's hospital", 'military hospital', 'veterans hospital', 'emergency room',
+      'urgent care center', 'walk-in clinic', 'community health centre', 'community health center', 'free clinic', 'medical laboratory', 'laboratory',
+      'blood testing service', 'diagnostic center', 'medical diagnostic imaging center', 'radiologist', 'surgical center', 'dialysis center',
+      'cancer treatment center', 'rehabilitation center', 'nursing home', 'hospice', 'pharmacy', 'drug store', 'health insurance agency',
+      'veterinarian', 'animal hospital', 'emergency veterinarian service', 'dentist', 'dental clinic', 'orthodontist', 'chiropractor', 'medical supply store'],
+    name: new RegExp(['\\bhospitals?\\b', 'health ?system', 'health ?care system', 'medical cent(er|re)', 'health cent(er|re)', 'urgent ?care', 'walk[- ]in',
+      '\\bemergency\\b', '\\bimaging\\b', '\\bradiology\\b', '\\blab(s|oratory|oratories)?\\b', 'veterans affairs', '\\bva (medical|clinic|health)',
+      '\\bveterinar', '\\banimal\\b', '\\bpets?\\b', '\\bvet\\b', '\\bdental\\b', '\\bdentist', '\\bdds\\b', '\\bdmd\\b', 'orthodont', 'chiropract',
+      'minuteclinic', 'minute clinic', '\\bcvs\\b', 'walgreens', 'walmart', 'kaiser', 'one medical', 'citymd', 'concentra', 'medexpress', 'patient first',
+      'carbon health', 'mayo clinic', 'cleveland clinic', 'quest diagnostics', 'labcorp', 'advent ?health', '\\bascension\\b', 'atrium health', 'novant',
+      'banner health', 'baylor scott', 'memorial hermann', 'northwell', 'nyu langone', 'mount sinai', 'sutter health', 'intermountain', 'providence (health|medical group|clinic)',
+      'optum', 'oak street health', 'chenmed', 'village medical', 'everside', 'mdvip'].join('|')),
+  },
+  'financial advisors': {
+    categories: ['bank', 'credit union', 'atm', 'savings bank', 'federal credit union', 'mortgage lender', 'loan agency', 'check cashing service', 'tax preparation service'],
+    name: /\bbank\b|credit union|financial cent(er|re)|\batm\b|\bmortgage\b|\bloans?\b|tax (service|preparation|prep)|h&r block|jackson hewitt|liberty tax/,
+  },
+};
+// Google writes some categories with a curly apostrophe ("Women’s health clinic").
+const catKey = c => String(c).trim().toLowerCase().replace(/[\u2018\u2019]/g, "'");
+/** A big operator the industry leaves out (a hospital for Medical Practices, a bank for Financial Advisors). */
+export function bigOperator(industryName, category, categories, name = '') {
+  const b = BIG_OPERATORS[String(industryName || '').trim().toLowerCase()];
+  if (!b) return false;
+  const have = [category, ...(Array.isArray(categories) ? categories : [])].filter(Boolean).map(catKey);
+  return have.some(c => b.categories.includes(c)) || b.name.test(String(name || '').toLowerCase());
+}
 export function tradeNamePattern(industryName, terms) { return TRADE_NAMES[String(industryName || '').trim().toLowerCase()] || tradePattern(terms); }
 /** Keep a business whose name clearly says the trade ("ABC Roofing" filed under "Contractor"). */
 export function categoryAccepted(accepted, category, categories, name = '', terms = [], industryName = '') {
+  if (bigOperator(industryName, category, categories, name)) return false;
   if (!accepted || !accepted.length) return true;
-  const want = new Set(accepted.map(c => c.trim().toLowerCase()));
-  const have = [category, ...(Array.isArray(categories) ? categories : [])].filter(Boolean).map(c => String(c).trim().toLowerCase());
+  const want = new Set(accepted.map(catKey));
+  const have = [category, ...(Array.isArray(categories) ? categories : [])].filter(Boolean).map(catKey);
   if (have.some(c => want.has(c))) return true;
   const re = tradeNamePattern(industryName, terms), n = String(name || '').toLowerCase();
   return !!(re && n && re.test(n));

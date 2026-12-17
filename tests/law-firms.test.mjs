@@ -14,7 +14,8 @@ test('the Law Firms industry exists with its terms and categories', () => {
   const cats = JSON.parse(r.categories);
   for (const c of ['Law firm', 'Lawyer', 'Attorney', 'Personal injury attorney']) assert.ok(cats.includes(c), c);
   assert.equal(r.archived, 0);
-  assert.equal(r.position, db.prepare('SELECT MAX(position) AS m FROM industries').get().m);
+  // Added at the end of the order at the time (industries added later come after it).
+  assert.equal(r.position, db.prepare("SELECT MAX(position) AS m FROM industries WHERE id < ?").get(r.id).m + 1);
 });
 
 test('law offices are kept by category or by a name that says law', () => {

@@ -22,7 +22,9 @@ const norm = w => w.toLowerCase().normalize('NFKD').replace(/[^a-z0-9&]/g, '');
 const toks = s => String(s || '').split(/[\s,|/:;()\-–—.]+/).map(norm).filter(Boolean);
 const GENERIC = new Set(['the', 'and', '&', 'plumbing', 'plumber', 'plumbers', 'services', 'service', 'heating', 'cooling', 'air', 'hvac', 'roofing', 'roofer', 'roofers',
   'electric', 'electrical', 'electrician', 'drain', 'cleaning', 'repair', 'repairs', 'company', 'co', 'contractors', 'contractor', 'construction', 'solutions', 'pros', 'pro', 'experts', 'group', 'llc', 'inc',
-  'law', 'firm', 'office', 'offices', 'attorney', 'attorneys', 'lawyer', 'lawyers', 'legal', 'pc', 'pllc', 'pa']);
+  'law', 'firm', 'office', 'offices', 'attorney', 'attorneys', 'lawyer', 'lawyers', 'legal', 'pc', 'pllc', 'pa',
+  'financial', 'advisor', 'advisors', 'advisory', 'planning', 'planner', 'planners', 'wealth', 'management', 'investment', 'investments', 'retirement', 'partners',
+  'medical', 'medicine', 'family', 'internal', 'primary', 'care', 'clinic', 'health', 'practice', 'physician', 'physicians', 'doctor', 'doctors', 'dr', 'md', 'pediatrics', 'dermatology']);
 const host = u => { try { return new URL(/^https?:/i.test(u) ? u : `https://${u}`).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
 /** The model's answer, if it only removed words from the original; otherwise null. */
