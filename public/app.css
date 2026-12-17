@@ -2403,7 +2403,7 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .snav{position:sticky;top:76px;display:flex;flex-direction:column;gap:2px}
 .snav button{border:0;background:none;text-align:left;padding:8px 12px;border-radius:8px;font:inherit;font-size:13.5px;font-weight:550;color:var(--muted);cursor:pointer}
 .snav button:hover{background:var(--surface-2);color:var(--ink)}
-.snav button.on{background:var(--surface);color:var(--ink);box-shadow:inset 2px 0 0 var(--accent),var(--shadow)}
+.snav button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow)}
 .snav-save{display:flex;flex-direction:column;gap:4px;margin-top:14px;padding:12px 12px 0;border-top:1px solid var(--line)}
 .sstack{display:flex;flex-direction:column;gap:16px;min-width:0}
 .scard{scroll-margin-top:80px}
