@@ -651,7 +651,7 @@ function variantTabs(c) {
 function messageTab(c) {
   const P = cp(c.id), v = curVar(c), isA = v.variant === 'A', multi = variantsOfC(c).length > 1;
   return `<div class="msgrid">
-    <div class="card mcomp"><div class="card-h varhead"><div><h3>Message${multi ? ` ${v.variant}` : ''}</h3><p>${multi ? `Leads are split evenly between the ${variantsOfC(c).length} variants, about 1 in ${variantsOfC(c).length} each. Each lead’s follow-ups come from the same sender.` : 'Sent through each business’s contact form.'}</p></div>
+    <div class="card mcomp"><div class="card-h varhead"><div><h3>Message${multi ? ` ${v.variant}` : ''}</h3></div>
       <div class="st-head-r"><span class="help" id="m-save"></span>${variantsOfC(c).length < MAX_VARIANTS ? `<button class="btn ghost sm" data-o="dupvariant" title="A new variant that starts as a copy of this one">${A.ic('copy', 13)}Duplicate</button>` : ''}${isA ? '' : `<button class="iconbtn sm st-rm" data-o="rmvariant" title="Remove variant ${v.variant}" aria-label="Remove variant ${v.variant}">${A.ic('trash', 14)}</button>`}</div></div>
       ${variantTabs(c)}
       <div class="mfields">
@@ -778,7 +778,7 @@ function stepEditor(c, st) {
   const showSubj = st.channel === 'form' || st.channel === 'email';
   const contact = st.channel === 'email' ? `${A.ic('mail', 15)}${A.esc(lead.email || 'office@' + (domain(lead.website) || 'their-website.com'))}` : `${A.ic('phone', 15)}(512) 555-0142`;
   return `<div class="msgrid">
-    <div class="card mcomp"><div class="card-h st-head"><div><h3>Step ${st.step} · ${ch.title}</h3><p>${task ? 'A task in your Manual queue when it’s due. You send it, then mark it done.' : 'Sent through the same contact form, to leads that haven’t replied.'}</p></div><div class="st-head-r"><span class="help" id="st-save"></span><button class="iconbtn sm st-rm" data-o="rmstep" title="Remove this step" aria-label="Remove this step">${A.ic('trash', 14)}</button></div></div>
+    <div class="card mcomp"><div class="card-h st-head"><div><h3>Step ${st.step} · ${ch.title}</h3></div><div class="st-head-r"><span class="help" id="st-save"></span><button class="iconbtn sm st-rm" data-o="rmstep" title="Remove this step" aria-label="Remove this step">${A.ic('trash', 14)}</button></div></div>
       <div class="mfields">
         <div class="mrow"><label class="mrow-l" for="st-ch">Type</label><div class="mrow-r"><select class="input mrow-in" id="st-ch">${Object.entries(CH).map(([k, v]) => `<option value="${k}" ${k === (st.channel || 'form') ? 'selected' : ''}>${v.label}${k === 'form' ? '' : ' (manual)'}</option>`).join('')}</select></div></div>
         <div class="mrow"><label class="mrow-l" for="st-delay">Wait</label><div class="mrow-r"><div class="sset-suffix"><input class="input" id="st-delay" type="number" min="1" max="30" value="${st.delay_days}"><span>business days after the last step</span></div></div></div>
@@ -829,7 +829,7 @@ function settingsTab(c) {
   const hours = (sel, from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${hourLbl(h)}</option>`).join('');
   const auto = c.mode !== 'manual', ids = campSenderIds(c), nProf = ids.filter(id => OS.senders.some(s => s.id === id)).length;
   // One card per subject, with a short list of the sections beside them to jump to (it sits on top on narrow screens).
-  const card = (id, icon, title, desc, body, cls = '') => `<section class="card scard ${cls}" id="ss-${id}"><div class="scard-h"><span class="scard-ic">${A.ic(icon, 16)}</span><div><h3>${title}</h3><p>${desc}</p></div></div><div class="scard-b">${body}</div></section>`;
+  const card = (id, icon, title, desc, body, cls = '') => `<section class="card scard ${cls}" id="ss-${id}"><div class="scard-h"><span class="scard-ic">${A.ic(icon, 16)}</span><h3>${title}</h3></div><div class="scard-b">${body}</div></section>`;
   const secs = [['basics', 'Basics'], ['senders', 'Sender profiles'], ['sending', 'Sending'], ...(auto ? [['schedule', 'Schedule']] : []), ['file', 'Attachment'], ['manage', 'Manage']];
   return `<div class="sset2">
     <nav class="snav" aria-label="Settings sections">${secs.map(([k, l], i) => `<button type="button" class="${i ? '' : 'on'}" data-sjump="${k}">${l}</button>`).join('')}
@@ -845,7 +845,7 @@ function settingsTab(c) {
       <div class="field"><label>Daily limit</label>${limitPick('settings', ids, c.daily_limit)}</div>` : ''}`)}
     ${auto ? card('schedule', 'clock', 'Schedule', 'Pacific time. Daily limits reset at midnight.', `
       <div class="sgrid">
-        <div class="field"><label>Sending hours</label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
+        <div class="field"><label>Sending hours <span class="flabel-x">Pacific time</span></label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
         <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
       </div>`) : ''}
     ${card('file', 'folder', 'Attachment', 'Only for forms that require a file. Forms that don’t ask for one never get it.', fileOpts(c.file_template))}

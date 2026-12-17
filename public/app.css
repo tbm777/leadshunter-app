@@ -2490,3 +2490,5 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .pvtitle h3{margin:0}
 @media (max-width:560px){.mrow{grid-template-columns:1fr;gap:2px;padding:8px 14px}.mrow .mrow-in{margin-left:0}.mtools,.mcomp .mbody.mbare,.mwarn{padding-left:14px;padding-right:14px}.mtools .tagbar-l{min-width:0;width:100%}}
 .mrow-r .ns-btn.mrow-in{flex:0 1 auto;width:auto;min-width:220px;max-width:100%;font-weight:500}
+.scard-h{align-items:center}
+.flabel-x{font-weight:400;color:var(--faint);margin-left:4px}
