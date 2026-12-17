@@ -12,6 +12,7 @@ import { render as renderPlain } from './shared/templates/plain.js';
 import { dropZone, folderName, MERGE_MS } from './shared/playbook.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
 import { normPhone, normEmail, splitName, senderErrors } from './shared/senders.js';
+import { ringSegs, arcPath, ptClock, addSample, evenPace } from './shared/deck.js';
 
 let A;                       // helpers from app.js
 const OS = { loaded: false, senders: [], campaigns: [], manual: 0 };
@@ -324,27 +325,62 @@ async function loadToday(id) {
   const c = OS.campaigns.find(x => x.id === id), el = A.$('#c-over');
   if (c && el && +A.currentArg() === id) el.innerHTML = overviewHTML(c);
 }
-/** The campaign at a glance: progress on the left, today's sending on the right. */
+/** The campaign at a glance, as a mission-control deck: the status of every lead around a core ring, today's sending on
+ *  the right, and below them today's pace, each profile's load and how each variant does. Everything comes from what the
+ *  page already loads (the campaign, its Today numbers): the deck adds no request and no database read. */
 function overviewHTML(c) {
   const n = c.counts, tot = n.total || 0;
   if (!tot && c.status === 'draft') return '';   // the setup card covers a new campaign
-  const done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending, f = A.fmt;
-  const seg = (v, col) => v ? `<i style="width:${(v / Math.max(1, tot) * 100).toFixed(2)}%;background:${col}"></i>` : '';
-  const stat = (col, label, v, extra = '') => `<div class="cov-s"><span class="cov-l"><i style="background:${col}"></i>${label}</span><b class="num">${f(v)}</b>${extra}</div>`;
-  const QG = 'color-mix(in srgb,var(--ink) 22%,transparent)';
-  const main = tot ? `<div class="cov-main">
-      <div class="cov-k">Progress</div>
-      <div class="cov-big"><b class="num">${f(done)}</b><span>of ${f(tot)} leads contacted</span><em class="num">${Math.round(done / tot * 100)}%</em></div>
-      <div class="seg cov-bar">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(queued, QG)}${seg(bad, 'var(--bad)')}</div>
-      <div class="cov-stats">
-        ${stat('var(--ok)', 'Contacted', done, n.submitted ? `<button class="linkbtn muted cov-x" data-o="reviewnoconf">${f(n.submitted)} unconfirmed · Review</button>` : '')}
-        ${stat('var(--manual)', 'Need you', n.manual, n.manual && c.status === 'active' ? `<a class="linkbtn muted cov-x" href="#manual" data-o="toqueue">Open queue</a>` : '')}
-        ${stat(QG, 'Queued', queued)}
-        ${stat('var(--bad)', 'Skipped or failed', bad)}
-        ${(c.steps || []).length ? stat('var(--manual)', 'Replied', n.replied || 0, n.scheduled ? `<span class="cov-x">${f(n.scheduled)} follow-up${n.scheduled === 1 ? '' : 's'} scheduled</span>` : '') : ''}
-      </div></div>`
-    : `<div class="cov-main"><div class="cov-k">Progress</div><div class="cov-big"><span>No leads yet.</span></div><button class="btn sm" data-o="addleads">${A.ic('plus', 13)}Add leads</button></div>`;
-  return `<div class="card cover">${main}${coverSide(c)}</div>`;
+  const T = cp(c.id).today, auto = (c.mode || 'auto') !== 'manual';
+  const row2 = [auto && T && c.status !== 'draft' ? paceHTML(c, T) : '', auto && T && (T.senders || []).length ? profilesHTML(T) : ''].filter(Boolean);
+  const vars = variantsHTML(c);
+  return `<section class="deck" aria-label="Campaign dashboard">
+    <div class="dk-row1">${teleHTML(c)}${coreHTML(c)}${coverSide(c)}</div>
+    ${row2.length ? `<div class="dk-row2 ${row2.length === 1 ? 'one' : ''}">${row2.join('')}</div>` : ''}
+    ${vars}</section>`;
+}
+// A rotating part keeps its place when the deck redraws (every few seconds while sending): start it part way through.
+const spinAt = sec => `animation-delay:-${((Date.now() / 1000) % sec).toFixed(2)}s`;
+const pctOf = (v, tot) => tot ? Math.round(v / tot * 100) : 0;
+const dkHead = (k, extra = '') => `<div class="dk-h"><span class="dk-k">${k}</span>${extra}</div>`;
+/** Left: where every lead stands, one row each. */
+function teleHTML(c) {
+  const n = c.counts, tot = n.total || 0, f = A.fmt, done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending;
+  const kpi = (col, label, v, extra = '') => `<div class="dk-kpi" style="--c:${col}"><div class="dk-kt"><span class="dk-kl"><i></i>${label}</span><b class="num">${f(v)}</b><em class="num">${pctOf(v, tot)}%</em></div>
+    <div class="dk-kb"><i style="width:${tot ? Math.max(v ? 1.5 : 0, v / tot * 100).toFixed(1) : 0}%"></i></div>${extra ? `<div class="dk-kx">${extra}</div>` : ''}</div>`;
+  return `<div class="dk-panel dk-tele">${dkHead('Lead status', `<span class="dk-sub num">${f(tot)} total</span>`)}
+    ${kpi('var(--ok)', 'Contacted', done, n.submitted ? `<button class="linkbtn muted cov-x" data-o="reviewnoconf">${f(n.submitted)} unconfirmed · Review</button>` : '')}
+    ${kpi('var(--manual)', 'Need you', n.manual, n.manual && c.status === 'active' ? `<a class="linkbtn muted cov-x" href="#manual" data-o="toqueue">Open queue</a>` : '')}
+    ${kpi('var(--info)', 'Queued', queued)}
+    ${kpi('var(--bad)', 'Skipped or failed', bad)}
+    ${(c.steps || []).length ? kpi('var(--accent)', 'Replied', n.replied || 0, n.scheduled ? `<span class="cov-x">${f(n.scheduled)} follow-up${n.scheduled === 1 ? '' : 's'} scheduled</span>` : '') : ''}</div>`;
+}
+/** Centre: the core ring. Its outer band splits every lead by status; the number in the middle is the share contacted. */
+function coreHTML(c) {
+  const n = c.counts, tot = n.total || 0, f = A.fmt, done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending;
+  const R = 84, circ = 2 * Math.PI * R;
+  const parts = [[done, 'var(--ok)'], [n.manual, 'var(--manual)'], [queued, 'var(--info)'], [bad, 'var(--bad)']];
+  const segs = ringSegs(parts.map(p => p[0]), circ, 3);
+  const arcs = segs.map((s, i) => s.len ? `<circle class="dk-seg" cx="120" cy="120" r="${R}" style="color:${parts[i][1]}" stroke="currentColor" stroke-dasharray="${s.len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-s.off).toFixed(2)}"/>` : '').join('');
+  const live = jobActive(c.job), sending = c.status === 'active' && !finished(c) && (live || (cp(c.id).today || {}).in_window);
+  const state = finished(c) ? 'Finished' : live ? (c.job.mode === 'test' ? 'Test run' : 'Sending now') : scheduled(c) ? 'Scheduled' : c.status === 'active' ? (sending ? 'Live' : 'Waiting for sending hours') : CSTATUS[c.status][0];
+  const label = tot ? `${pctOf(done, tot)}% of leads contacted: ${f(done)} of ${f(tot)}` : 'No leads yet';
+  return `<div class="dk-panel dk-core ${sending ? 'is-live' : ''}">
+    <div class="dk-ringwrap" role="img" aria-label="${A.esc(label)}">
+      <svg class="dk-ring" viewBox="0 0 240 240" aria-hidden="true">
+        <defs><radialGradient id="dkglow" cx="50%" cy="50%" r="50%"><stop offset="55%" stop-color="var(--accent)" stop-opacity=".16"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/></radialGradient></defs>
+        <circle cx="120" cy="120" r="118" fill="url(#dkglow)"/>
+        <circle class="dk-ticks" cx="120" cy="120" r="112" stroke-dasharray="1.4 10.33"/>
+        <g class="dk-orbit" style="${spinAt(40)}"><circle cx="120" cy="120" r="101" stroke-dasharray="46 14 8 14 120 22 4 22"/></g>
+        <g class="dk-orbit rev" style="${spinAt(26)}"><circle cx="120" cy="120" r="66" stroke-dasharray="3 7"/></g>
+        <g transform="rotate(-90 120 120)"><circle class="dk-track" cx="120" cy="120" r="${R}"/>${arcs}</g>
+        <circle class="dk-inner" cx="120" cy="120" r="72"/>
+      </svg>
+      <div class="dk-mid">${tot ? `<b class="dk-pct num">${pctOf(done, tot)}<small>%</small></b><span>contacted</span><em class="num">${f(done)} / ${f(tot)}</em>` : `<b class="dk-pct">0</b><span>No leads yet</span>`}</div>
+    </div>
+    <div class="dk-base" aria-hidden="true"></div>
+    <div class="dk-state"><i></i>${A.esc(state)}</div>
+    ${tot ? '' : `<button class="btn sm" data-o="addleads">${A.ic('plus', 13)}Add leads</button>`}</div>`;
 }
 /** When the last waiting leads should be out (the end of that day's sending hours), in your own time: "today 7 AM",
  *  "tomorrow 7 AM" or "Fri, Dec 18, 7 AM". The sending hours are Pacific, so the day can differ from Pacific's. */
@@ -354,26 +390,87 @@ function doneByLbl(at) {
   if (day(at) === day(Date.now() + 864e5)) return `tomorrow ${time}`;
   return `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`;
 }
+/** A 270° gauge: the share of a limit used, with a glowing tip. */
+function gaugeSVG(pct, warn) {
+  const a1 = -135 + 270 * Math.min(1, Math.max(0, pct)), track = arcPath(80, 80, 64, -135, 135);
+  return `<svg class="dk-gauge ${warn ? 'warn' : ''}" viewBox="0 0 160 160" aria-hidden="true"><path class="dk-gt" d="${track}"/><path class="dk-gticks" d="${arcPath(80, 80, 74, -135, 135)}"/>
+    ${pct > 0.004 ? `<path class="dk-gv" d="${arcPath(80, 80, 64, -135, a1)}"/>` : ''}</svg>`;
+}
 /** Right side: what goes out today, the daily limit and how it's set, and when the waiting leads should be done. */
 function coverSide(c) {
   const T = cp(c.id).today, f = A.fmt;
-  if ((c.mode || 'auto') === 'manual') return `<div class="cov-side"><div class="cov-k">Today</div><div class="cov-big"><b class="num">${f(c.today)}</b><span>sent by you</span></div>
+  if ((c.mode || 'auto') === 'manual') return `<div class="dk-panel dk-today">${dkHead('Today')}<div class="dk-gaugewrap">${gaugeSVG(0)}<div class="dk-gmid"><b class="num">${f(c.today)}</b><span>sent by you</span></div></div>
     <p class="cov-note">You send each form from the Manual queue. ${c.counts.manual ? `${f(c.counts.manual)} waiting.` : 'Nothing waiting.'}</p></div>`;
-  const cap = T ? T.daily_limit : campCap(c), sent = c.today, pct = Math.min(100, sent / Math.max(1, cap) * 100);
+  const cap = T ? T.daily_limit : campCap(c), sent = c.today, pct = sent / Math.max(1, cap);
   const auto = !(+c.daily_limit > 0);
   const note = c.status === 'draft' ? 'Sends once you start the campaign.' : c.status === 'paused' ? 'Paused. Nothing goes out until you resume.'
     : !T ? '' : T.can_today === 0 ? (T.limit_by === 'campaign' ? 'Today’s limit is reached. More tomorrow.' : T.limit_by === 'tool' ? 'The daily limit for all campaigns is reached.' : 'Its profiles have sent their daily limit.')
     : !T.in_window ? `${f(T.can_today)} more can go out in the next sending hours.` : `${f(T.can_today)} more can go out today${T.limit_by === 'senders' ? ' (profiles’ limit)' : T.limit_by === 'tool' ? ' (all campaigns limit)' : ''}.`;
   const when = T && T.queued ? (c.status === 'active' && T.finish ? `Done by <b>${doneByLbl(T.finish + (T.window_end || 24) * 36e5)}</b>` : `About <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> for ${f(T.queued)} waiting`) : '';
-  return `<div class="cov-side"><div class="cov-k">Today</div>
-    <div class="cov-big"><b class="num">${f(sent)}</b><span>of ${f(cap)} sent</span></div>
-    <div class="cov-meter"><i style="width:${pct.toFixed(1)}%"></i></div>
+  return `<div class="dk-panel dk-today">${dkHead('Today', `<span class="dk-sub num">${Math.round(Math.min(1, pct) * 100)}% of limit</span>`)}
+    <div class="dk-gaugewrap" role="img" aria-label="${A.esc(`${f(sent)} of ${f(cap)} sent today`)}">${gaugeSVG(pct, T && T.can_today === 0 && c.status === 'active')}<div class="dk-gmid"><b class="num">${f(sent)}</b><span>of ${f(cap)} sent</span></div></div>
     ${note ? `<p class="cov-note">${note}</p>` : ''}
     <div class="cov-rows">
       <div class="cov-r"><span>Daily limit</span><b class="num">${f(cap)}</b><small>${auto ? `Automatic · ${A.esc(capLbl(campSenderIds(c)))}` : 'Custom'}</small><button class="linkbtn" data-ctab="settings">Change</button></div>
       ${when ? `<div class="cov-r"><span>Finish</span><b>${when}</b></div>` : ''}
     </div>
     <button class="linkbtn muted cov-how" data-o="limitsinfo">How limits work</button></div>`;
+}
+/** Today's pace: sends so far against an even pace through the sending hours (Pacific). The "Sent" line is drawn from
+ *  what this screen has seen today, kept in this browser only, so it fills in while the page is open. */
+function paceHTML(c, T) {
+  const { hour, day } = ptClock(), s = c.window_start, e = c.window_end, sent = c.today, f = A.fmt;
+  const key = `lh-pace-${c.id}`;
+  let store = {}; try { store = JSON.parse(localStorage.getItem(key) || '{}'); } catch { /* fresh */ }
+  const pts = addSample(store.day === day ? store.pts : [], hour, sent);
+  try { localStorage.setItem(key, JSON.stringify({ day, pts })); } catch { /* full or blocked: the chart still draws */ }
+  const sendDay = String(c.weekdays || '').includes(String(new Date(`${day}T12:00:00Z`).getUTCDay())) || T.in_window;
+  const target = Math.max(sent, sent + (T.in_window || hour < s ? T.can_today : 0));
+  const x0 = Math.min(s, Math.floor(pts[0]?.[0] ?? s)), x1 = Math.max(e, Math.ceil(hour)), ymax = Math.max(1, target, ...pts.map(p => p[1]));
+  const W = 600, H = 170, P = { l: 6, r: 6, t: 14, b: 4 };
+  const X = h => (P.l + (h - x0) / Math.max(1, x1 - x0) * (W - P.l - P.r)).toFixed(1), Y = v => (H - P.b - v / ymax * (H - P.t - P.b)).toFixed(1);
+  const even = target > 0 && e > s ? `M${X(x0)} ${Y(0)}L${X(s)} ${Y(0)}L${X(e)} ${Y(target)}L${X(x1)} ${Y(target)}` : '';
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p[0])} ${Y(p[1])}`).join('');
+  const area = pts.length > 1 ? `${line}L${X(pts[pts.length - 1][0])} ${Y(0)}L${X(pts[0][0])} ${Y(0)}Z` : '';
+  const grid = [0.25, 0.5, 0.75, 1].map(g => `<line x1="0" x2="${W}" y1="${Y(ymax * g)}" y2="${Y(ymax * g)}"/>`).join('');
+  const nowIn = hour >= x0 && hour <= x1, ahead = sent - evenPace(target, s, e, hour);
+  const ticks = []; const step = x1 - x0 > 12 ? 3 : x1 - x0 > 6 ? 2 : 1;
+  for (let h = Math.ceil(x0 / step) * step; h <= x1; h += step) ticks.push(`<span style="left:${(X(h) / W * 100).toFixed(2)}%">${hourLbl(h % 24)}</span>`);
+  const sub = !sendDay ? 'No sending today' : c.status !== 'active' ? 'Not sending' : !T.in_window ? (hour < s ? `Starts ${hourLbl(s)} PT` : 'Sending hours are over') : !target ? 'Limit reached' : ahead >= 0 ? `${f(ahead)} ahead of an even pace` : `${f(-ahead)} behind an even pace`;
+  return `<div class="dk-panel dk-pace">${dkHead('Today’s pace', `<span class="dk-sub">${A.esc(sub)}</span>`)}
+    <div class="dk-chart" role="img" aria-label="${A.esc(`${f(sent)} sent so far today, target ${f(target)} by ${hourLbl(e)} Pacific`)}">
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <defs><linearGradient id="dkarea" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".35"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+        <rect class="dk-win" x="${X(s)}" y="0" width="${(X(e) - X(s)).toFixed(1)}" height="${H}"/>
+        <g class="dk-grid">${grid}</g>
+        ${even ? `<path class="dk-even" d="${even}"/>` : ''}
+        ${area ? `<path class="dk-area" d="${area}"/>` : ''}${line ? `<path class="dk-line" d="${line}"/>` : ''}
+        ${nowIn ? `<line class="dk-now" x1="${X(hour)}" x2="${X(hour)}" y1="0" y2="${H}"/>` : ''}
+      </svg>
+      ${nowIn ? `<i class="dk-dot" style="left:${(X(hour) / W * 100).toFixed(2)}%;top:${(Y(sent) / H * 100).toFixed(2)}%"></i>` : ''}
+      <span class="dk-ymax num">${f(ymax)}</span>
+    </div>
+    <div class="dk-axis">${ticks.join('')}</div>
+    <div class="dk-legend"><span class="lg-sent">Sent <b class="num">${f(sent)}</b></span><span class="lg-even">Even pace to <b class="num">${f(target)}</b></span><span class="lg-win">Sending hours ${hourLbl(s)}–${hourLbl(e)} PT</span></div></div>`;
+}
+/** Each sender profile's sends today against its own daily limit: one glowing column per profile. */
+function profilesHTML(T) {
+  const ss = T.senders, full = ss.filter(x => x.sent >= x.cap).length, sent = ss.reduce((a, x) => a + x.sent, 0), cap = ss.reduce((a, x) => a + x.cap, 0), f = A.fmt;
+  const cols = ss.map(x => { const p = Math.min(1, x.sent / Math.max(1, x.cap)); return `<i class="${x.sent >= x.cap ? 'full' : ''}" title="${A.esc(`${x.name}: ${f(x.sent)} of ${f(x.cap)} today`)}"><u style="height:${(p * 100).toFixed(1)}%"></u></i>`; }).join('');
+  return `<div class="dk-panel dk-prof">${dkHead(`Profiles today`, `<span class="dk-sub num">${full ? `${f(full)} of ${f(ss.length)} at their limit` : `${f(ss.length)} profile${ss.length === 1 ? '' : 's'}`}</span>`)}
+    <div class="dk-cols ${ss.length > 24 ? 'dense' : ''}" role="img" aria-label="${A.esc(`${f(ss.length)} profiles sent ${f(sent)} of ${f(cap)} today${full ? `, ${f(full)} at their limit` : ''}`)}">${cols}</div>
+    <div class="dk-legend"><span class="lg-sent">Sent <b class="num">${f(sent)}</b> of ${f(cap)}</span>${full ? '<span class="lg-full">At limit</span>' : ''}<button class="linkbtn muted" data-o="limitsinfo">Each profile</button></div></div>`;
+}
+/** A/B variants: first messages sent and replies, per variant. Only for campaigns with more than one variant. */
+function variantsHTML(c) {
+  const vs = variantsOfC(c); if (vs.length < 2) return '';
+  const S = c.vstats || {}, f = A.fmt, max = Math.max(1, ...vs.map(v => (S[v.variant] || {}).sent || 0));
+  const anySent = vs.some(v => (S[v.variant] || {}).sent);
+  const best = anySent && (c.steps || []).length ? vs.map(v => ({ v: v.variant, r: (S[v.variant] || {}).sent ? (S[v.variant].replied || 0) / S[v.variant].sent : 0 })).sort((a, z) => z.r - a.r)[0] : null;
+  const row = v => { const st = S[v.variant] || {}, sent = st.sent || 0, rep = st.replied || 0;
+    return `<div class="dk-var ${best && best.r > 0 && best.v === v.variant ? 'lead' : ''}"><b class="dk-vl">${v.variant}</b><span class="dk-vn" title="${A.esc(v.subject || c.subject || '')}">${A.esc(v.subject || c.subject || 'No subject')}</span>
+      <div class="dk-kb"><i style="width:${(sent / max * 100).toFixed(1)}%"></i></div><span class="num dk-vs">${f(sent)} sent</span><span class="num dk-vr">${sent ? `${f(rep)} repl${rep === 1 ? 'y' : 'ies'} · ${(rep / sent * 100).toFixed(1)}%` : `${f(st.leads || 0)} leads`}</span></div>`; };
+  return `<div class="dk-panel dk-vars">${dkHead('Variants', `<span class="dk-sub">${best && best.r > 0 ? `Variant ${best.v} leads on replies` : `${vs.length} variants`}</span>`)}<div class="dk-varlist">${vs.map(row).join('')}</div></div>`;
 }
 function limitsInfoModal() {
   const c = curCampaign(), T = c && cp(c.id).today, f = A.fmt;

@@ -283,6 +283,7 @@ function render() {
   const [view, arg] = (location.hash || '#leads').slice(1).split('/');
   const v = V[view] ? view : 'leads';
   CURRENT_VIEW = v; CURRENT_ARG = arg;
+  document.body.dataset.view = v;   // pages can restyle the whole canvas (the campaign pages use the deck look)
   NAV_LAST[NAV_ACTIVE[v] || v] = location.hash || '#' + v;
   renderNav(NAV_ACTIVE[v] || v);
   $('#crumbs').innerHTML = `<span>Workspace</span><span>›</span>` + (CRUMBS[v] ? CRUMBS[v](arg) : `<b>${TITLES[v]}</b>`);
