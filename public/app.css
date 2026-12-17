@@ -1673,7 +1673,7 @@ input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.55;cursor:defa
 .hl-wrap:has(textarea.input) .hl-back{background:var(--surface)}
 
 /* Message variants */
-.vtabs{display:flex;gap:8px;padding:12px 20px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.vtabs{display:flex;flex-wrap:wrap;gap:8px;padding:12px 20px;border-bottom:1px solid var(--line)}   /* wraps: a campaign can have up to 26 variants */
 .vtabs::-webkit-scrollbar{display:none}
 .vtab{flex:none;display:flex;align-items:center;gap:10px;min-width:150px;padding:8px 12px 8px 8px;border-radius:10px;border:1px solid var(--line);background:var(--surface);text-align:left;cursor:pointer;transition:border-color .12s,background .12s,box-shadow .12s}
 .vtab:hover{border-color:color-mix(in srgb,var(--ink) 22%,var(--line))}

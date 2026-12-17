@@ -27,10 +27,10 @@ export function addBizDays(t, n) {
   }
   return d;
 }
-/* Message variants: A is the campaign's own subject, message and sender; B, C and D are extra versions of the first
-   message, each with its own sender profile. Unsent leads are spread evenly across the variants; a lead keeps its sender
+/* Message variants: A is the campaign's own subject, message and sender; B to Z are extra versions of the first
+   message, each with its own sender profile if you like. Unsent leads are spread evenly across the variants; a lead keeps its sender
    for its follow-ups. */
-const VLETTERS = ['B', 'C', 'D'];
+const VLETTERS = 'BCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');   // up to 26 versions of the first message
 async function variantsOf(env, cid) { return (await env.DB.prepare('SELECT * FROM campaign_variants WHERE campaign_id = ? ORDER BY variant').bind(cid).all()).results; }
 const variantOut = v => ({ variant: v.variant, subject: v.subject, message: v.message, sender_id: v.sender_id || null, msg_version: v.msg_version || 1 });
 /** The campaign's sender profiles, first one first: its sender_id, then extra_senders. */
@@ -395,7 +395,8 @@ function checkReady(c, vs = []) {
   if (str(c.message, 5000).length < 20) throw new HttpError(400, 'Write the message first.');
   for (const v of vs) if (str(v.message, 5000).length < 20) throw new HttpError(400, `Write the message for variant ${v.variant}, or remove that variant.`);
 }
-/** Replace the extra variants (B, C, D). Letters stay with their variant; a new one takes the first free letter. */
+/** Replace the extra variants (B to Z). Letters stay with their variant; a new one takes the first letter this campaign
+ *  has never used, so its results never mix with an old variant's sends (a letter is reused only once all 25 are taken). */
 export async function saveVariants(env, id, b) {
   const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
@@ -403,7 +404,8 @@ export async function saveVariants(env, id, b) {
   const inList_ = (Array.isArray(b.variants) ? b.variants : []).slice(0, VLETTERS.length);
   const keep = x => VLETTERS.includes(x.variant) && oldBy[x.variant];
   const used = new Set(inList_.filter(keep).map(x => x.variant));
-  const free = VLETTERS.filter(l => !used.has(l));
+  const hist = Object.fromEntries((await env.DB.prepare('SELECT variant, MAX(version) AS v FROM variant_messages WHERE campaign_id = ? GROUP BY variant').bind(id).all()).results.map(r => [r.variant, r.v]));
+  const unusedFree = VLETTERS.filter(l => !used.has(l) && !oldBy[l] && !(l in hist)), free = [...unusedFree, ...VLETTERS.filter(l => !used.has(l) && !unusedFree.includes(l))];
   const next = inList_.map(x => ({
     variant: keep(x) && used.delete(x.variant) ? x.variant : free.shift(),
     subject: str(x.subject, 200), message: String(x.message ?? '').slice(0, 5000), sender_id: +x.sender_id || null,
@@ -420,7 +422,8 @@ export async function saveVariants(env, id, b) {
     const o = oldBy[v.variant];
     if (o) stmts.push(env.DB.prepare('UPDATE campaign_variants SET subject = ?, message = ?, sender_id = ?, msg_version = ? WHERE campaign_id = ? AND variant = ?')
       .bind(v.subject, v.message, v.sender_id, (o.msg_version || 1) + (o.subject !== v.subject || o.message !== v.message ? 1 : 0), id, v.variant));
-    else stmts.push(env.DB.prepare('INSERT INTO campaign_variants (campaign_id, variant, subject, message, sender_id, msg_version) VALUES (?, ?, ?, ?, ?, 1)').bind(id, v.variant, v.subject, v.message, v.sender_id));
+    // A reused letter continues its version numbers, so the history of what went out under it stays right.
+    else stmts.push(env.DB.prepare('INSERT INTO campaign_variants (campaign_id, variant, subject, message, sender_id, msg_version) VALUES (?, ?, ?, ?, ?, ?)').bind(id, v.variant, v.subject, v.message, v.sender_id, (hist[v.variant] || 0) + 1));
   }
   if (stmts.length) await env.DB.batch(stmts);
   await env.DB.prepare('UPDATE campaigns SET updated_at = ? WHERE id = ?').bind(now(), id).run();

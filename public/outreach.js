@@ -55,7 +55,7 @@ const senderOf = c => OS.senders.find(s => s.id === c.sender_id);
 const campSenderIds = c => (c.senders && c.senders.length ? c.senders : c.sender_id ? [c.sender_id] : []);
 const sendersOf = c => campSenderIds(c).map(id => OS.senders.find(s => s.id === id)).filter(Boolean);
 /* Message variants: A is the campaign's own message; B–D are extra versions of the first message, each with a sender. */
-const MAX_VARIANTS = 4;
+const MAX_VARIANTS = 26;   // A to Z
 const variantsOfC = c => [{ variant: 'A', subject: c.subject, message: c.message, sender_id: c.sender_id }, ...(c.variants || [])];
 const vSender = (c, v) => OS.senders.find(s => s.id === ((v && v.sender_id) || c.sender_id));
 const itemSender = (it, c) => OS.senders.find(s => s.id === it.sender_id) || it.sender || (c && senderOf(c));   // the lead's own profile, even a removed one
@@ -531,13 +531,13 @@ function variantTabs(c) {
     return multi ? 'Not sent yet' : 'Main message';
   };
   return `<div class="vtabs" role="tablist" aria-label="Message variants">${vs.map(v => `<button class="vtab ${v.variant === cur.variant ? 'on' : ''}" role="tab" aria-selected="${v.variant === cur.variant}" data-vtab="${v.variant}"><i>${v.variant}</i><span><b>${A.esc(vWho(c, v))}</b><small>${stat(v)}</small></span></button>`).join('')}
-    ${vs.length < MAX_VARIANTS ? `<button class="vtab add" data-o="addvariant" title="Test another message or sender: leads are split evenly between variants">${A.ic('plus', 14)}<span><b>Add variant</b><small>${multi ? 'Up to 4' : 'A/B test'}</small></span></button>` : ''}</div>`;
+    ${vs.length < MAX_VARIANTS ? `<button class="vtab add" data-o="addvariant" title="Write another version of the message: leads are split evenly between all versions">${A.ic('plus', 14)}<span><b>Add variant</b><small>${multi ? `${vs.length} of ${MAX_VARIANTS}` : 'A/B test'}</small></span></button>` : ''}</div>`;
 }
 function messageTab(c) {
   const P = cp(c.id), v = curVar(c), isA = v.variant === 'A', multi = variantsOfC(c).length > 1;
   return `<div class="msgrid">
-    <div class="card"><div class="card-h varhead"><div><h3>Message${multi ? ` ${v.variant}` : ''}</h3><p>${multi ? 'Leads are split evenly between variants. Each lead’s follow-ups come from the same sender.' : 'Sent through each business’s contact form.'}</p></div>
-      <div class="st-head-r"><span class="help" id="m-save"></span>${isA ? '' : `<button class="iconbtn sm st-rm" data-o="rmvariant" title="Remove variant ${v.variant}" aria-label="Remove variant ${v.variant}">${A.ic('trash', 14)}</button>`}</div></div>
+    <div class="card"><div class="card-h varhead"><div><h3>Message${multi ? ` ${v.variant}` : ''}</h3><p>${multi ? `Leads are split evenly between the ${variantsOfC(c).length} variants, about 1 in ${variantsOfC(c).length} each. Each lead’s follow-ups come from the same sender.` : 'Sent through each business’s contact form.'}</p></div>
+      <div class="st-head-r"><span class="help" id="m-save"></span>${variantsOfC(c).length < MAX_VARIANTS ? `<button class="btn ghost sm" data-o="dupvariant" title="A new variant that starts as a copy of this one">${A.ic('copy', 13)}Duplicate</button>` : ''}${isA ? '' : `<button class="iconbtn sm st-rm" data-o="rmvariant" title="Remove variant ${v.variant}" aria-label="Remove variant ${v.variant}">${A.ic('trash', 14)}</button>`}</div></div>
       ${variantTabs(c)}
       <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
         ${isA && sendersOf(c).length > 1
@@ -614,6 +614,7 @@ async function variantOp(c, op, arg) {
   const P = cp(c.id), before = (c.variants || []).map(v => v.variant);
   let body;
   if (op === 'add') body = { variants: [...variantsBody(c).variants, { subject: '', message: c.message, sender_id: null }] };
+  else if (op === 'dup') { const v = curVar(c); body = { variants: [...variantsBody(c).variants, { subject: v.variant === 'A' ? '' : v.subject, message: v.message, sender_id: v.variant === 'A' ? null : v.sender_id }] }; }
   else if (op === 'remove') body = { variants: variantsBody(c).variants.filter(v => v.variant !== P.variant) };
   else if (op === 'sender') {
     if (P.variant === 'A') { await saveSetting(c, { sender_id: arg }); A.$('#c-tab').innerHTML = tabHTML(curCampaign()); renderPreview(curCampaign()); return; }
@@ -621,10 +622,10 @@ async function variantOp(c, op, arg) {
   }
   try {
     const r = await A.api('PUT', `/api/campaigns/${c.id}/variants`, body); upsertCampaign(r.campaign);
-    if (op === 'add') P.variant = (r.campaign.variants.find(v => !before.includes(v.variant)) || {}).variant || 'A';
+    if (op === 'add' || op === 'dup') P.variant = (r.campaign.variants.find(v => !before.includes(v.variant)) || {}).variant || 'A';
     if (op === 'remove') { A.toast(`Variant ${P.variant} removed. Its leads moved to the other variants.`); P.variant = 'A'; }
     refreshCampaignChrome(r.campaign); A.$('#c-tab').innerHTML = tabHTML(r.campaign); renderPreview(r.campaign);
-    if (op === 'add') setTimeout(() => A.$('#m-body')?.focus(), 0);
+    if (op === 'add' || op === 'dup') setTimeout(() => A.$('#m-body')?.focus(), 0);
     if (op === 'sender') savedMark('#m-save');
   } catch (e) { A.toast(e.message, 'alert'); }
 }
@@ -1931,6 +1932,7 @@ async function onClick(e) {
       senderDrawer(nb, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { senders: [...campSenderIds(c), s.id] }).then(() => A.render())) : null); break;
     }
     case 'addvariant': await variantOp(c, 'add'); break;
+    case 'dupvariant': await variantOp(c, 'dup'); break;
     case 'limitsinfo': limitsInfoModal(); break;
     case 'editallbiz': editAllModal(+b.dataset.bid); break;
     case 'spclear': SP.q = ''; SP.biz = 'all'; SP.show = 'all'; spRefresh(); break;

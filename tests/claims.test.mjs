@@ -68,3 +68,23 @@ test('a send that never got going does not block the next one or show as the cur
   assert.equal(got.job.total, 5);
   assert.equal((await (await getCampaign(env, c.id)).json()).campaign.job.total, 5);
 });
+
+test('up to 26 variants, sent evenly; a removed letter is not reused for a new variant', async () => {
+  const { db, env } = setup({ profiles: 3, leads: 120 });
+  const msg = 'Hi there, a quick idea for your website and the calls you get.';
+  const c = (await (await saveCampaign(env, { name: 'Many', subject: 'Hello', message: msg, senders: [1, 2, 3] })).json()).campaign;
+  const many = n => Array.from({ length: n }, (_, i) => ({ subject: '', message: `${msg} Version ${i}.` }));
+  let got = (await (await saveVariants(env, c.id, { variants: many(40) })).json()).campaign;
+  assert.equal(got.variants.length, 25, 'B to Z');
+  got = (await (await saveVariants(env, c.id, { variants: many(11) })).json()).campaign;
+  assert.deepEqual(got.variants.map(v => v.variant).join(''), 'BCDEFGHIJKL');
+  await addLeads(env, c.id, { ids: Array.from({ length: 120 }, (_, i) => i + 1) });
+  await runCampaign(env, c.id, { mode: 'send', count: 120 });
+  const per = rows(db, "SELECT COALESCE(variant, 'A') v, COUNT(*) n FROM outreach WHERE status = 'sending' GROUP BY 1").map(r => r.n);
+  assert.equal(per.length, 12);
+  assert.ok(per.every(n => n === 10), per.join(','));
+  // Remove C, add one: the new variant takes M (never used here), not C, whose sends keep their own results.
+  const vs = got.variants.filter(v => v.variant !== 'C').map(v => ({ variant: v.variant, subject: v.subject, message: v.message }));
+  got = (await (await saveVariants(env, c.id, { variants: [...vs, { subject: '', message: `${msg} New.` }] })).json()).campaign;
+  assert.deepEqual(got.variants.map(v => v.variant).join(''), 'BDEFGHIJKLM');
+});
