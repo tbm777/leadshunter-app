@@ -325,7 +325,7 @@ async function loadToday(id) {
   const c = OS.campaigns.find(x => x.id === id), el = A.$('#c-over');
   if (c && el && +A.currentArg() === id) el.innerHTML = overviewHTML(c);
 }
-/** The campaign at a glance, as a mission-control deck: the status of every lead around a core ring, today's sending on
+/** The campaign at a glance, as a dashboard: the status of every lead around a core ring, today's sending on
  *  the right, and below them today's pace, each profile's load and how each variant does. Everything comes from what the
  *  page already loads (the campaign, its Today numbers): the deck adds no request and no database read. */
 function overviewHTML(c) {
@@ -339,8 +339,6 @@ function overviewHTML(c) {
     ${row2.length ? `<div class="dk-row2 ${row2.length === 1 ? 'one' : ''}">${row2.join('')}</div>` : ''}
     ${vars}</section>`;
 }
-// A rotating part keeps its place when the deck redraws (every few seconds while sending): start it part way through.
-const spinAt = sec => `animation-delay:-${((Date.now() / 1000) % sec).toFixed(2)}s`;
 const pctOf = (v, tot) => tot ? Math.round(v / tot * 100) : 0;
 const dkHead = (k, extra = '') => `<div class="dk-h"><span class="dk-k">${k}</span>${extra}</div>`;
 /** Left: where every lead stands, one row each. */
@@ -368,17 +366,12 @@ function coreHTML(c) {
   return `<div class="dk-panel dk-core ${sending ? 'is-live' : ''}">
     <div class="dk-ringwrap" role="img" aria-label="${A.esc(label)}">
       <svg class="dk-ring" viewBox="0 0 240 240" aria-hidden="true">
-        <defs><radialGradient id="dkglow" cx="50%" cy="50%" r="50%"><stop offset="55%" stop-color="var(--accent)" stop-opacity=".16"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/></radialGradient></defs>
-        <circle cx="120" cy="120" r="118" fill="url(#dkglow)"/>
-        <circle class="dk-ticks" cx="120" cy="120" r="112" stroke-dasharray="1.4 10.33"/>
-        <g class="dk-orbit" style="${spinAt(40)}"><circle cx="120" cy="120" r="101" stroke-dasharray="46 14 8 14 120 22 4 22"/></g>
-        <g class="dk-orbit rev" style="${spinAt(26)}"><circle cx="120" cy="120" r="66" stroke-dasharray="3 7"/></g>
+        <circle class="dk-ticks" cx="120" cy="120" r="108" stroke-dasharray="1.2 10.11"/>
         <g transform="rotate(-90 120 120)"><circle class="dk-track" cx="120" cy="120" r="${R}"/>${arcs}</g>
         <circle class="dk-inner" cx="120" cy="120" r="72"/>
       </svg>
       <div class="dk-mid">${tot ? `<b class="dk-pct num">${pctOf(done, tot)}<small>%</small></b><span>contacted</span><em class="num">${f(done)} / ${f(tot)}</em>` : `<b class="dk-pct">0</b><span>No leads yet</span>`}</div>
     </div>
-    <div class="dk-base" aria-hidden="true"></div>
     <div class="dk-state"><i></i>${A.esc(state)}</div>
     ${tot ? '' : `<button class="btn sm" data-o="addleads">${A.ic('plus', 13)}Add leads</button>`}</div>`;
 }
@@ -390,7 +383,7 @@ function doneByLbl(at) {
   if (day(at) === day(Date.now() + 864e5)) return `tomorrow ${time}`;
   return `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`;
 }
-/** A 270° gauge: the share of a limit used, with a glowing tip. */
+/** A 270° gauge: the share of a limit used. */
 function gaugeSVG(pct, warn) {
   const a1 = -135 + 270 * Math.min(1, Math.max(0, pct)), track = arcPath(80, 80, 64, -135, 135);
   return `<svg class="dk-gauge ${warn ? 'warn' : ''}" viewBox="0 0 160 160" aria-hidden="true"><path class="dk-gt" d="${track}"/><path class="dk-gticks" d="${arcPath(80, 80, 74, -135, 135)}"/>
@@ -453,7 +446,7 @@ function paceHTML(c, T) {
     <div class="dk-axis">${ticks.join('')}</div>
     <div class="dk-legend"><span class="lg-sent">Sent <b class="num">${f(sent)}</b></span><span class="lg-even">Even pace to <b class="num">${f(target)}</b></span><span class="lg-win">Sending hours ${hourLbl(s)}–${hourLbl(e)} PT</span></div></div>`;
 }
-/** Each sender profile's sends today against its own daily limit: one glowing column per profile. */
+/** Each sender profile's sends today against its own daily limit: one column per profile. */
 function profilesHTML(T) {
   const ss = T.senders, full = ss.filter(x => x.sent >= x.cap).length, sent = ss.reduce((a, x) => a + x.sent, 0), cap = ss.reduce((a, x) => a + x.cap, 0), f = A.fmt;
   const cols = ss.map(x => { const p = Math.min(1, x.sent / Math.max(1, x.cap)); return `<i class="${x.sent >= x.cap ? 'full' : ''}" title="${A.esc(`${x.name}: ${f(x.sent)} of ${f(x.cap)} today`)}"><u style="height:${(p * 100).toFixed(1)}%"></u></i>`; }).join('');
