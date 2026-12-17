@@ -158,9 +158,22 @@ export async function runOutreach({ api, JOB, log, isCancelled }) {
     tally[r.status] = (tally[r.status] || 0) + 1;
     await report(item.oid, r);
   };
+  // Spread pace: the forms start one by one over the next few minutes, at uneven gaps, the way people fill forms, not in a
+  // burst. Each start takes the next slot before it waits, so lanes working at once never share one.
+  const gap = !dryRun && +data.spread_ms > 0 ? +data.spread_ms / items.length : 0;
+  let nextAt = Date.now();
+  const gate = async () => {
+    if (!gap) return;
+    const at = nextAt; nextAt = Math.max(nextAt, Date.now()) + gap * (0.4 + Math.random() * 1.2);
+    while (Date.now() < at && !stop && !isCancelled()) await new Promise(r => setTimeout(r, Math.min(1000, at - Date.now())));
+  };
   const lanes = (list, retry) => Promise.all(Array.from({ length: Math.min(CONCURRENCY, list.length) }, async () => {
-    while (list.length && !stop && !isCancelled()) await work(list.shift(), retry);
+    while (list.length && !stop && !isCancelled()) {
+      if (!retry) { await gate(); if (stop || isCancelled() || !list.length) break; }
+      await work(list.shift(), retry);
+    }
   }));
+  if (gap) log(`Spreading the forms over about ${Math.round(+data.spread_ms / 60e3)} minutes.`);
   await lanes(items, false);
   if (retries.length) { log(`Trying ${retries.length} busy site${retries.length === 1 ? '' : 's'} once more.`); await lanes(retries, true); }
   // Anything still held (the run was stopped before its second try): save the first result.

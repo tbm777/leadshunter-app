@@ -167,7 +167,7 @@ function campaignOut(c, counts = {}, today = 0, job = null, steps = [], seq = {}
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   return {
     id: c.id, name: c.name, sender_id: c.sender_id, senders: campSenders(c), subject: c.subject, message: c.message, file_template: c.file_template,
-    daily_limit: c.daily_limit, window_start: c.window_start, window_end: c.window_end, weekdays: c.weekdays, status: c.status, mode: c.mode || 'auto', pace: c.pace === 'spread' ? 'spread' : 'fast', start_at: c.start_at || null, msg_version: c.msg_version || 1,
+    daily_limit: c.daily_limit, window_start: c.window_start, window_end: c.window_end, weekdays: c.weekdays, status: c.status, mode: c.mode || 'auto', pace: c.pace === 'fast' ? 'fast' : 'spread', start_at: c.start_at || null, msg_version: c.msg_version || 1,
     created_at: c.created_at, updated_at: c.updated_at, today, job,
     counts: { total, queued: n('queued'), sending: n('sending'), sent: n('sent'), submitted: n('submitted'), sent_manual: n('sent_manual'), manual: n('manual'), failed: n('failed'), skipped: n('skipped'), scheduled: seq.sched || 0, replied: seq.replied || 0, to_review: seq.to_review || 0 },
     steps: steps.map(stepOut),
@@ -325,7 +325,7 @@ export async function saveCampaign(env, b, id) {
     subject: b.subject !== undefined ? str(b.subject, 200) : cur?.subject ?? '', message: b.message !== undefined ? String(b.message ?? '').slice(0, 5000) : cur?.message ?? '',
     file_template: TEMPLATES.includes(b.file_template) ? b.file_template : cur?.file_template || 'bat-marketing',
     mode: ['auto', 'manual'].includes(b.mode) ? b.mode : cur?.mode || 'auto',
-    pace: ['fast', 'spread'].includes(b.pace) ? b.pace : cur?.pace || 'fast',   // fast: as soon as the limits allow; spread: evenly through the sending hours
+    pace: ['fast', 'spread'].includes(b.pace) ? b.pace : cur?.pace || 'spread',   // spread (default): evenly through the sending hours; fast: as soon as the limits allow
     daily_limit: b.daily_limit !== undefined ? (+b.daily_limit > 0 ? Math.min(10000, Math.floor(+b.daily_limit)) : 0) : cur?.daily_limit ?? 0,   // 0 = automatic (its profiles' total)
     window_start: b.window_start !== undefined ? Math.max(0, Math.min(23, Math.floor(+b.window_start))) : cur?.window_start ?? 8,
     window_end: b.window_end !== undefined ? Math.max(1, Math.min(24, Math.floor(+b.window_end))) : cur?.window_end ?? 18,
@@ -589,7 +589,7 @@ export async function duplicateCampaign(env, id, b) {
   const cs = campSenders(c), live = cs.length ? (await env.DB.prepare('SELECT id FROM senders WHERE archived = 0 AND id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(cs)).all()).results.map(r => r.id) : [];
   const ss = cs.filter(x => live.includes(x));   // archived profiles aren't copied
   const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, extra_senders, subject, message, file_template, mode, pace, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, ss[0] ?? null, ss.slice(1).join(',') || null, c.subject, c.message, c.file_template, c.mode || 'auto', c.pace || 'fast', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, ss[0] ?? null, ss.slice(1).join(',') || null, c.subject, c.message, c.file_template, c.mode || 'auto', c.pace || 'spread', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
   await env.DB.batch([
     env.DB.prepare('INSERT INTO campaign_steps (campaign_id, step, channel, delay_days, subject, message) SELECT ?, step, channel, delay_days, subject, message FROM campaign_steps WHERE campaign_id = ?').bind(nc.id, id),
     env.DB.prepare('INSERT INTO campaign_variants (campaign_id, variant, subject, message, sender_id, msg_version) SELECT ?, variant, subject, message, sender_id, 1 FROM campaign_variants WHERE campaign_id = ?').bind(nc.id, id),
@@ -1194,8 +1194,8 @@ async function tickCampaign(env, c) {
   if (!(await env.DB.prepare('SELECT 1 FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) return null;   // its profile was removed: pick another in Settings
   const L = await limitsFor(env, c), t = ptNow();
   const room = Math.max(0, Math.min(L.campaignLeft, L.senderLeft, L.toolLeft));
-  // Fast (default): send everything the limits allow today, right away. Spread: evenly across the sending hours.
-  const n = c.pace === 'spread'
+  // Spread (default): evenly across the sending hours. Fast: everything the limits allow today, right away.
+  const n = c.pace !== 'fast'
     ? allowedNow({ pace: paceAllowance({ limit: Math.min(L.campaignCap, L.campSent + room), sent: L.campSent, startH: c.window_start, endH: c.window_end, nowH: t.hour + t.minute / 60 }), campaignLeft: L.campaignLeft, senderLeft: L.senderLeft, toolLeft: L.toolLeft })
     : room;
   if (n <= 0) return null;
@@ -1273,6 +1273,8 @@ export async function runnerItems(env, s, params) {
   const sids = [...new Set([c.sender_id, ...r.results.map(x => x.sender_id).filter(Boolean)])];
   const senders = {}; for (const x of (await env.DB.prepare('SELECT * FROM senders WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(sids)).all()).results) senders[x.id] = senderOut(x);
   return json({
+    // Spread pace: the runner starts its forms one by one over 7 minutes (a run starts every 10 minutes at most).
+    spread_ms: params.mode !== 'test' && c.pace !== 'fast' ? 7 * 60e3 : 0,
     mode: params.mode, campaign: { id: c.id, subject: c.subject, message: c.message, file_template: c.file_template,
       steps: Object.fromEntries((await stepsOf(env, c.id)).map(x => [x.step, { subject: x.subject || c.subject, message: x.message }])) },
     sender: senderOut(sender), senders,

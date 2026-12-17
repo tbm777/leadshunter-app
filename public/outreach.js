@@ -172,12 +172,12 @@ function emptyCampaigns() {
     <div class="osteps">${step(1, 'Sender profile', 'Your name, email and phone for the forms.', !OS.senders.length)}${step(2, 'Write the message', 'Subject and message, with the company name filled in.', OS.senders.length)}${step(3, 'Add leads and start', 'Pick leads on the Leads page, test, then start.', false)}</div>
     <div class="row" style="justify-content:center;padding:0 0 28px">${OS.senders.length ? `<button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button>` : `<button class="btn primary" data-o="newsender">${A.ic('plus')}Create sender profile</button>`}</div></div>`;
 }
-/** Fast: everything the limits allow goes out as soon as it can. Spread: evenly through the sending hours. */
-const PACE_HELP = { fast: 'Within the sending hours, the day’s forms go out right away, several robots at once.', spread: 'The same number of forms, spread evenly across the sending hours.' };
+/** Spread (the default): evenly through the sending hours, one form at a time at uneven gaps. Fast: everything at once. */
+const PACE_HELP = { spread: 'Recommended. Forms go out evenly across the sending hours, one at a time with uneven gaps, so the traffic looks like people filling forms and is less likely to be flagged as spam.', fast: 'The day’s forms go out right away, many robots at once. Bursts like this are more likely to be blocked by spam filters.' };
 /** Plain-English plan for "Spread through the day", from the same math as src/pacing.js (checked every 10 min, sends once 5+ are due). */
 function spreadPlan(limit, startH, endH) {
   const span = endH - startH, slots = Math.round(span * 6);
-  const head = 'Spread: every 10 minutes the app checks how many forms should be out by now, and starts the robot once 5 or more are due. If it falls behind, the next start catches up. ';
+  const head = 'Spread: every 10 minutes the app checks how many forms should be out by now and starts the robot once 5 or more are due. The robot then sends them one at a time over the next few minutes, at uneven gaps. If it falls behind, the next start catches up. ';
   if (!(span > 0) || !(limit > 0)) return head;
   const starts = Math.max(1, Math.min(slots, Math.floor(limit / 5) || 1)), per = Math.ceil(limit / starts), gap = span * 60 / starts;
   const every = gap <= 10 ? 'every 10 minutes' : `about every ${gap >= 60 ? `${Math.floor(gap / 60)}h${Math.round(gap % 60) ? ` ${Math.round(gap % 60)}m` : ''}` : `${Math.round(gap)} min`}`;
@@ -185,8 +185,8 @@ function spreadPlan(limit, startH, endH) {
 }
 const paceTip = c => { const t = spreadPlan(+c.daily_limit > 0 ? +c.daily_limit : autoCap(campSenderIds(c)), c.window_start, c.window_end); return `<span class="finfo" id="pace-tip" tabindex="0" role="img" aria-label="${A.esc(t)}" title="${A.esc(t)}">?</span>`; };
 function paceOpts(cur) {
-  cur = cur === 'spread' ? 'spread' : 'fast';
-  return `<div class="acseg" role="radiogroup" aria-label="Pace">${[['fast', 'As fast as possible'], ['spread', 'Spread through the day']].map(([v, l]) => `<label class="${cur === v ? 'on' : ''}"><input type="radio" name="pace" value="${v}" ${cur === v ? 'checked' : ''}>${l}</label>`).join('')}</div><span class="help" id="pace-help">${PACE_HELP[cur]}</span>`;
+  cur = cur === 'fast' ? 'fast' : 'spread';
+  return `<div class="acseg" role="radiogroup" aria-label="Pace">${[['spread', 'Spread through the day'], ['fast', 'As fast as possible']].map(([v, l]) => `<label class="${cur === v ? 'on' : ''}"><input type="radio" name="pace" value="${v}" ${cur === v ? 'checked' : ''}>${l}</label>`).join('')}</div><span class="help" id="pace-help">${PACE_HELP[cur]}</span>`;
 }
 function modeOpts(cur, name) {
   return `<div class="modeopts">${[['auto', 'Automatic', 'The robot sends each form. CAPTCHAs come to you.'], ['manual', 'Manual', 'You send each one from the Manual queue.']].map(([v, t, d]) => `<label class="opt sm ${cur === v ? 'on' : ''}"><input type="radio" name="${name}" value="${v}" ${cur === v ? 'checked' : ''}><div><b>${t}</b><span>${d}</span></div></label>`).join('')}</div>`;
@@ -344,17 +344,25 @@ function overviewHTML(c) {
     : `<div class="cov-main"><div class="cov-k">Progress</div><div class="cov-big"><span>No leads yet.</span></div><button class="btn sm" data-o="addleads">${A.ic('plus', 13)}Add leads</button></div>`;
   return `<div class="card cover">${main}${coverSide(c)}</div>`;
 }
+/** When the last waiting leads should be out (the end of that day's sending hours), in your own time: "today 7 AM",
+ *  "tomorrow 7 AM" or "Fri, Dec 18, 7 AM". The sending hours are Pacific, so the day can differ from Pacific's. */
+function finishLbl(at) {
+  const d = new Date(at), day = x => new Date(x).toDateString(), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (day(at) === day(Date.now())) return `today ${time}`;
+  if (day(at) === day(Date.now() + 864e5)) return `tomorrow ${time}`;
+  return `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`;
+}
 /** Right side: what goes out today, the daily limit and how it's set, and when the waiting leads should be done. */
 function coverSide(c) {
   const T = cp(c.id).today, f = A.fmt;
   if ((c.mode || 'auto') === 'manual') return `<div class="cov-side"><div class="cov-k">Today</div><div class="cov-big"><b class="num">${f(c.today)}</b><span>sent by you</span></div>
     <p class="cov-note">You send each form from the Manual queue. ${c.counts.manual ? `${f(c.counts.manual)} waiting.` : 'Nothing waiting.'}</p></div>`;
-  const cap = T ? T.daily_limit : campCap(c), sent = T ? T.campaign_sent : c.today, pct = Math.min(100, sent / Math.max(1, cap) * 100);
+  const cap = T ? T.daily_limit : campCap(c), sent = c.today, pct = Math.min(100, sent / Math.max(1, cap) * 100);
   const auto = !(+c.daily_limit > 0);
   const note = c.status === 'draft' ? 'Sends once you start the campaign.' : c.status === 'paused' ? 'Paused. Nothing goes out until you resume.'
     : !T ? '' : T.can_today === 0 ? (T.limit_by === 'campaign' ? 'Today’s limit is reached. More tomorrow.' : T.limit_by === 'tool' ? 'The daily limit for all campaigns is reached.' : 'Its profiles have sent their daily limit.')
     : !T.in_window ? `${f(T.can_today)} more can go out in the next sending hours.` : `${f(T.can_today)} more can go out today${T.limit_by === 'senders' ? ' (profiles’ limit)' : T.limit_by === 'tool' ? ' (all campaigns limit)' : ''}.`;
-  const when = T && T.queued ? (c.status === 'active' && T.finish ? `Done around <b>${new Date(T.finish + 12 * 36e5).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/Los_Angeles' })}</b>` : `About <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> for ${f(T.queued)} waiting`) : '';
+  const when = T && T.queued ? (c.status === 'active' && T.finish ? `Done by <b>${finishLbl(T.finish + (T.window_end || 24) * 36e5)}</b>` : `About <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> for ${f(T.queued)} waiting`) : '';
   return `<div class="cov-side"><div class="cov-k">Today</div>
     <div class="cov-big"><b class="num">${f(sent)}</b><span>of ${f(cap)} sent</span></div>
     <div class="cov-meter"><i style="width:${pct.toFixed(1)}%"></i></div>
@@ -375,7 +383,7 @@ function limitsInfoModal() {
       <div><b>1. Each sender profile</b><span>Sends up to its own daily limit, 40 by default, counted across every campaign it’s in. Change it on Sender profiles.</span></div>
       <div><b>2. The campaign</b><span>Automatic by default: the total of its profiles’ limits, so adding a profile raises it. Set your own number in the campaign’s Settings.</span></div>
       <div><b>3. All campaigns together</b><span>A safety net for the whole tool. Change it on the Campaigns page.</span></div>
-      <div><b>Timing</b><span>Fast (the default): within the sending hours, everything today's limits allow goes out right away, split across several robots working at once. About 400 forms take 10 minutes. Spread: the same number, evenly through the sending hours. Change it in the campaign’s Settings.</span></div>
+      <div><b>Timing</b><span>Spread (the default): today’s forms go out evenly through the sending hours, one at a time at uneven gaps, so the traffic looks natural. Fast: everything today's limits allow goes out right away, several robots at once (about 400 forms in 10 minutes), which spam filters are more likely to block. Change it in the campaign’s Settings.</span></div>
     </div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn primary" data-act="close">Got it</button></div></div></div>`;
 }
@@ -743,7 +751,13 @@ async function refreshCampaign(id, { items = true } = {}) {
     stopPoll(); loadItems(id); loadBatches(id); A.sync(); loadOutreach(); loadToday(id);
     A.toast(c.job.status === 'failed' ? 'The run failed. See the banner for details.' : c.job.mode === 'test' ? 'Test run finished. Nothing was sent.' : `Run finished: ${contacted(c)} sent in total`, c.job.status === 'failed' ? 'alert' : 'check');
   }
-  if (jobActive(c.job) && !pollT) pollT = setInterval(() => { if (!document.hidden) refreshCampaign(id).catch(() => {}); }, 8000);   // no polling while the tab is in the background
+  // Today's numbers follow the sends: read them again when the count moves (at most once a minute).
+  if (c.today !== P.prevToday && Date.now() - (P.todayAt || 0) > 60e3) { P.prevToday = c.today; P.todayAt = Date.now(); loadToday(id); }
+  // Every 8 seconds while a run sends; every 30 while an automatic campaign is live between runs, so a new run (one every
+  // 10 minutes when sends are spread through the day) shows without reloading. No polling while the tab is in the background.
+  const every = jobActive(c.job) ? 8000 : c.status === 'active' && (c.mode || 'auto') !== 'manual' ? 30000 : 0;
+  if (every !== P.pollEvery) { stopPoll(); P.pollEvery = 0; }
+  if (every && !pollT) { P.pollEvery = every; pollT = setInterval(() => { if (!document.hidden) refreshCampaign(id).catch(() => {}); }, every); }
   return c;
 }
 function mountCampaign(arg) {
@@ -2146,7 +2160,7 @@ function startModal(c) {
   const tile = (ic, label, value, sub) => `<div class="stm-t"><span class="stm-ic">${A.ic(ic, 15)}</span><div><span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal stm" data-stop role="dialog" aria-label="Start campaign">
     <div class="stm-hero"><button class="btn ghost sm stm-x" data-act="close" aria-label="Close">${A.ic('x')}</button><span class="stm-badge">${A.ic('play', 16)}</span><h2>Ready to start “${A.esc(c.name)}”</h2>
-      <p>${queued ? `${A.fmt(queued)} lead${queued === 1 ? '' : 's'} will get your message${c.pace === 'spread' ? ', spread across your sending hours' : ', as fast as your daily limits allow'}.` : 'No leads are waiting yet. Leads you add later go out on this schedule.'}</p></div>
+      <p>${queued ? `${A.fmt(queued)} lead${queued === 1 ? '' : 's'} will get your message${c.pace === 'fast' ? ', as fast as your daily limits allow' : ', spread across your sending hours'}.` : 'No leads are waiting yet. Leads you add later go out on this schedule.'}</p></div>
     <div class="stm-b">
       <div class="stm-grid">
         ${tile('campaigns', 'Leads waiting', A.fmt(queued), (c.variants || []).length ? `${1 + c.variants.length} message variants` : '')}
