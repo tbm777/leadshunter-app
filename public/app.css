@@ -2275,3 +2275,17 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 @media (max-width:960px){.ek-pill{min-height:40px;font-size:13.5px}}
 .xm-name{max-width:100%}
 .xm-name .input{flex:1;width:auto;min-width:0}
+/* Sender profiles: field checks, Duplicate, and adding several people at once */
+.ferr{font-size:12px;color:var(--bad);min-height:0}
+.ferr:empty{display:none}
+.input.bad,.aprow.bad .input{border-color:color-mix(in srgb,var(--bad) 60%,var(--line))}
+.aprow.bad .input:focus,.input.bad:focus{box-shadow:0 0 0 3px color-mix(in srgb,var(--bad) 18%,transparent)}
+.sp-dup{display:inline-flex;align-items:center;border:0;background:none;color:var(--faint);padding:0 6px 0 0;margin-right:4px;border-right:1px solid var(--line);cursor:pointer}
+.sp-dup:hover{color:var(--ink)}
+.modal.apm{width:min(760px,100%)}
+.aphead,.aprow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.3fr) 32px;gap:8px;align-items:center}
+.aphead{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);font-weight:600;margin-bottom:-6px}
+#ap-rows{display:flex;flex-direction:column;gap:8px}
+.aprow .aperr{grid-column:1/-1;margin-top:-2px}
+.aprm{opacity:.5}.aprow:hover .aprm,.aprm:focus{opacity:1}
+@media (max-width:640px){.aphead{display:none}.aprow{grid-template-columns:1fr 1fr 32px}.aprow [data-apk="name"]{grid-column:1/-1}}

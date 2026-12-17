@@ -11,6 +11,7 @@ import { render as renderBat, ASSETS } from './shared/templates/bat-marketing.js
 import { render as renderPlain } from './shared/templates/plain.js';
 import { dropZone, folderName, MERGE_MS } from './shared/playbook.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
+import { normPhone, normEmail, splitName, senderErrors } from './shared/senders.js';
 
 let A;                       // helpers from app.js
 const OS = { loaded: false, senders: [], campaigns: [], manual: 0 };
@@ -347,7 +348,7 @@ function overviewHTML(c) {
 }
 /** When the last waiting leads should be out (the end of that day's sending hours), in your own time: "today 7 AM",
  *  "tomorrow 7 AM" or "Fri, Dec 18, 7 AM". The sending hours are Pacific, so the day can differ from Pacific's. */
-function finishLbl(at) {
+function doneByLbl(at) {
   const d = new Date(at), day = x => new Date(x).toDateString(), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   if (day(at) === day(Date.now())) return `today ${time}`;
   if (day(at) === day(Date.now() + 864e5)) return `tomorrow ${time}`;
@@ -363,7 +364,7 @@ function coverSide(c) {
   const note = c.status === 'draft' ? 'Sends once you start the campaign.' : c.status === 'paused' ? 'Paused. Nothing goes out until you resume.'
     : !T ? '' : T.can_today === 0 ? (T.limit_by === 'campaign' ? 'Today’s limit is reached. More tomorrow.' : T.limit_by === 'tool' ? 'The daily limit for all campaigns is reached.' : 'Its profiles have sent their daily limit.')
     : !T.in_window ? `${f(T.can_today)} more can go out in the next sending hours.` : `${f(T.can_today)} more can go out today${T.limit_by === 'senders' ? ' (profiles’ limit)' : T.limit_by === 'tool' ? ' (all campaigns limit)' : ''}.`;
-  const when = T && T.queued ? (c.status === 'active' && T.finish ? `Done by <b>${finishLbl(T.finish + (T.window_end || 24) * 36e5)}</b>` : `About <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> for ${f(T.queued)} waiting`) : '';
+  const when = T && T.queued ? (c.status === 'active' && T.finish ? `Done by <b>${doneByLbl(T.finish + (T.window_end || 24) * 36e5)}</b>` : `About <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> for ${f(T.queued)} waiting`) : '';
   return `<div class="cov-side"><div class="cov-k">Today</div>
     <div class="cov-big"><b class="num">${f(sent)}</b><span>of ${f(cap)} sent</span></div>
     <div class="cov-meter"><i style="width:${pct.toFixed(1)}%"></i></div>
@@ -1710,10 +1711,10 @@ function spList() {
       <span class="spcb ${SP.sel.has(s.id) ? 'on' : ''}" data-spsel="${s.id}" role="checkbox" aria-checked="${SP.sel.has(s.id)}" aria-label="Select ${A.esc(s.label)}" title="Select"><i>${A.ic('check', 12)}</i></span>
       <span class="spc-av">${A.esc(initials(s))}</span>
       <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc(s.email)}</small></span>
-      <span class="sprow-c">${fakePhone(s.phone) ? `<span class="sp-fake" title="555-01xx numbers are placeholders. Set the real phone (Edit all sets it on every profile of this business)">${A.ic('alert', 12)}Placeholder phone</span>` : `<span>${A.ic('phone', 13)}${A.esc(s.phone)}</span>`}</span>
+      <span class="sprow-c">${normPhone(s.phone).error ? `<span class="sp-fake" title="${A.esc(normPhone(s.phone).error)} Edit the profile to fix it.">${A.ic('alert', 12)}Check phone: ${A.esc(s.phone || 'none')}</span>` : fakePhone(s.phone) ? `<span class="sp-fake" title="555-01xx numbers are placeholders. Set the real phone (Edit all sets it on every profile of this business)">${A.ic('alert', 12)}Placeholder phone</span>` : `<span>${A.ic('phone', 13)}${A.esc(s.phone)}</span>`}</span>
       <span class="sprow-l">${A.fmt(L ? L.today : 0)} of ${A.fmt(profCap(s))} today</span>
       <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
-      <span class="sprow-e">${A.ic('edit', 13)}Edit</span></div>`;
+      <span class="sprow-e"><button class="sp-dup" data-o="dupsender" data-sid="${s.id}" title="Duplicate: a new profile with the same business details" aria-label="Duplicate ${A.esc(s.label || name)}">${A.ic('copy', 13)}</button>${A.ic('edit', 13)}Edit</span></div>`;
   };
   const groups = byBusiness(OS.senders, 'Other profiles');
   if (!groups.length) return `<div class="card"><div class="empty"><b>Start with your business</b>Add the business you do outreach for, then the people who send for it.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div></div>`;
@@ -1724,7 +1725,7 @@ function spList() {
     return `<section class="bizsec ${folded ? 'folded' : ''}">
     <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}${q ? ` · ${shown.length} match${shown.length === 1 ? '' : 'es'}` : ''}` : 'No profiles yet'}</span></span></button>
       ${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}
-      <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button><button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button><button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
+      <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button><button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button><button class="btn sm ghost" data-o="addpeople" data-bid="${g.id}" title="Type each person's name and phone, press Enter for the next one">${A.ic('plus', 13)}Add several</button><button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
     ${folded ? '' : shown.length ? `<div class="card sprows">${vis.map(row).join('')}${vis.length < shown.length ? `<button class="sp-more" data-spopen="${k}">Show all ${A.fmt(shown.length)} profiles</button>` : ''}</div>` : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`;
   }).join('');
   return out || `<div class="card"><div class="empty"><b>No profiles match these filters</b><button class="linkbtn" data-o="spclear">Clear filters</button></div></div>`;
@@ -1744,7 +1745,7 @@ function editAllModal(bid) {
 }
 async function editAllSave(bid) {
   const b = {}, v = id => A.$(id).value.trim();
-  if (v('#ea-phone')) b.phone = v('#ea-phone'); if (v('#ea-max')) b.daily_max = +v('#ea-max'); if (v('#ea-company')) b.company = v('#ea-company'); if (v('#ea-website')) b.website = v('#ea-website');
+  if (v('#ea-phone')) { const r = normPhone(v('#ea-phone')); if (r.error) { A.$('#ea-err').textContent = r.error; A.$('#ea-phone').focus(); return; } b.phone = r.value; A.$('#ea-phone').value = r.value; } if (v('#ea-max')) b.daily_max = +v('#ea-max'); if (v('#ea-company')) b.company = v('#ea-company'); if (v('#ea-website')) b.website = v('#ea-website');
   if (!Object.keys(b).length) { A.$('#ea-err').textContent = 'Fill in at least one field.'; return; }
   try { const r = await A.api('POST', `/api/businesses/${bid}/profiles`, b); A.closeOverlay(); await loadOutreach(); A.render(); A.toast(`${A.fmt(r.updated)} profiles updated`); }
   catch (e) { A.$('#ea-err').textContent = e.message; }
@@ -1770,14 +1771,24 @@ async function saveBiz(id) {
   } catch (e) { A.$('#bz-err').textContent = e.message; btn.disabled = false; }
 }
 const fbHint = (k, s) => SENDER_FALLBACKS[k] ? SENDER_FALLBACKS[k].hint(s) : '';
+const SP_CHECKED = ['first_name', 'last_name', 'email', 'phone'];
+/** Show (or clear) the problem with one profile field, under it. Email and phone are tidied when they're fine. */
+function spCheckField(k, show = true) {
+  const i = A.$('#sp-' + k), out = A.$(`#sp-${k}-err`); if (!i || !out) return true;
+  let err = '';
+  if (k === 'email' || k === 'phone') { const r = (k === 'email' ? normEmail : normPhone)(i.value); if (r.value) i.value = r.value; err = r.error || ''; }
+  else err = senderErrors({ [k]: i.value })[k] || '';
+  if (show || !err) { out.textContent = err; i.classList.toggle('bad', !!err); i.setAttribute('aria-invalid', err ? 'true' : 'false'); }
+  return !err;
+}
 function senderDrawer(s = {}, onSaved) {
   const f = (k, label, ph = '', type = 'text', help = '') => {
     const fb = SENDER_FALLBACKS[k];
     return `<div class="field"><label for="sp-${k}">${label}${fb ? ' <span class="opt-tag">optional</span>' : ''}</label><input class="input" id="sp-${k}" type="${type}" value="${A.esc(s[k] || '')}" placeholder="${fb ? A.esc(fbHint(k, s).replace(/ \(.*\)$/, '')) : ph}" autocomplete="off" data-spf="${k}">
-      ${fb ? `<span class="help fbh" data-fb="${k}" ${String(s[k] || '').trim() ? 'hidden' : ''}>If left empty, forms get: <b>${A.esc(fbHint(k, s))}</b></span>` : help ? `<span class="help">${help}</span>` : ''}</div>`;
+      ${fb ? `<span class="help fbh" data-fb="${k}" ${String(s[k] || '').trim() ? 'hidden' : ''}>If left empty, forms get: <b>${A.esc(fbHint(k, s))}</b></span>` : help ? `<span class="help">${help}</span>` : ''}${SP_CHECKED.includes(k) ? `<span class="ferr" id="sp-${k}-err" role="alert"></span>` : ''}</div>`;
   };
   A.$('#overlay').innerHTML = `<div class="scrim" data-act="close"><div class="drawer" data-stop role="dialog" aria-label="Sender profile">
-    <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : s.copyOf ? `Copy of ${A.esc(s.copyOf)}` : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">Other (no business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div></section>
     <section><h5>Daily limit</h5>
       <div class="field"><label for="sp-daily_max">Forms per day from this profile</label><div class="sset-suffix"><input class="input" id="sp-daily_max" type="number" min="1" max="1000" value="${profCap(s)}"><span>a day</span></div><span class="help">Counted across every campaign that sends as this profile. A campaign's automatic limit adds up its profiles' limits.</span></div></section>
@@ -1788,11 +1799,150 @@ function senderDrawer(s = {}, onSaved) {
       <dl class="fblist">${OTHER_FIELDS.map(([k, v]) => `<div><dt>${A.esc(k)}</dt><dd>${A.esc(v)}</dd></div>`).join('')}</dl></section>
     <section><h5>Profile name</h5>${f('label', 'Shown in the app', s.company || 'e.g. The Bat Marketing')}</section>
     <div class="help" id="sp-err" style="color:var(--bad);padding:0 20px"></div>
-    <div class="drawer-foot">${s.id ? `<button class="btn ghost" data-o="delsender" data-sid="${s.id}" style="margin-right:auto;color:var(--bad)">Delete</button>` : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="savesender" data-sid="${s.id || ''}">${s.id ? 'Save changes' : 'Create profile'}</button></div></div></div>`;
+    <div class="drawer-foot">${s.id ? `<button class="btn ghost" data-o="delsender" data-sid="${s.id}" style="margin-right:auto;color:var(--bad)">Delete</button><button class="btn ghost" data-o="dupsender" data-sid="${s.id}" title="A new profile with the same business, company, website, address and limit">${A.ic('copy', 13)}Duplicate</button>` : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="savesender" data-sid="${s.id || ''}">${s.id ? 'Save changes' : 'Create profile'}</button></div></div></div>`;
   senderDrawer.onSaved = onSaved;
   setTimeout(() => A.$('#sp-first_name')?.focus(), 0);
 }
+/** A new profile like this one: same business, company, website, address, phone and limit; a new person's name and email. */
+function dupSender(id) {
+  const s = OS.senders.find(x => x.id === id); if (!s) return;
+  const { id: _i, first_name: _f, last_name: _l, email: _e, label: _b, ...rest } = s;
+  senderDrawer({ ...rest, copyOf: s.label || [s.first_name, s.last_name].join(' ') });
+}
+/* Add several people of one business at once: a row each for name, phone and email. Enter moves on, and on a row's
+   last box starts the next row. Company, website, address and limit come from the business's existing profiles. */
+const AP = { bid: null };
+// The email pattern the business's existing profiles follow, e.g. {first}@adaptify.com, so a new row's email can be left out.
+function apGuessPattern(ss) {
+  for (const s of ss) {
+    const m = String(s.email || '').match(/^([^@]+)@(.+)$/); if (!m) continue;
+    const f = String(s.first_name || '').toLowerCase().replace(/[^a-z]/g, ''), l = String(s.last_name || '').toLowerCase().replace(/[^a-z]/g, ''), u = m[1];
+    if (!f) continue;
+    const form = u === f ? '{first}' : l && u === `${f}.${l}` ? '{first}.{last}' : l && u === `${f}${l}` ? '{first}{last}' : l && u === `${f[0]}${l}` ? '{f}{last}' : l && u === `${f}${l[0]}` ? '{first}{l}' : l && u === `${f}_${l}` ? '{first}_{last}' : null;
+    if (form) return `${form}@${m[2]}`;
+  }
+  return '';
+}
+const apSlug = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]/g, '');
+function apFromPattern(pat, name) {
+  const { first_name: f, last_name: l } = splitName(name), F = apSlug(f), L = apSlug(l.split(' ').pop());
+  if (!pat || !F || (/\{l|\{last\}/.test(pat) && !L)) return '';
+  return pat.replace(/\{first\}/g, F).replace(/\{last\}/g, L).replace(/\{f\}/g, F[0]).replace(/\{l\}/g, L[0] || '').toLowerCase();
+}
+const apRowHTML = (r = {}) => `<div class="aprow">
+  <input class="input" data-apk="name" value="${A.esc(r.name || '')}" placeholder="Full name" aria-label="Full name" autocomplete="off">
+  <input class="input" data-apk="phone" type="tel" value="${A.esc(r.phone || '')}" placeholder="Phone" aria-label="Phone" autocomplete="off">
+  <input class="input" data-apk="email" type="email" value="${A.esc(r.email || '')}" placeholder="Email" aria-label="Email" autocomplete="off">
+  <button class="btn ghost sm aprm" data-o="aprm" tabindex="-1" aria-label="Remove this row" title="Remove this row">${A.ic('x', 13)}</button>
+  <span class="ferr aperr" role="alert"></span></div>`;
+function apModal(bid) {
+  const bz = OS.businesses.find(x => x.id === bid), ss = OS.senders.filter(s => s.business_id === bid), first = ss[0] || {};
+  AP.bid = bid; AP.base = { company: first.company || '', website: first.website || '', address: first.address || '', city: first.city || '', state: first.state || '', zip: first.zip || '', country: first.country || '', daily_max: profCap(first) };
+  const pat = apGuessPattern(ss), from = [first.company && `company ${first.company}`, first.website && `website ${first.website}`, `${A.fmt(profCap(first))} forms a day`].filter(Boolean).join(', ');
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal apm" data-stop role="dialog" aria-label="Add several profiles">
+    <div class="card-h"><div><h2>Add people to ${A.esc(bz?.name || 'this business')}</h2><p>Type a name and phone, press Enter, and the next row starts. You can also paste a list, one person per line.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
+      <div class="fsrow2"><div class="field"><label for="ap-pat">Email pattern <span class="opt-tag">optional</span></label><input class="input" id="ap-pat" value="${A.esc(pat)}" placeholder="{first}@company.com" autocomplete="off"><span class="help">Rows without an email get one from this. Use {first}, {last}, {f} and {l}.</span></div>
+      <div class="field"><label for="ap-phone">Same phone for everyone <span class="opt-tag">optional</span></label><input class="input" id="ap-phone" type="tel" placeholder="(512) 555-0142" autocomplete="off"><span class="help">Used for rows without a phone, like a main office line.</span><span class="ferr" id="ap-phone-err" role="alert"></span></div></div>
+      <div class="aphead"><span>Full name</span><span>Phone</span><span>Email</span></div>
+      <div id="ap-rows">${apRowHTML()}${apRowHTML()}${apRowHTML()}</div>
+      <button class="linkbtn" data-o="aprow" style="align-self:flex-start">${A.ic('plus', 13)}Add a row</button>
+      ${ss.length ? `<span class="help">Each new profile also gets this business's ${A.esc(from)}. You can change any of them later.</span>` : ''}
+      <div class="help" id="ap-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="apsave" id="ap-go" disabled>Add people</button></div></div></div>`;
+  setTimeout(() => A.$('#ap-rows .aprow input')?.focus(), 0);
+}
+const apRows = () => [...document.querySelectorAll('#ap-rows .aprow')];
+const apVal = (row, k) => row.querySelector(`[data-apk="${k}"]`).value.trim();
+function apAddRow(focus = true, r) {
+  A.$('#ap-rows').insertAdjacentHTML('beforeend', apRowHTML(r));
+  const rows = apRows(), row = rows[rows.length - 1];
+  if (focus) row.querySelector('input').focus();
+  return row;
+}
+function apRemoveRow(row) {
+  if (!row) return;
+  if (apRows().length === 1) row.querySelectorAll('input').forEach(i => { i.value = ''; }); else row.remove();
+  apCheck(false);
+}
+/** Each filled-in row as a profile, with its problem if it has one. Empty rows are skipped. */
+function apPeople() {
+  const pat = A.$('#ap-pat')?.value.trim() || '', ph = A.$('#ap-phone')?.value.trim() || '', seen = new Map();
+  const have = new Set(OS.senders.filter(s => s.business_id === AP.bid).map(s => `${s.first_name} ${s.last_name}|${s.email}`.toLowerCase()));
+  return apRows().map(row => {
+    const name = apVal(row, 'name'), phone = apVal(row, 'phone'), email = apVal(row, 'email');
+    if (!name && !phone && !email) return { row, empty: true };
+    const n = splitName(name), p = { ...n, phone: phone || ph, email: email || apFromPattern(pat, name) };
+    const e = senderErrors(p);
+    let err = !name ? 'Add the person’s full name.' : e.first_name || (e.last_name ? 'Add the last name too, like Dana Lee.' : '') || (e.phone && !phone && !ph ? 'Add a phone number.' : e.phone) || (e.email && !email && !pat ? 'Add an email, or an email pattern above.' : e.email) || '';
+    if (!err) {
+      p.email = normEmail(p.email).value; p.phone = normPhone(p.phone).value;
+      const k = `${p.first_name} ${p.last_name}|${p.email}`.toLowerCase();
+      if (have.has(k)) err = 'This person already has a profile here.';
+      else if (seen.has(k)) err = 'This person is in the list twice.';
+      seen.set(k, 1);
+    }
+    return { row, p, err };
+  });
+}
+/** Show each row's problem (only on rows you've left, unless all is true) and count the rows ready to add. */
+function apCheck(all = true) {
+  const list = apPeople(), ok = list.filter(x => !x.empty && !x.err), bad = list.filter(x => !x.empty && x.err);
+  for (const x of list) {
+    const show = all || !x.row.contains(document.activeElement);
+    const out = x.row.querySelector('.aperr');
+    if (x.empty || !x.err) { out.textContent = ''; x.row.classList.remove('bad'); }
+    else if (show) { out.textContent = x.err; x.row.classList.add('bad'); }
+    const em = x.row.querySelector('[data-apk="email"]'); if (!em.value.trim()) em.placeholder = (!x.empty && x.p?.email) || 'Email';
+  }
+  const g = A.$('#ap-phone'); if (g) { const r = g.value.trim() ? normPhone(g.value) : {}; A.$('#ap-phone-err').textContent = r.error || ''; g.classList.toggle('bad', !!r.error); }
+  const go = A.$('#ap-go'); if (go) { go.disabled = !ok.length || !!bad.length; go.textContent = bad.length ? `Fix ${bad.length} row${bad.length === 1 ? '' : 's'} to add` : ok.length ? `Add ${ok.length} ${ok.length === 1 ? 'person' : 'people'}` : 'Add people'; }
+  return { ok, bad };
+}
+/** Pasted lines: "Dana Lee, 512 555 0142, dana@x.com" or tab-separated columns from a sheet. One row each. */
+function apPaste(e) {
+  const txt = e.clipboardData?.getData('text') || '';
+  if (!/\n/.test(txt.trim())) return;
+  e.preventDefault();
+  const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
+    const parts = l.split(/\t|\s*[,;]\s*/).map(x => x.trim()).filter(Boolean), r = { name: '', phone: '', email: '' };
+    for (const x of parts) { if (/@/.test(x)) r.email = x; else if (/\d{3}/.test(x) && !/[a-z]{3}/i.test(x)) r.phone = x; else r.name = r.name ? `${r.name} ${x}` : x; }
+    return r;
+  }).filter(r => !/^(full )?name$/i.test(r.name) || r.phone || r.email);
+  let row = e.target.closest('.aprow');
+  lines.forEach((r, i) => {
+    if (i && !(row = row.nextElementSibling)) row = apAddRow(false);
+    for (const k of ['name', 'phone', 'email']) row.querySelector(`[data-apk="${k}"]`).value = r[k];
+  });
+  apAddRow(false); apCheck(true);
+  A.toast(`${lines.length} people pasted`);
+}
+function apKey(e) {
+  const t = e.target, k = t.dataset.apk, row = t.closest('.aprow');
+  if (e.key !== 'Enter') return false;
+  e.preventDefault();
+  if (e.metaKey || e.ctrlKey) { A.$('#ap-go')?.click(); return true; }
+  const pat = A.$('#ap-pat')?.value.trim(), next = k === 'name' ? 'phone' : k === 'phone' && !pat ? 'email' : null;
+  if (next) { row.querySelector(`[data-apk="${next}"]`).focus(); return true; }
+  const nr = row.nextElementSibling;
+  if (nr) nr.querySelector('input').focus(); else apAddRow();
+  apCheck(false);
+  return true;
+}
+async function apSave() {
+  const { ok, bad } = apCheck(true);
+  if (bad.length) { A.$('#ap-err').textContent = `Fix the ${bad.length === 1 ? 'row' : `${bad.length} rows`} marked in red first.`; bad[0].row.querySelector('input').focus(); return; }
+  if (!ok.length) { A.$('#ap-err').textContent = 'Type at least one name and phone.'; return; }
+  const btn = A.$('#ap-go'); btn.disabled = true; btn.textContent = 'Adding…';
+  try {
+    const r = await A.api('POST', '/api/senders/many', { business_id: AP.bid, base: AP.base, people: ok.map(x => x.p) });
+    OS.senders.push(...r.senders);
+    A.closeOverlay(); A.render(); A.toast(`${A.fmt(r.senders.length)} profile${r.senders.length === 1 ? '' : 's'} added`);
+  } catch (err) { A.$('#ap-err').textContent = err.message; apCheck(true); }
+}
 async function saveSender(id) {
+  const bad = SP_CHECKED.filter(k => !spCheckField(k));
+  if (bad.length) { A.$('#sp-err').textContent = bad.length > 1 ? `Fix the ${bad.length} fields marked in red.` : 'Fix the field marked in red.'; A.$('#sp-' + bad[0])?.focus(); return; }
   const b = {}; for (const k of ['first_name', 'last_name', 'email', 'phone', 'company', 'website', 'address', 'city', 'state', 'zip', 'label']) b[k] = A.$('#sp-' + k).value;
   b.business_id = +A.$('#sp-business_id').value || null;
   b.daily_max = +A.$('#sp-daily_max').value || PROFILE_LIMIT;
@@ -1949,6 +2099,11 @@ async function onClick(e) {
     case 'dupvariant': await variantOp(c, 'dup'); break;
     case 'limitsinfo': limitsInfoModal(); break;
     case 'editallbiz': editAllModal(+b.dataset.bid); break;
+    case 'dupsender': e.stopPropagation(); dupSender(+b.dataset.sid); break;
+    case 'addpeople': apModal(+b.dataset.bid); break;
+    case 'aprow': apAddRow(); break;
+    case 'aprm': apRemoveRow(b.closest('.aprow')); break;
+    case 'apsave': await apSave(); break;
     case 'spclear': SP.q = ''; SP.biz = 'all'; SP.show = 'all'; spRefresh(); break;
     case 'spqclear': SP.q = ''; spRefresh(); A.$('#sp-q')?.focus(); break;
     case 'spbulknone': SP.sel.clear(); A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); break;
@@ -2220,6 +2375,8 @@ function insertTag(tag) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 function onInput(e) {
+  if (e.target.dataset?.apk || e.target.id === 'ap-pat') { apCheck(false); return; }
+  if (e.target.dataset?.spf && SP_CHECKED.includes(e.target.dataset.spf) && e.target.classList.contains('bad')) spCheckField(e.target.dataset.spf, false);
   if (e.target.id === 'sp-q') { SP.q = e.target.value; spRefresh(); return; }
   if (e.target.dataset && e.target.dataset.spq) {   // filter a long profile list (ticked ones stay ticked while hidden)
     const q = e.target.value.trim().toLowerCase();
@@ -2259,6 +2416,12 @@ function updateFallbackHints() {
 function onFocus(e) { if (e.target.dataset && e.target.dataset.msave !== undefined) lastField = e.target.id; }
 function onChange(e) {
   const t = e.target, c = curCampaign();
+  if (t.dataset?.spf && SP_CHECKED.includes(t.dataset.spf)) { spCheckField(t.dataset.spf); return; }
+  if (t.dataset?.apk || t.id === 'ap-pat' || t.id === 'ap-phone') {
+    if (t.dataset.apk === 'phone' || t.id === 'ap-phone') { const r = normPhone(t.value); if (r.value) t.value = r.value; }
+    if (t.dataset.apk === 'email') { const r = normEmail(t.value); if (r.value) t.value = r.value; }
+    apCheck(false); return;
+  }
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (['nc-from', 'nc-until'].includes(t.id)) { ncSum(); return; }
   if (t.name === 'ftpl' && c) { saveSetting(c, { file_template: t.value }).then(() => { const cc = curCampaign(); if (cc && cp(cc.id).tab === 'settings') A.$('#c-tab').innerHTML = tabHTML(cc); }); return; }
@@ -2315,6 +2478,8 @@ function onKey(e) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ntMenuClose(); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const its = [...document.querySelectorAll('.pbmenu button')], i = its.indexOf(document.activeElement); e.preventDefault(); its[(i + (e.key === 'ArrowDown' ? 1 : -1) + its.length) % its.length]?.focus(); return; }
   }
+  if (e.target.dataset?.apk && apKey(e)) return;
+  if (e.key === 'Enter' && e.target.closest?.('.drawer') && e.target.dataset?.spf) { e.preventDefault(); document.querySelector('[data-o="savesender"]')?.click(); return; }
   if (e.target.id === 'nt-subj' && e.key === 'Enter') { e.preventDefault(); A.$('#nt-body')?.focus(); return; }   // a subject is one line
   if (e.target.id === 'nt-fname' && e.key === 'Enter') { e.preventDefault(); e.target.blur(); return; }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.paper[data-note]')) { e.preventDefault(); e.target.click(); return; }
@@ -2388,6 +2553,7 @@ export function install(ctx) {
   document.addEventListener('focusin', onFocus);
   document.addEventListener('change', onChange);
   document.addEventListener('keydown', onKey);
+  document.addEventListener('paste', e => { if (e.target.dataset?.apk) apPaste(e); });
   document.addEventListener('pointerdown', ntPointerDown);
   document.addEventListener('pointermove', ntPointerMove);
   document.addEventListener('pointerup', ntPointerUp);

@@ -1,5 +1,6 @@
 // Outreach: sender profiles, campaigns, the send queue, the manual queue and the runner endpoints for form sending.
 import { isSocialHost } from '../public/shared/normalize.js';
+import { normPhone, normEmail, senderErrors } from '../public/shared/senders.js';
 import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_COLS } from './worker.js';
 
 const now = () => Date.now();
@@ -221,13 +222,39 @@ export async function saveBusiness(env, b, id) {
 /** Change the same details on every profile of a business at once (phone, daily limit, company, website). One write per profile. */
 export async function editBusinessProfiles(env, id, b) {
   const sets = [], vals = [];
-  if (b.phone !== undefined) { const ph = str(b.phone, 40); if (ph.replace(/\D/g, '').length < 7) throw new HttpError(400, 'Add a full phone number.'); sets.push('phone = ?'); vals.push(ph); }
+  if (b.phone !== undefined) { const ph = normPhone(str(b.phone, 40)); if (ph.error) throw new HttpError(400, ph.error); sets.push('phone = ?'); vals.push(ph.value); }
   if (b.daily_max !== undefined) { sets.push('daily_max = ?'); vals.push(+b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT); }
   if (b.company !== undefined) { sets.push('company = ?'); vals.push(str(b.company, 120)); }
   if (b.website !== undefined) { sets.push('website = ?'); vals.push(str(b.website, 200)); }
   if (!sets.length) throw new HttpError(400, 'Nothing to change.');
   const r = await env.DB.prepare(`UPDATE senders SET ${sets.join(', ')} WHERE business_id = ? AND archived = 0 RETURNING id`).bind(...vals, id).all();
   return json({ ok: true, updated: r.results.length });
+}
+/**
+ * Add several people to one business at once (name, phone and email each). They take the business's shared details
+ * (company, website, address, daily limit) from b.base. Every row is checked first: one bad row saves none, and the
+ * message says which row, so nothing is half added.
+ */
+export async function addSenders(env, b) {
+  const bid = await businessId(env, b.business_id);
+  const base = b.base || {};
+  const shared = { company: str(base.company, 120), website: str(base.website, 200), address: str(base.address, 200), city: str(base.city, 80), state: str(base.state, 40), zip: str(base.zip, 20), country: str(base.country, 60) || 'United States',
+    daily_max: +base.daily_max > 0 ? Math.min(1000, Math.floor(+base.daily_max)) : PROFILE_LIMIT };
+  const people = (Array.isArray(b.people) ? b.people : []).slice(0, 200).map(p => ({ first_name: str(p.first_name, 60), last_name: str(p.last_name, 60), email: str(p.email, 120), phone: str(p.phone, 40) }));
+  if (!people.length) throw new HttpError(400, 'Add at least one person.');
+  const seen = new Set();
+  people.forEach((p, i) => {
+    const e = senderErrors(p), msg = e.first_name || e.last_name || e.email || e.phone;
+    if (msg) throw new HttpError(400, `Row ${i + 1}${p.first_name ? ` (${p.first_name})` : ''}: ${msg}`);
+    p.email = normEmail(p.email).value; p.phone = normPhone(p.phone).value;
+    const k = `${p.first_name} ${p.last_name} ${p.email}`.toLowerCase();
+    if (seen.has(k)) throw new HttpError(400, `Row ${i + 1}: ${p.first_name} ${p.last_name} is in the list twice.`);
+    seen.add(k);
+  });
+  const t = now(), cols = ['label', 'first_name', 'last_name', 'email', 'phone', ...Object.keys(shared), 'business_id', 'created_at'];
+  const res = await env.DB.batch(people.map(p => env.DB.prepare(`INSERT INTO senders (${cols.join(', ')}) VALUES (${inList(cols.length)}) RETURNING *`)
+    .bind(`${p.first_name} ${p.last_name}`, p.first_name, p.last_name, p.email, p.phone, ...Object.values(shared), bid, t)));
+  return json({ senders: res.map(r => senderOut(r.results[0])) });
 }
 /** Many profiles at once: set their daily limit, or remove them. Profiles an active campaign sends as are kept (and counted). */
 export async function bulkSenders(env, b) {
@@ -295,10 +322,11 @@ export async function saveSender(env, b, id) {
     business_id: await businessId(env, b.business_id),
     daily_max: +b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT,
   };
-  if (!v.first_name || !v.last_name) throw new HttpError(400, 'Add a first and last name. Forms ask for them.');
-  if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(v.email)) throw new HttpError(400, 'Add a valid email address. Replies go there.');
-  if (v.phone.replace(/\D/g, '').length < 7) throw new HttpError(400, 'Add a phone number. Many forms require one.');
-  v.label ||= v.company || `${v.first_name} ${v.last_name}`;
+  // Checked the same way as in the app; phone and email are saved in one clean format.
+  const e = senderErrors(v);
+  if (Object.keys(e).length) throw new HttpError(400, e.first_name || e.last_name || e.email || e.phone);
+  v.email = normEmail(v.email).value; v.phone = normPhone(v.phone).value;
+  v.label ||= `${v.first_name} ${v.last_name}`;
   const cols = Object.keys(v);
   if (id) await env.DB.prepare(`UPDATE senders SET ${cols.map(c => c + ' = ?').join(', ')} WHERE id = ?`).bind(...Object.values(v), id).run();
   else id = (await env.DB.prepare(`INSERT INTO senders (${cols.join(', ')}, created_at) VALUES (${inList(cols.length)}, ?) RETURNING id`).bind(...Object.values(v), now()).first()).id;
