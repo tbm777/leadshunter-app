@@ -798,10 +798,20 @@ export async function listItems(env, url) {
   // Campaign lists keep the order leads were added, so rows don't jump while a run updates them.
   const order = q.get('order') === 'sent' ? 'o.sent_at DESC, o.id DESC' : q.get('order') === 'recent' ? 'o.updated_at DESC, o.id DESC' : 'o.id';
   const limit = Math.min(500, +q.get('limit') || 200), offset = Math.max(0, +q.get('offset') || 0);
-  const sql = `SELECT o.id, o.campaign_id, o.lead_id, o.status, o.reason, o.evidence, o.form_url, o.test_status, o.test_reason, o.test_at, o.shot_at, o.review, o.answers, o.sent_at, o.updated_at, o.step, o.next_at, o.variant, o.sender_id, l.status AS lead_status, l.form_status, l.captcha,
-      l.name, l.short_name, l.website, l.city, l.region, l.postal, l.country, l.phone, l.email, l.category, l.platform, l.site_ms, l.site_status, l.industry_id, c.name AS campaign
-    FROM campaigns c CROSS JOIN outreach o ON o.campaign_id = c.id JOIN leads l ON l.id = o.lead_id
+  const COLS = `o.id, o.campaign_id, o.lead_id, o.status, o.reason, o.evidence, o.form_url, o.test_status, o.test_reason, o.test_at, o.shot_at, o.review, o.answers, o.sent_at, o.updated_at, o.step, o.next_at, o.variant, o.sender_id, l.status AS lead_status, l.form_status, l.captcha,
+      l.name, l.short_name, l.website, l.city, l.region, l.postal, l.country, l.phone, l.email, l.category, l.platform, l.site_ms, l.site_status, l.industry_id, c.name AS campaign`;
+  // The Manual queue (every launched campaign, newest first) walks the outreach_manual_recent index from the newest form and
+  // stops once it has a page: it reads only the forms it lists (and their lead and campaign), not every waiting form.
+  const queue = !cid && st.length === 1 && st[0] === 'manual' && q.get('order') === 'recent' && !q.get('test');
+  // since: only forms that came into the queue (or changed) from then on, so coming back to the queue reads just those.
+  const since = queue ? Math.max(0, +q.get('since') || 0) : 0;
+  const sql = queue
+    ? `SELECT ${COLS} FROM outreach o INDEXED BY outreach_manual_recent CROSS JOIN campaigns c ON c.id = o.campaign_id CROSS JOIN leads l ON l.id = o.lead_id
+      WHERE o.status = 'manual' AND c.status = 'active'${since ? ' AND o.updated_at >= ?' : ''} ORDER BY o.updated_at DESC, o.id DESC LIMIT ? OFFSET ?`
+    : `SELECT ${COLS} FROM campaigns c CROSS JOIN outreach o ON o.campaign_id = c.id JOIN leads l ON l.id = o.lead_id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;   // campaigns first: each campaign's rows come from its (campaign, status) index, never a pass over all outreach
+  if (queue) vals.splice(0, vals.length, ...(since ? [since] : []));
+  const at = now();
   const r = await env.DB.prepare(sql).bind(...vals, limit + 1, offset).all();
   const items = r.results.slice(0, limit);
   // A lead keeps the profile its first message went out as, even if that profile was removed later: send its details along
@@ -809,7 +819,7 @@ export async function listItems(env, url) {
   const gone = [...new Set(items.map(it => it.sender_id).filter(Boolean))];
   if (gone.length) { const old = (await env.DB.prepare(`SELECT * FROM senders WHERE archived = 1 AND id IN (${inList(gone.length)})`).bind(...gone).all()).results; const by = Object.fromEntries(old.map(x => [x.id, senderOut(x)])); for (const it of items) if (by[it.sender_id]) it.sender = by[it.sender_id]; }
   if (q.get('tokens')) { const key = await extKey(env), exp = now() + 14 * 864e5; for (const it of items) if (it.status === 'manual') it.fill_token = await extToken(key, it.id, exp); }
-  return json({ items, more: r.results.length > limit });
+  return json({ items, more: r.results.length > limit, at });
 }
 export async function itemAction(env, oid, b) {
   const o = await env.DB.prepare('SELECT * FROM outreach WHERE id = ?').bind(oid).first();

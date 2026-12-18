@@ -106,7 +106,7 @@ export async function loadOutreach() {
     const r = await A.api('GET', '/api/outreach');
     // Results per variant come only with a campaign's own page: keep the ones already loaded.
     for (const c of r.campaigns) { const was = OS.campaigns.find(x => x.id === c.id); if (was?.vstats && !Object.keys(c.vstats || {}).length) c.vstats = was.vstats; }
-    OS.businesses = r.businesses || []; OS.senders = r.senders; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true;
+    OS.businesses = r.businesses || []; OS.senders = r.senders; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true; OS.loadedAt = Date.now();
     A.renderNav(A.currentView());
   } catch (e) { if (e.status !== 401) console.warn('Outreach unavailable', e); }
 }
@@ -1259,21 +1259,45 @@ function mqMove(step) {
   const next = list[Math.max(0, Math.min(list.length - 1, pos + step))];
   if (next) { MQ.sel = MQ.items.indexOf(next); mqRender(['list', 'detail']); }
 }
+/* The Manual queue reads as little as it can, since you may send hundreds of forms from it in a day:
+   - Coming to the page reads the queue (its index lists only the forms shown: about three rows per form).
+   - Coming back from a site opened with Fill form asks only about the forms you opened (the extension may have marked
+     them sent), and every few minutes only about forms that came into the queue since it was last read.
+   - Campaigns and sender profiles (the Fill form link carries them) are read again only when 10 minutes old: that read
+     counts today's sends across every campaign.
+   Redrawing the page (a filter, the extension saying hello) never reads anything. */
+const MQ_CAMPAIGNS_AGE = 10 * 60e3, MQ_NEW_AGE = 5 * 60e3, MQ_FULL_AGE = 30 * 60e3;
 async function loadManual() {
   if (MQ.loading) return; MQ.loading = true;
   try {
-    await loadOutreach();   // fresh campaigns and senders: the Fill form link carries them
+    if (!OS.loaded || Date.now() - (OS.loadedAt || 0) > MQ_CAMPAIGNS_AGE) await loadOutreach();
     const r = await A.api('GET', '/api/outreach/items?status=manual&order=recent&limit=500&tokens=1');
     const cur = MQ.items[MQ.sel]?.id;
-    MQ.items = r.items; MQ.loaded = true; MQ.loadedAt = Date.now();
+    MQ.items = r.items; MQ.loaded = true; MQ.loadedAt = MQ.newAt = Date.now(); MQ.since = r.at || 0;
     const keep = MQ.items.findIndex(i => i.id === cur); MQ.sel = keep >= 0 ? keep : Math.min(MQ.sel || 0, Math.max(0, MQ.items.length - 1));
     if (MQ.checked) for (const id of [...MQ.checked]) if (!MQ.items.some(i => i.id === id)) MQ.checked.delete(id);
-    if (A.currentView() === 'manual') A.render();
+    if (!r.more && OS.manual !== MQ.items.length) { OS.manual = MQ.items.length; A.renderNav(A.currentView()); }   // the whole queue is here: its count is exact
+    if (A.currentView() === 'manual') mqPaint();
   } catch (e) { A.toast(e.message, 'alert'); } finally { MQ.loading = false; }
 }
+/** Draw the queue page again from what's loaded. Its mount reloads the queue only when you come to the page. */
+function mqPaint() { MQ.quiet = true; try { A.render(); } finally { MQ.quiet = false; } }
+/** Forms that came into the queue (or changed) since it was last read, newest first on top. Reads only those rows. */
+async function mqLoadNew() {
+  if (!MQ.since) return loadManual();
+  const r = await A.api('GET', `/api/outreach/items?status=manual&order=recent&limit=500&tokens=1&since=${MQ.since}`);
+  if (r.more) return loadManual();   // a lot came in: read the queue again
+  MQ.newAt = Date.now(); MQ.since = r.at || MQ.since;
+  if (!r.items.length) return;
+  const cur = MQ.items[MQ.sel]?.id, fresh = new Set(r.items.map(x => x.id)), had = MQ.items.length;
+  MQ.items = [...r.items, ...MQ.items.filter(x => !fresh.has(x.id))];
+  const added = MQ.items.length - had;
+  const keep = MQ.items.findIndex(i => i.id === cur); MQ.sel = keep >= 0 ? keep : 0;
+  if (added) { OS.manual += added; A.renderNav(A.currentView()); }
+  if (A.currentView() === 'manual') mqPaint();
+}
 /* Coming back from a site opened with Fill form: ask only about the forms you opened (the extension may have marked them
-   sent) instead of reloading the whole queue and every campaign's counts, which reads every row each time. The full
-   reload still happens when the queue is more than 5 minutes old. */
+   sent) instead of reloading the whole queue. */
 function mqOpened() { const it = MQ.items[MQ.sel]; if (it) (MQ.opened ||= new Set()).add(it.id); }
 async function mqCheckOpened() {
   const ids = [...MQ.opened].slice(-100);
@@ -1290,15 +1314,17 @@ async function mqCheckOpened() {
   const keep = MQ.items.findIndex(x => x.id === cur);
   MQ.sel = keep >= 0 ? keep : Math.min(MQ.sel || 0, Math.max(0, MQ.items.length - 1));
   MQ.done = (MQ.done || 0) + gone; OS.manual = Math.max(0, OS.manual - gone); A.renderNav('manual');
-  if (A.currentView() === 'manual') A.render();
+  if (A.currentView() === 'manual') mqPaint();
   A.sync();
 }
+/** Back on the queue's tab: the forms you opened, then (every few minutes) new arrivals; the whole queue every 30 minutes. */
 function mqBack() {
   if (document.hidden || A.currentView() !== 'manual' || !MQ.loaded || MQ.fresh) return;
-  const stale = Date.now() - (MQ.loadedAt || 0) > 5 * 60e3;
-  if (!stale && !MQ.opened?.size) return;
+  const t = Date.now(), full = t - (MQ.loadedAt || 0) > MQ_FULL_AGE, fresh = t - (MQ.newAt || 0) > MQ_NEW_AGE;
+  if (!full && !fresh && !MQ.opened?.size) return;
   MQ.fresh = true;
-  (stale ? loadManual() : mqCheckOpened().catch(() => loadManual())).finally(() => { MQ.fresh = false; });
+  const work = full ? loadManual() : (MQ.opened?.size ? mqCheckOpened() : Promise.resolve()).then(() => fresh && mqLoadNew());
+  work.catch(() => loadManual()).finally(() => { MQ.fresh = false; });
 }
 async function mqAction(act, outcome) {
   const it = MQ.items[MQ.sel]; if (!it) return;
@@ -1311,7 +1337,7 @@ async function mqAction(act, outcome) {
     MQ.sel = next ? MQ.items.indexOf(next) : 0;
     OS.manual = Math.max(0, OS.manual - 1); A.renderNav('manual');
     A.toast({ sent: 'Marked as sent', retry: 'Sent back to the robot', skip: outcome === 'site-down' ? 'Skipped: site doesn’t load' : 'Skipped', dnc: 'Marked do not contact', call: 'Call logged', replied: 'Marked replied. Their sequence is stopped.' }[act]);
-    if (!MQ.items.length) A.render(); else { mqRender(); const h = document.querySelector('.head p'); if (h) h.outerHTML = mqHead().match(/<p>[\s\S]*?<\/p>/)[0]; }
+    if (!MQ.items.length) mqPaint(); else { mqRender(); const h = document.querySelector('.head p'); if (h) h.outerHTML = mqHead().match(/<p>[\s\S]*?<\/p>/)[0]; }
     A.sync();
   } catch (e) { A.toast(e.message, 'alert'); }
 }
@@ -2119,7 +2145,7 @@ async function onClick(e) {
   const mu = t.closest('[data-mqundo]');
   if (mu) {
     const id = mu.dataset.mqundo; MQ.last = null;
-    if (id !== 'x') { try { await A.api('POST', `/api/outreach/${+id}`, { action: 'unsend' }); MQ.done = Math.max(0, (MQ.done || 0) - 1); OS.manual++; await loadManual(); MQ.sel = Math.max(0, MQ.items.findIndex(i => i.id === +id)); A.render(); A.toast('Back in the queue'); A.sync(); } catch (err) { A.toast(err.message, 'alert'); } }
+    if (id !== 'x') { try { await A.api('POST', `/api/outreach/${+id}`, { action: 'unsend' }); MQ.done = Math.max(0, (MQ.done || 0) - 1); OS.manual++; await loadManual(); MQ.sel = Math.max(0, MQ.items.findIndex(i => i.id === +id)); mqPaint(); A.toast('Back in the queue'); A.sync(); } catch (err) { A.toast(err.message, 'alert'); } }
     else mqRender(['bulk']);
     return;
   }
@@ -2179,7 +2205,7 @@ async function onClick(e) {
   const chk = t.closest('[data-mqchk]');
   if (chk) { const id = +chk.dataset.mqchk; MQ.checked.has(id) ? MQ.checked.delete(id) : MQ.checked.add(id); mqRender(['list', 'bulk']); return; }
   const mqr = t.closest('[data-mqreason]');
-  if (mqr) { MQ.reason = mqr.dataset.mqreason; A.render(); return; }
+  if (mqr) { MQ.reason = mqr.dataset.mqreason; mqPaint(); return; }
   const mqb = t.closest('[data-mqbulk]');
   if (mqb) { const a = mqb.dataset.mqbulk; if (a === 'all') { mqFiltered().forEach(i => MQ.checked.add(i.id)); mqRender(['list', 'bulk']); } else if (a === 'none') { MQ.checked.clear(); mqRender(['list', 'bulk']); } else if (a === 'more') { MQ.limit = (MQ.limit || 300) + 300; mqRender(['list']); } else { mqb.disabled = true; mqBulk(a); } return; }
   const mqn = t.closest('[data-mqnav]');
@@ -2710,7 +2736,7 @@ export function install(ctx) {
   Object.assign(ctx.MOUNT, {
     campaign: mountCampaign,
     campaigns: () => { if (!pollT && OS.loaded && OS.campaigns.some(c => jobActive(c.job))) pollT = setInterval(() => { if (!document.hidden) loadOutreach().then(() => A.currentView() === 'campaigns' && A.render()); }, 6000); },
-    manual: () => { if (MQ.loaded && !MQ.fresh) { MQ.fresh = true; loadManual().then(() => { MQ.fresh = false; }); } },
+    manual: () => { if (MQ.loaded && !MQ.fresh && !MQ.quiet) { MQ.fresh = true; loadManual().then(() => { MQ.fresh = false; }); } },   // coming to the page, not a redraw
     playbook: () => { if (NT.loaded && !NT.fresh && !document.querySelector('.sheet')) { NT.fresh = true; loadNotes().then(() => { NT.fresh = false; }); } },
   });
   Object.assign(ctx.TITLES, { campaigns: 'Campaigns', campaign: 'Campaign', manual: 'Manual queue', playbook: 'Playbook', messages: 'Playbook', senders: 'Sender profiles' });
@@ -2731,7 +2757,7 @@ export function install(ctx) {
   window.addEventListener('hashchange', () => { stopPoll(); flushSave(); ntFlush(); flushSteps(); ntMenuClose(); });
   addEventListener('scroll', () => document.querySelector('.pbmenu') && ntMenuClose(), { passive: true });
   document.addEventListener('pointerdown', (e) => { if (document.querySelector('.pbmenu') && !e.target.closest?.('.pbmenu, [data-nmenu], [data-bizmenu]')) ntMenuClose(); }, true);
-  document.addEventListener('lh-ext-ready', () => { if (A.currentView() === 'manual' && MQ.loaded) A.render(); });
+  document.addEventListener('lh-ext-ready', () => { if (A.currentView() === 'manual' && MQ.loaded) mqPaint(); });
   document.addEventListener('click', (e) => { if (e.target.closest?.('[data-mqopened]')) mqOpened(); }, true);
   document.addEventListener('visibilitychange', mqBack);
   window.addEventListener('beforeunload', () => { if (pendingSave) navigator.sendBeacon && flushSave(); });
