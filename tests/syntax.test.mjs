@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 const files = [];
 const walk = d => { for (const f of readdirSync(d)) { const p = join(d, f); if (statSync(p).isDirectory()) walk(p); else if (/\.(js|mjs)$/.test(f)) files.push(p); } };
-['public', 'runner', 'src'].forEach(walk);
+['public', 'runner', 'src', 'extension'].forEach(walk);
 
 test('browser, robot and worker files all parse as modules', () => {
   assert.ok(files.length > 10);

@@ -76,16 +76,16 @@ export async function assignVariants(env, cid) {
 }
 
 async function stepsOf(env, cid) { return (await env.DB.prepare('SELECT * FROM campaign_steps WHERE campaign_id = ? ORDER BY step').bind(cid).all()).results; }
-async function logEvent(env, o, kind, detail = null) {
-  await env.DB.prepare('INSERT INTO outreach_events (outreach_id, lead_id, campaign_id, step, kind, detail, at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(o.id, o.lead_id, o.campaign_id, o.step || 1, kind, detail ? String(detail).slice(0, 300) : null, now()).run();
+async function logEvent(env, o, kind, detail = null, at = now()) {
+  await env.DB.prepare('INSERT INTO outreach_events (outreach_id, lead_id, campaign_id, step, kind, detail, at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(o.id, o.lead_id, o.campaign_id, o.step || 1, kind, detail ? String(detail).slice(0, 300) : null, at).run();
 }
 /** A step went out: log it, then schedule the next step (unless the lead replied or asked not to be contacted). */
-async function afterSent(env, oid, kind, detail) {
+async function afterSent(env, oid, kind, detail, at = now()) {
   const o = await env.DB.prepare('SELECT o.*, l.status AS lead_status FROM outreach o JOIN leads l ON l.id = o.lead_id WHERE o.id = ?').bind(oid).first();
   if (!o) return;
-  await logEvent(env, o, kind, detail);
+  await logEvent(env, o, kind, detail, at);
   const next = [3, 4].includes(o.lead_status) ? null : await env.DB.prepare('SELECT delay_days FROM campaign_steps WHERE campaign_id = ? AND step = ?').bind(o.campaign_id, (o.step || 1) + 1).first();
-  if (next) await env.DB.prepare('UPDATE outreach SET step = step + 1, next_at = ?, prev_status = NULL WHERE id = ?').bind(addBizDays(now(), next.delay_days), oid).run();
+  if (next) await env.DB.prepare('UPDATE outreach SET step = step + 1, next_at = ?, prev_status = NULL WHERE id = ?').bind(addBizDays(at, next.delay_days), oid).run();
   else await env.DB.prepare('UPDATE outreach SET next_at = NULL, prev_status = NULL WHERE id = ?').bind(oid).run();
 }
 /** Stop every sequence for these leads (they replied, or asked not to be contacted). */
@@ -679,6 +679,9 @@ async function extKey(env) {
   return crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
 }
 async function extToken(key, oid, exp) { return `${exp}.${b64u(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${oid}.${exp}`)))}`; }
+/** When a form you sent by hand went out: the time the browser kept (it may send the mark hours later, after Cloudflare's
+ *  daily limit resets), never in the future and never older than the 14 days a fill code lasts. */
+export function sentAt(b) { const t = now(), at = Math.floor(+b?.at || 0); return at > t - 14 * 864e5 && at < t ? at : t; }
 /** Called by the extension when a site confirms a manual send. Needs a valid code for that one item, no login. */
 export async function extSent(env, b) {
   const oid = Math.floor(+b.oid), [exp] = String(b.token || '').split('.');
@@ -688,11 +691,11 @@ export async function extSent(env, b) {
   const o = await env.DB.prepare('SELECT * FROM outreach WHERE id = ?').bind(oid).first();
   if (!o) throw new HttpError(404, 'This item is no longer in LeadsHunter.');
   if (!SENT.includes(o.status)) {
-    const t = now();
-    await env.DB.prepare("UPDATE outreach SET status = 'sent_manual', undo_reason = reason, undo_sent_at = sent_at, undo_step = step, reason = NULL, evidence = ?, sent_at = ?, updated_at = ? WHERE id = ?").bind(str(b.evidence, 300) || 'Sent with the extension', t, t, oid).run();
+    const t = now(), at = sentAt(b);
+    await env.DB.prepare("UPDATE outreach SET status = 'sent_manual', undo_reason = reason, undo_sent_at = sent_at, undo_step = step, reason = NULL, evidence = ?, sent_at = ?, updated_at = ? WHERE id = ?").bind(str(b.evidence, 300) || 'Sent with the extension', at, t, oid).run();
     await stampVersion(env, o);
     await setLeadStatus(env, [o.lead_id], 2, [0, 1]);
-    await afterSent(env, oid, 'sent_manual', str(b.evidence, 300) || 'Sent with the extension');
+    await afterSent(env, oid, 'sent_manual', str(b.evidence, 300) || 'Sent with the extension', at);
   }
   return json({ ok: true });
 }
@@ -805,15 +808,19 @@ export async function listItems(env, url) {
   const queue = !cid && st.length === 1 && st[0] === 'manual' && q.get('order') === 'recent' && !q.get('test');
   // since: only forms that came into the queue (or changed) from then on, so coming back to the queue reads just those.
   const since = queue ? Math.max(0, +q.get('since') || 0) : 0;
+  // Launched campaigns are read once (a handful of rows), so the walk doesn't look up a campaign for every form.
+  const live = queue ? (await env.DB.prepare("SELECT id, name FROM campaigns WHERE status = 'active'").all()).results : [];
+  const liveName = Object.fromEntries(live.map(c => [c.id, c.name]));
   const sql = queue
-    ? `SELECT ${COLS} FROM outreach o INDEXED BY outreach_manual_recent CROSS JOIN campaigns c ON c.id = o.campaign_id CROSS JOIN leads l ON l.id = o.lead_id
-      WHERE o.status = 'manual' AND c.status = 'active'${since ? ' AND o.updated_at >= ?' : ''} ORDER BY o.updated_at DESC, o.id DESC LIMIT ? OFFSET ?`
+    ? `SELECT ${COLS.replace(', c.name AS campaign', '')} FROM outreach o INDEXED BY outreach_manual_recent CROSS JOIN leads l ON l.id = o.lead_id
+      WHERE o.status = 'manual' AND o.campaign_id IN (SELECT value FROM json_each(?))${since ? ' AND o.updated_at >= ?' : ''} ORDER BY o.updated_at DESC, o.id DESC LIMIT ? OFFSET ?`
     : `SELECT ${COLS} FROM campaigns c CROSS JOIN outreach o ON o.campaign_id = c.id JOIN leads l ON l.id = o.lead_id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;   // campaigns first: each campaign's rows come from its (campaign, status) index, never a pass over all outreach
-  if (queue) vals.splice(0, vals.length, ...(since ? [since] : []));
+  if (queue) vals.splice(0, vals.length, JSON.stringify(live.map(c => c.id)), ...(since ? [since] : []));
   const at = now();
   const r = await env.DB.prepare(sql).bind(...vals, limit + 1, offset).all();
   const items = r.results.slice(0, limit);
+  if (queue) for (const it of items) it.campaign = liveName[it.campaign_id];
   // A lead keeps the profile its first message went out as, even if that profile was removed later: send its details along
   // (the app only lists active profiles), so follow-ups you send by hand come from the same name and email.
   const gone = [...new Set(items.map(it => it.sender_id).filter(Boolean))];
@@ -830,10 +837,11 @@ export async function itemAction(env, oid, b) {
     const CALL = { talked: 'Talked to them', voicemail: 'Left a voicemail', noanswer: 'No answer' };
     const DONE = { email: 'Email sent', sms: 'Text sent', voicedrop: 'Voicemail dropped' };
     const ev = b.action === 'call' ? `Call: ${CALL[b.outcome] || 'Called'}` : DONE[b.outcome] || null;
-    await env.DB.prepare("UPDATE outreach SET status = 'sent_manual', undo_reason = reason, undo_sent_at = sent_at, undo_step = step, reason = NULL, evidence = COALESCE(?, evidence), sent_at = ?, updated_at = ? WHERE id = ?").bind(ev, t, t, oid).run();
+    const at = sentAt(b);
+    await env.DB.prepare("UPDATE outreach SET status = 'sent_manual', undo_reason = reason, undo_sent_at = sent_at, undo_step = step, reason = NULL, evidence = COALESCE(?, evidence), sent_at = ?, updated_at = ? WHERE id = ?").bind(ev, at, t, oid).run();
     await stampVersion(env, o);
     await setLeadStatus(env, [o.lead_id], 2, [0, 1]);
-    await afterSent(env, oid, b.action === 'call' ? `call_${CALL[b.outcome] ? b.outcome : 'talked'}` : 'sent_manual', ev);
+    await afterSent(env, oid, b.action === 'call' ? `call_${CALL[b.outcome] ? b.outcome : 'talked'}` : 'sent_manual', ev, at);
   } else if (b.action === 'unsend') {
     await unsend(env, o);
   } else if (b.action === 'replied') {

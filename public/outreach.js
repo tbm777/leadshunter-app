@@ -1115,8 +1115,8 @@ function showOpenLink(id) {
 
 /* ------------------------------------------------------------------ manual queue */
 const hasExt = () => !!document.documentElement.dataset.lhExt;
-// The extension version that knows about sender profiles per variant (older ones still fill, but don't show who it's sent as).
-const EXT_LATEST = '1.4.0';
+// The newest extension version (1.5.0 keeps sent marks in the browser while LeadsHunter is over its daily limit; older ones still fill).
+const EXT_LATEST = '1.5.0';
 const extOld = () => { const v = document.documentElement.dataset.lhExt; if (!v) return false; const a = v.split('.').map(Number), b = EXT_LATEST.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) < b[i]; } return false; };
 function b64url(str) { return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 function fillUrl(it, c, snd, url, subject, message) {
@@ -1160,7 +1160,7 @@ function manualView() {
 }
 function mqHead() {
   return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Manual queue</h1><p>${MQ.items.length ? `<b class="num">${A.fmt(MQ.items.length)}</b> ${MQ.items.length === 1 ? 'task needs' : 'tasks need'} you.` : ''} Calls and manual follow-ups from your sequences, forms with a CAPTCHA, and anything the robot couldn't finish.${MQ.done ? ` <span class="okline">${A.ic('check', 12)}${MQ.done} done this session</span>` : ''}</p></div>
-    <div class="row">${hasExt() ? (extOld() ? `<button class="btn" data-o="extguide" title="The new version shows which sender profile and variant each form is filled as">${A.ic('download', 14)}Update the form filler</button>` : `<span class="extok">${A.ic('check', 13)}Form filler installed</span>`) : `<button class="btn primary" data-o="extguide">${A.ic('download', 14)}Get the form filler</button>`}</div></div>`;
+    <div class="row">${hasExt() ? (extOld() ? `<button class="btn" data-o="extguide" title="The new version keeps your sent marks in the browser when LeadsHunter is over its daily limit, and sends them when it's back">${A.ic('download', 14)}Update the form filler</button>` : `<span class="extok">${A.ic('check', 13)}Form filler installed</span>`) : `<button class="btn primary" data-o="extguide">${A.ic('download', 14)}Get the form filler</button>`}</div></div>`;
 }
 function mqBulkHTML() {
   const n = MQ.checked ? MQ.checked.size : 0;
@@ -1262,23 +1262,25 @@ function mqMove(step) {
 /* The Manual queue reads as little as it can, since you may send hundreds of forms from it in a day:
    - Coming to the page reads the queue (its index lists only the forms shown: about three rows per form).
    - Coming back from a site opened with Fill form asks only about the forms you opened (the extension may have marked
-     them sent), and every few minutes only about forms that came into the queue since it was last read.
+     them sent), and every few minutes only about forms that came into the queue since it was last read. Forms that left
+     the queue some other way (another tab, a lead's status changed) go when you next come to the page.
    - Campaigns and sender profiles (the Fill form link carries them) are read again only when 10 minutes old: that read
      counts today's sends across every campaign.
    Redrawing the page (a filter, the extension saying hello) never reads anything. */
-const MQ_CAMPAIGNS_AGE = 10 * 60e3, MQ_NEW_AGE = 5 * 60e3, MQ_FULL_AGE = 30 * 60e3;
+const MQ_CAMPAIGNS_AGE = 10 * 60e3, MQ_NEW_AGE = 5 * 60e3;
 async function loadManual() {
   if (MQ.loading) return; MQ.loading = true;
   try {
     if (!OS.loaded || Date.now() - (OS.loadedAt || 0) > MQ_CAMPAIGNS_AGE) await loadOutreach();
     const r = await A.api('GET', '/api/outreach/items?status=manual&order=recent&limit=500&tokens=1');
     const cur = MQ.items[MQ.sel]?.id;
-    MQ.items = r.items; MQ.loaded = true; MQ.loadedAt = MQ.newAt = Date.now(); MQ.since = r.at || 0;
+    MQ.items = mqHide(r.items); MQ.loaded = true; MQ.loadedAt = MQ.newAt = Date.now(); MQ.since = r.at || 0;
     const keep = MQ.items.findIndex(i => i.id === cur); MQ.sel = keep >= 0 ? keep : Math.min(MQ.sel || 0, Math.max(0, MQ.items.length - 1));
     if (MQ.checked) for (const id of [...MQ.checked]) if (!MQ.items.some(i => i.id === id)) MQ.checked.delete(id);
+    mqFlush();
     if (!r.more && OS.manual !== MQ.items.length) { OS.manual = MQ.items.length; A.renderNav(A.currentView()); }   // the whole queue is here: its count is exact
     if (A.currentView() === 'manual') mqPaint();
-  } catch (e) { A.toast(e.message, 'alert'); } finally { MQ.loading = false; }
+  } catch (e) { if (MQ.loaded && mqIsDown(e)) mqDownNote(); else A.toast(e.message, 'alert'); } finally { MQ.loading = false; }
 }
 /** Draw the queue page again from what's loaded. Its mount reloads the queue only when you come to the page. */
 function mqPaint() { MQ.quiet = true; try { A.render(); } finally { MQ.quiet = false; } }
@@ -1290,7 +1292,7 @@ async function mqLoadNew() {
   MQ.newAt = Date.now(); MQ.since = r.at || MQ.since;
   if (!r.items.length) return;
   const cur = MQ.items[MQ.sel]?.id, fresh = new Set(r.items.map(x => x.id)), had = MQ.items.length;
-  MQ.items = [...r.items, ...MQ.items.filter(x => !fresh.has(x.id))];
+  MQ.items = [...mqHide(r.items), ...MQ.items.filter(x => !fresh.has(x.id))];
   const added = MQ.items.length - had;
   const keep = MQ.items.findIndex(i => i.id === cur); MQ.sel = keep >= 0 ? keep : 0;
   if (added) { OS.manual += added; A.renderNav(A.currentView()); }
@@ -1302,7 +1304,7 @@ function mqOpened() { const it = MQ.items[MQ.sel]; if (it) (MQ.opened ||= new Se
 async function mqCheckOpened() {
   const ids = [...MQ.opened].slice(-100);
   const r = await A.api('GET', `/api/outreach/items?ids=${ids.join(',')}`);
-  const still = new Set(r.items.filter(x => x.status === 'manual').map(x => x.id)), cur = MQ.items[MQ.sel]?.id;
+  const held = mqHeld(), still = new Set(r.items.filter(x => x.status === 'manual' && !held.has(x.id)).map(x => x.id)), cur = MQ.items[MQ.sel]?.id;
   let gone = 0;
   for (const id of ids) {
     if (still.has(id)) continue;
@@ -1317,29 +1319,74 @@ async function mqCheckOpened() {
   if (A.currentView() === 'manual') mqPaint();
   A.sync();
 }
-/** Back on the queue's tab: the forms you opened, then (every few minutes) new arrivals; the whole queue every 30 minutes. */
+/** Back on the queue's tab: the forms you opened, then (every few minutes) new arrivals. */
 function mqBack() {
   if (document.hidden || A.currentView() !== 'manual' || !MQ.loaded || MQ.fresh) return;
-  const t = Date.now(), full = t - (MQ.loadedAt || 0) > MQ_FULL_AGE, fresh = t - (MQ.newAt || 0) > MQ_NEW_AGE;
-  if (!full && !fresh && !MQ.opened?.size) return;
+  const fresh = Date.now() - (MQ.newAt || 0) > MQ_NEW_AGE;
+  if (!fresh && !MQ.opened?.size && !mqBox().length) return;
   MQ.fresh = true;
-  const work = full ? loadManual() : (MQ.opened?.size ? mqCheckOpened() : Promise.resolve()).then(() => fresh && mqLoadNew());
-  work.catch(() => loadManual()).finally(() => { MQ.fresh = false; });
+  mqFlush().then(() => MQ.opened?.size && mqCheckOpened()).then(() => fresh && mqLoadNew())
+    .catch(e => (mqIsDown(e) ? mqDownNote() : loadManual())).finally(() => { MQ.fresh = false; });
 }
 async function mqAction(act, outcome) {
   const it = MQ.items[MQ.sel]; if (!it) return;
   const list = mqFiltered(), pos = list.indexOf(it);
+  let held = false;
+  try { await A.api('POST', `/api/outreach/${it.id}`, { action: act, outcome }); }
+  catch (e) {
+    // LeadsHunter can't take it now (over its daily limit, or no connection): a send or call is kept in this browser.
+    if (!['sent', 'call'].includes(act) || !mqIsDown(e)) { A.toast(e.message, 'alert'); return; }
+    mqBoxSave([...mqBox().filter(x => x.id !== it.id), { id: it.id, action: act, outcome: outcome || null, at: Date.now() }]); held = true;
+  }
+  MQ.items.splice(MQ.sel, 1); MQ.checked?.delete(it.id); MQ.done = (MQ.done || 0) + 1;
+  MQ.last = act === 'sent' || act === 'call' ? { id: it.id, name: cleanCompanyName(it.name, it), held, item: held ? it : null, at: MQ.sel } : null;
+  const rest = list.filter(x => x !== it), next = rest[Math.min(pos, rest.length - 1)];
+  MQ.sel = next ? MQ.items.indexOf(next) : 0;
+  OS.manual = Math.max(0, OS.manual - 1); A.renderNav('manual');
+  A.toast(held ? 'Saved in this browser. It goes to LeadsHunter when it’s back.' : { sent: 'Marked as sent', retry: 'Sent back to the robot', skip: outcome === 'site-down' ? 'Skipped: site doesn’t load' : 'Skipped', dnc: 'Marked do not contact', call: 'Call logged', replied: 'Marked replied. Their sequence is stopped.' }[act]);
+  if (!MQ.items.length) mqPaint(); else { mqRender(); const h = document.querySelector('.head p'); if (h) h.outerHTML = mqHead().match(/<p>[\s\S]*?<\/p>/)[0]; }
+  if (!held) A.sync();
+}
+/* When LeadsHunter can't take a mark (its daily Cloudflare allowance is used up, or there's no connection), you can keep
+   sending: Mark as sent here keeps the mark in this browser (localStorage), and the extension keeps the ones it makes.
+   Both are hidden from the queue until they go through, so a form isn't sent twice, and go out once LeadsHunter answers
+   again (LeadsHunter ignores a mark for a form that's already marked sent). They live in this browser only: another
+   computer, or clearing this browser's data before they go out, shows those forms as waiting again. */
+const MQ_BOX = 'lh-mq-outbox';
+const mqIsDown = e => !e.status || e.status >= 500 || e.status === 429 || e.status === 401;   // 401: signed out, keep it until you sign in
+function mqBox() { try { const b = JSON.parse(localStorage.getItem(MQ_BOX) || '[]'); return Array.isArray(b) ? b : []; } catch { return []; } }
+function mqBoxSave(b) { try { if (b.length) localStorage.setItem(MQ_BOX, JSON.stringify(b.slice(-2000))); else localStorage.removeItem(MQ_BOX); } catch { /* storage full or blocked */ } }
+const extPending = () => (document.documentElement.dataset.lhPending || '').split(',').map(Number).filter(Boolean);
+const mqHeld = () => new Set([...mqBox().map(x => x.id), ...extPending()]);
+function mqHide(items) { const held = mqHeld(); return held.size ? items.filter(x => !held.has(x.id)) : items; }
+/** Send the marks kept in this browser, oldest first; stop at the first LeadsHunter still can't take (and move it last). */
+async function mqFlush() {
+  if (MQ.flushing || !mqBox().length) return;
+  MQ.flushing = true; let sent = 0;
   try {
-    await A.api('POST', `/api/outreach/${it.id}`, { action: act, outcome });
-    MQ.items.splice(MQ.sel, 1); MQ.checked?.delete(it.id); MQ.done = (MQ.done || 0) + 1;
-    MQ.last = act === 'sent' || act === 'call' ? { id: it.id, name: cleanCompanyName(it.name, it) } : null;
-    const rest = list.filter(x => x !== it), next = rest[Math.min(pos, rest.length - 1)];
-    MQ.sel = next ? MQ.items.indexOf(next) : 0;
-    OS.manual = Math.max(0, OS.manual - 1); A.renderNav('manual');
-    A.toast({ sent: 'Marked as sent', retry: 'Sent back to the robot', skip: outcome === 'site-down' ? 'Skipped: site doesn’t load' : 'Skipped', dnc: 'Marked do not contact', call: 'Call logged', replied: 'Marked replied. Their sequence is stopped.' }[act]);
-    if (!MQ.items.length) mqPaint(); else { mqRender(); const h = document.querySelector('.head p'); if (h) h.outerHTML = mqHead().match(/<p>[\s\S]*?<\/p>/)[0]; }
-    A.sync();
-  } catch (e) { A.toast(e.message, 'alert'); }
+    for (const m of mqBox()) {
+      try { await A.api('POST', `/api/outreach/${m.id}`, { action: m.action, outcome: m.outcome, at: m.at }); sent++; }
+      catch (e) { if (mqIsDown(e)) { const b = mqBox(), i = b.findIndex(x => x.id === m.id); if (i >= 0) mqBoxSave([...b.slice(0, i), ...b.slice(i + 1), b[i]]); break; } }   // refused (gone, already sent another way): drop it
+      mqBoxSave(mqBox().filter(x => x.id !== m.id));
+    }
+  } finally { MQ.flushing = false; }
+  if (sent) A.sync();
+}
+/** The extension's kept marks changed: hide those forms (they're sent, LeadsHunter just doesn't know yet). */
+function mqExtPending() {
+  const held = new Set(extPending()); if (!held.size || !MQ.loaded) return;
+  const cur = MQ.items[MQ.sel]?.id, before = MQ.items.length;
+  MQ.items = MQ.items.filter(x => !held.has(x.id));
+  const gone = before - MQ.items.length; if (!gone) return;
+  const keep = MQ.items.findIndex(x => x.id === cur); MQ.sel = keep >= 0 ? keep : Math.min(MQ.sel || 0, Math.max(0, MQ.items.length - 1));
+  MQ.done = (MQ.done || 0) + gone; OS.manual = Math.max(0, OS.manual - gone); A.renderNav(A.currentView());
+  if (A.currentView() === 'manual') mqPaint();
+}
+/** Once every 10 minutes at most: say why the queue can't update, and that sending can go on. */
+function mqDownNote() {
+  if (Date.now() - (MQ.downAt || 0) < 10 * 60e3) return;
+  MQ.downAt = Date.now();
+  A.toast('LeadsHunter can’t reach its database right now (its daily Cloudflare allowance may be used up). You can keep sending from this page: marks are saved in this browser and go through when it’s back. Don’t reload the page until then.', 'alert');
 }
 async function mqBulk(act) {
   const ids = [...MQ.checked]; if (!ids.length) return;
@@ -2144,8 +2191,12 @@ async function onClick(e) {
   if (tag) { insertTag(tag.dataset.tag); return; }
   const mu = t.closest('[data-mqundo]');
   if (mu) {
-    const id = mu.dataset.mqundo; MQ.last = null;
-    if (id !== 'x') { try { await A.api('POST', `/api/outreach/${+id}`, { action: 'unsend' }); MQ.done = Math.max(0, (MQ.done || 0) - 1); OS.manual++; await loadManual(); MQ.sel = Math.max(0, MQ.items.findIndex(i => i.id === +id)); mqPaint(); A.toast('Back in the queue'); A.sync(); } catch (err) { A.toast(err.message, 'alert'); } }
+    const id = mu.dataset.mqundo, last = MQ.last; MQ.last = null;
+    // Kept in this browser and not sent to LeadsHunter yet: just take it back here.
+    if (id !== 'x' && last?.held && last.item && mqBox().some(x => x.id === +id)) {
+      mqBoxSave(mqBox().filter(x => x.id !== +id)); MQ.items.splice(Math.min(last.at, MQ.items.length), 0, last.item); MQ.sel = MQ.items.indexOf(last.item);
+      MQ.done = Math.max(0, (MQ.done || 0) - 1); OS.manual++; A.renderNav('manual'); mqPaint(); A.toast('Back in the queue');
+    } else if (id !== 'x') { try { await A.api('POST', `/api/outreach/${+id}`, { action: 'unsend' }); MQ.done = Math.max(0, (MQ.done || 0) - 1); OS.manual++; await loadManual(); MQ.sel = Math.max(0, MQ.items.findIndex(i => i.id === +id)); mqPaint(); A.toast('Back in the queue'); A.sync(); } catch (err) { A.toast(err.message, 'alert'); } }
     else mqRender(['bulk']);
     return;
   }
@@ -2758,6 +2809,8 @@ export function install(ctx) {
   addEventListener('scroll', () => document.querySelector('.pbmenu') && ntMenuClose(), { passive: true });
   document.addEventListener('pointerdown', (e) => { if (document.querySelector('.pbmenu') && !e.target.closest?.('.pbmenu, [data-nmenu], [data-bizmenu]')) ntMenuClose(); }, true);
   document.addEventListener('lh-ext-ready', () => { if (A.currentView() === 'manual' && MQ.loaded) mqPaint(); });
+  document.addEventListener('lh-ext-pending', mqExtPending);
+  setInterval(() => { if (!document.hidden && mqBox().length) mqFlush(); }, 5 * 60e3);   // marks kept in this browser, while the page is open
   document.addEventListener('click', (e) => { if (e.target.closest?.('[data-mqopened]')) mqOpened(); }, true);
   document.addEventListener('visibilitychange', mqBack);
   window.addEventListener('beforeunload', () => { if (pendingSave) navigator.sendBeacon && flushSave(); });

@@ -48,8 +48,8 @@ test('a page of the queue stops early instead of reading every waiting form', as
 
 test('the queue reads through its own index, in order, with no sort over every waiting form', () => {
   const { db } = setup();
-  const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT o.id FROM outreach o INDEXED BY outreach_manual_recent CROSS JOIN campaigns c ON c.id = o.campaign_id CROSS JOIN leads l ON l.id = o.lead_id
-    WHERE o.status = 'manual' AND c.status = 'active' AND o.updated_at >= ? ORDER BY o.updated_at DESC, o.id DESC LIMIT 501 OFFSET 0`).all(0).map(r => r.detail).join(' | ');
+  const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT o.id FROM outreach o INDEXED BY outreach_manual_recent CROSS JOIN leads l ON l.id = o.lead_id
+    WHERE o.status = 'manual' AND o.campaign_id IN (SELECT value FROM json_each(?)) AND o.updated_at >= ? ORDER BY o.updated_at DESC, o.id DESC LIMIT 501 OFFSET 0`).all('[1,3]', 0).map(r => r.detail).join(' | ');
   assert.match(plan, /outreach_manual_recent/);
   assert.doesNotMatch(plan, /TEMP B-TREE/);
 });

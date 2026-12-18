@@ -9,6 +9,15 @@
   if (TOP && document.querySelector('meta[name="leadshunter-app"]')) {
     document.documentElement.dataset.lhExt = chrome.runtime.getManifest().version;
     document.dispatchEvent(new CustomEvent('lh-ext-ready'));
+    // Forms marked sent here that LeadsHunter hasn't taken yet (it was over its daily limit): the page hides them so they
+    // aren't sent twice. Kept up to date as the extension sends them.
+    const pending = async () => {
+      const ids = await send({ type: 'getOutbox', api: location.origin });
+      document.documentElement.dataset.lhPending = (Array.isArray(ids) ? ids : []).join(',');
+      document.dispatchEvent(new CustomEvent('lh-ext-pending'));
+    };
+    pending(); send({ type: 'flushOutbox' });
+    chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.lhOutbox) pending(); });
     return;
   }
 
@@ -301,7 +310,8 @@
   };
   async function report(P, evidence) {
     const r = await send({ type: 'markSent', api: P.api, oid: P.oid, token: P.token, evidence });
-    if (r && r.ok) { await send({ type: 'clearPending' }); showPanel(`<p class="ok">✓ Marked as sent in LeadsHunter.</p>${evidence ? `<p>${esc(evidence)}</p>` : ''}<div class="r"><button class="b pr" data-a="done">Close tab, back to the queue</button></div>`); }
+    if (r && r.ok && r.queued) { await send({ type: 'clearPending' }); showPanel(`<p class="ok">✓ Saved as sent in this browser.</p><p>LeadsHunter is over its daily limit or can't be reached right now, so the mark goes through when it's back. It's hidden from your queue until then.</p><div class="r"><button class="b pr" data-a="done">Close tab, back to the queue</button></div>`); }
+    else if (r && r.ok) { await send({ type: 'clearPending' }); showPanel(`<p class="ok">✓ Marked as sent in LeadsHunter.</p>${evidence ? `<p>${esc(evidence)}</p>` : ''}<div class="r"><button class="b pr" data-a="done">Close tab, back to the queue</button></div>`); }
     else showPanel(`<p class="bad">${(r && r.error) || 'Could not update LeadsHunter.'}</p><div class="r"><button class="b" data-a="sent">Try again</button></div>`);
   }
   function watchForSuccess(P) {

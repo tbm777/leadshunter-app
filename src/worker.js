@@ -30,6 +30,8 @@ export default {
     } catch (e) {
       if (e instanceof HttpError) return fail(e.status, e.message);
       console.error('API error', url.pathname, e && e.stack || e);
+      // Cloudflare's free daily database allowance is used up: say so (the Manual queue and the extension keep marks in the browser).
+      if (/D1/i.test(String(e && e.message)) && /limit|exceed|quota/i.test(String(e && e.message))) return fail(503, 'LeadsHunter has used up today’s Cloudflare database allowance. It resets at midnight UTC.');
       return fail(500, 'Something went wrong on the server. Try again in a moment.');
     }
   },

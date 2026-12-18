@@ -1,6 +1,19 @@
 // Holds the fill data per tab (so forms inside iframes can get it too) and talks to LeadsHunter (no CORS limits here).
-const S = chrome.storage.session;
+import { KEY, RETRY_MINUTES, post, add, flush, after } from './outbox.js';
+const S = chrome.storage.session, L = chrome.storage.local;
 const key = (t, k) => `${k}:${t}`;
+const box = async () => (await L.get(KEY))[KEY] || [];
+// Marks LeadsHunter couldn't take yet: try again now and then, one flush at a time.
+let flushing = null;
+function flushOutbox() {
+  return flushing ||= (async () => {
+    try { const b = await box(); if (b.length) { const r = await flush(fetch, b); await L.set({ [KEY]: after(await box(), r) }); } }
+    finally { flushing = null; }
+  })();
+}
+chrome.alarms.get('lh-outbox', a => { if (!a) chrome.alarms.create('lh-outbox', { periodInMinutes: RETRY_MINUTES }); });   // created once: re-creating it on every wake would push it back
+chrome.alarms.onAlarm.addListener(a => { if (a.name === 'lh-outbox') flushOutbox(); });
+chrome.runtime.onStartup.addListener(() => flushOutbox());
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tab = sender.tab && sender.tab.id;
   (async () => {
@@ -14,12 +27,16 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (msg.type === 'closeTab') { if (tab != null) chrome.tabs.remove(tab); return reply({ ok: true }); }
     if (msg.type === 'clearPending') { await S.remove([key(tab, 'pending'), key(tab, 'p')]); return reply({ ok: true }); }
     if (msg.type === 'markSent') {
-      try {
-        const res = await fetch(`${msg.api}/api/ext/sent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ oid: msg.oid, token: msg.token, evidence: msg.evidence || '' }) });
-        const j = await res.json().catch(() => ({}));
-        return reply({ ok: res.ok, error: j.error });
-      } catch (e) { return reply({ ok: false, error: 'LeadsHunter could not be reached.' }); }
+      const m = { api: msg.api, oid: msg.oid, token: msg.token, evidence: msg.evidence || '', at: Date.now() };
+      const r = await post(fetch, m);
+      // LeadsHunter is over its daily limit or can't be reached: keep the mark here and send it when it's back.
+      if (r.keep) { await L.set({ [KEY]: add(await box(), m) }); return reply({ ok: true, queued: true }); }
+      if (r.ok) flushOutbox();   // it answers again: send anything still waiting
+      return reply({ ok: r.ok, error: r.error });
     }
+    // The LeadsHunter page asks which of its forms are marked sent here but not yet in LeadsHunter (it hides them).
+    if (msg.type === 'getOutbox') { return reply((await box()).filter(x => x.api === msg.api).map(x => x.oid)); }
+    if (msg.type === 'flushOutbox') { flushOutbox(); return reply({ ok: true }); }
     reply(null);
   })();
   return true;
