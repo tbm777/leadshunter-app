@@ -798,7 +798,9 @@ export async function ingestCell(env, s, params, b) {
         l.rating, l.reviews, l.hours, l.maps_url, l.closed, l.website ? 3 : 4, l.website ? 3 : 2, seq++, t, l.place_id));
   }
   for (const l of updates) {
-    stmts.push(env.DB.prepare('UPDATE leads SET rating = COALESCE(?, rating), reviews = MAX(reviews, ?), hours = COALESCE(?, hours), closed = ?, phone = COALESCE(phone, ?), phone_e164 = COALESCE(phone_e164, ?), seq = ?, updated_at = ? WHERE place_id = ?')
+    // Only when something changed: rewriting an unchanged lead still costs a row written for it and each of its indexes.
+    stmts.push(env.DB.prepare(`UPDATE leads SET rating = COALESCE(?1, rating), reviews = MAX(reviews, ?2), hours = COALESCE(?3, hours), closed = ?4, phone = COALESCE(phone, ?5), phone_e164 = COALESCE(phone_e164, ?6), seq = ?7, updated_at = ?8
+        WHERE place_id = ?9 AND (rating IS NOT COALESCE(?1, rating) OR reviews < ?2 OR hours IS NOT COALESCE(?3, hours) OR closed IS NOT ?4 OR (phone IS NULL AND ?5 IS NOT NULL) OR (phone_e164 IS NULL AND ?6 IS NOT NULL))`)
       .bind(l.rating, l.reviews, l.hours, l.closed, l.phone, l.phone_e164, seq++, t, l.place_id));
   }
   for (const l of excluded.slice(0, 200)) {

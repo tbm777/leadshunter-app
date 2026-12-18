@@ -690,14 +690,41 @@ export async function extSent(env, b) {
   if (want.length !== String(b.token).length || want !== String(b.token)) throw new HttpError(401, 'Not authorised.');
   const o = await env.DB.prepare('SELECT * FROM outreach WHERE id = ?').bind(oid).first();
   if (!o) throw new HttpError(404, 'This item is no longer in LeadsHunter.');
-  if (!SENT.includes(o.status)) {
-    const t = now(), at = sentAt(b);
-    await env.DB.prepare("UPDATE outreach SET status = 'sent_manual', undo_reason = reason, undo_sent_at = sent_at, undo_step = step, reason = NULL, evidence = ?, sent_at = ?, updated_at = ? WHERE id = ?").bind(str(b.evidence, 300) || 'Sent with the extension', at, t, oid).run();
-    await stampVersion(env, o);
-    await setLeadStatus(env, [o.lead_id], 2, [0, 1]);
-    await afterSent(env, oid, 'sent_manual', str(b.evidence, 300) || 'Sent with the extension', at);
-  }
+  if (!SENT.includes(o.status)) await markHandSent(env, o, 'sent_manual', str(b.evidence, 300) || 'Sent with the extension', sentAt(b));
   return json({ ok: true });
+}
+
+/**
+ * A form, call or message you sent by hand: one write to its row covers the status, the message version that went out and
+ * the next step of its sequence (three separate writes before, each costing the row and its indexes), then one line in its
+ * history and the lead marked Contacted. keepEvidence: an empty evidence leaves the row's own.
+ */
+async function markHandSent(env, o, kind, evidence, at, keepEvidence = false) {
+  const t = now(), step = o.step || 1;
+  // The version of the first message that went out (a follow-up or an already stamped row keeps its own).
+  let version = null, msg = null;
+  if (step <= 1 && !o.msg_version) {
+    const c = await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(o.campaign_id).first();
+    if (c) {
+      const g = variantList(c, await variantsOf(env, c.id)).find(x => x.variant === (o.variant || 'A')) || variantList(c, [])[0];
+      version = g.version;
+      msg = g.variant === 'A'
+        ? env.DB.prepare('INSERT OR IGNORE INTO campaign_messages (campaign_id, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, g.version, g.subject, g.message, t)
+        : env.DB.prepare('INSERT OR IGNORE INTO variant_messages (campaign_id, variant, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(c.id, g.variant, g.version, g.subject, g.message, t);
+    }
+  }
+  // The next step, unless the lead replied or asked not to be contacted.
+  const lead = await env.DB.prepare('SELECT status FROM leads WHERE id = ?').bind(o.lead_id).first();
+  const next = [3, 4].includes(lead?.status) ? null : await env.DB.prepare('SELECT delay_days FROM campaign_steps WHERE campaign_id = ? AND step = ?').bind(o.campaign_id, step + 1).first();
+  // Every right-hand side reads the row as it was, so undo_step keeps the step that went out while step moves on.
+  await env.DB.batch([
+    ...(msg ? [msg] : []),
+    env.DB.prepare(`UPDATE outreach SET status = 'sent_manual', undo_reason = reason, undo_sent_at = sent_at, undo_step = step, reason = NULL,
+        evidence = ${keepEvidence ? 'COALESCE(?, evidence)' : '?'}, sent_at = ?, updated_at = ?, msg_version = COALESCE(msg_version, ?), prev_status = NULL, next_at = ?, step = step + ?
+      WHERE id = ?`).bind(evidence, at, t, version, next ? addBizDays(at, next.delay_days) : null, next ? 1 : 0, o.id),
+    env.DB.prepare('INSERT INTO outreach_events (outreach_id, lead_id, campaign_id, step, kind, detail, at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(o.id, o.lead_id, o.campaign_id, step, kind, evidence ? String(evidence).slice(0, 300) : null, at),
+  ]);
+  await setLeadStatus(env, [o.lead_id], 2, [0, 1]);
 }
 
 /** A first message sent by hand: remember which version of its variant's text went out (for the lead's history). */
@@ -837,11 +864,7 @@ export async function itemAction(env, oid, b) {
     const CALL = { talked: 'Talked to them', voicemail: 'Left a voicemail', noanswer: 'No answer' };
     const DONE = { email: 'Email sent', sms: 'Text sent', voicedrop: 'Voicemail dropped' };
     const ev = b.action === 'call' ? `Call: ${CALL[b.outcome] || 'Called'}` : DONE[b.outcome] || null;
-    const at = sentAt(b);
-    await env.DB.prepare("UPDATE outreach SET status = 'sent_manual', undo_reason = reason, undo_sent_at = sent_at, undo_step = step, reason = NULL, evidence = COALESCE(?, evidence), sent_at = ?, updated_at = ? WHERE id = ?").bind(ev, at, t, oid).run();
-    await stampVersion(env, o);
-    await setLeadStatus(env, [o.lead_id], 2, [0, 1]);
-    await afterSent(env, oid, b.action === 'call' ? `call_${CALL[b.outcome] ? b.outcome : 'talked'}` : 'sent_manual', ev, at);
+    await markHandSent(env, o, b.action === 'call' ? `call_${CALL[b.outcome] ? b.outcome : 'talked'}` : 'sent_manual', ev, sentAt(b), true);
   } else if (b.action === 'unsend') {
     await unsend(env, o);
   } else if (b.action === 'replied') {
