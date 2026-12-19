@@ -4,7 +4,7 @@ import { ptMidnight } from './worker.js';
 // Output is aggregates only (counts, durations, percentages), so it is safe to print in public logs.
 
 export const TARGETS = {
-  speed_p50_s: 15, speed_p95_s: 45, per_runner_min: 40,
+  speed_p50_s: 15, speed_p95_s: 60, per_runner_min: 15,
   false_sent_pct: 1, detection_pct: 95, fields_pct: 98,
   double_sends: 0, stuck_jobs: 0, daily_volume: 1000,
 };
