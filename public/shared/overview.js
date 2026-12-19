@@ -58,7 +58,8 @@ export function overviewStats({ leads = [], searches = [], campaigns = null, lim
     sentToday: limits?.tool ? limits.tool.today || 0 : null, cap: limits?.tool ? limits.tool.cap || 0 : null,
     manual: manual || 0,
     campaigns: campRows, activeCampaigns: campRows ? campRows.filter(c => c.status === 'active').length : null,
-    sentAll: campRows ? campRows.reduce((n, c) => n + c.sent, 0) : null,
+    // every campaign, archived ones too, so it matches "Sent all time" on the Campaigns page
+    sentAll: campaigns ? campaigns.reduce((n, c) => n + sentOf(c), 0) : null,
     searches: active.map(s => ({ id: s.id, name: s.name, status: s.status, pct: s.n_areas ? s.areas_done / s.n_areas : s.total ? s.done / s.total : 0, found: s.form && s.form !== 'any' ? s.qualified : s.new, form: !!(s.form && s.form !== 'any') })),
   };
 }

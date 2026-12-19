@@ -17,7 +17,7 @@ function stats() {
   return overviewStats({ leads: A.ST.leads, searches: A.ST.searches, campaigns: o.loaded ? o.campaigns : null, limits: o.loaded ? o.limits : null, manual: o.manual });
 }
 const greet = () => { const h = ptClock().hour; return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
-const n = v => (v === null || v === undefined ? '<span class="ov-wait">—</span>' : A.fmt(v));
+const n = v => (v === null || v === undefined ? '<span class="ov-wait">—</span>' : compact(v));
 
 /** The top row, in the campaign page's dashboard style: leads on the left, today's sending in the middle, campaigns on the right. */
 const pct = (v, tot) => (tot ? Math.round(v / tot * 100) : 0);
@@ -27,7 +27,7 @@ function leadsPanel(s) {
   return `<div class="dk-panel dk-tele"><div class="dk-h"><span class="dk-k">Leads</span><span class="dk-sub num" data-tip="${A.fmt(s.total)} leads">${compact(s.total)} total</span></div>
     ${row('var(--accent)', 'With a form', s.withForm, `${A.fmt(s.withForm)} leads whose website has a contact form`)}
     ${row('var(--info)', 'Ready to contact', s.ready, `${A.fmt(s.ready)} leads still marked New whose website has a contact form`)}
-    ${row('var(--ok)', 'Reached', s.reached, `${A.fmt(s.reached)} leads marked Contacted`)}</div>`;
+    ${row('var(--ok)', 'Reached', s.reached, `${A.fmt(s.reached)} leads marked Contacted or Replied`)}</div>`;
 }
 function todayPanel(s) {
   const have = s.sentToday !== null, p = have && s.cap ? s.sentToday / s.cap : 0;
@@ -44,10 +44,10 @@ function campPanel(s, o) {
   const r = (label, v, small, link) => `<div class="cov-r"><span>${label}</span><b class="num">${v}</b><small>${small}</small>${link}</div>`;
   return `<div class="dk-panel ov-side"><div class="dk-h"><span class="dk-k">Campaigns</span><a class="linkbtn muted" href="#campaigns">All campaigns</a></div>
     <div class="cov-rows">
-      ${r('Sending', n(s.activeCampaigns), 'Active campaigns', '')}
+      ${r('Active', n(s.activeCampaigns), 'Campaigns turned on', '')}
       ${r('Needs you', o.loaded ? `<span class="${s.manual ? 'ov-hot' : ''}">${compact(s.manual)}</span>` : n(null), 'In the Manual queue', s.manual ? '<a class="linkbtn" href="#manual">Open</a>' : '')}
       ${r('Sent', s.sentAll !== null ? `<span data-tip="${A.fmt(s.sentAll)} forms">${compact(s.sentAll)}</span>` : n(null), 'Forms, all time', '')}
-      ${r('Added', compact(s.addedToday), 'Leads today', '')}
+      ${r('Added', compact(s.addedToday), 'Leads today (PT)', '')}
     </div></div>`;
 }
 function funnel(s) {
@@ -57,7 +57,7 @@ function funnel(s) {
     const prev = i ? rows[i - 1][1] : 0;
     return `<div class="ov-frow" data-tip="${A.esc(`${t}: ${A.fmt(v)}${i ? ` (${prev ? fmtPct(v / prev) : '0%'} of ${rows[i - 1][0].toLowerCase()})` : ''}`)}">
       <span class="ov-fl">${l}</span><div class="ov-fbar"><i style="width:${Math.max(v ? 0.8 : 0, v / max * 100).toFixed(2)}%"></i></div>
-      <b class="num">${A.fmt(v)}</b><small class="num">${i ? (prev ? fmtPct(v / prev) : '–') : ''}</small></div>`;
+      <b class="num">${compact(v)}</b><small class="num">${i ? (prev ? fmtPct(v / prev) : '–') : ''}</small></div>`;
   }).join('');
 }
 function addedChart(s) {
@@ -77,14 +77,14 @@ function campaignsBlock(s) {
     const lbl = c.status === 'active' ? (c.sending ? 'Sending' : 'Active') : c.status === 'paused' ? 'Paused' : 'Draft';
     const lim = c.limit ? Math.min(1, c.today / c.limit) : 0;
     return `<a class="ov-camp" href="#campaign/${c.id}">
-      <span class="ov-dot ${st}" aria-hidden="true"></span><div class="ov-cn"><b>${A.esc(c.name)}</b><small>${lbl} · ${A.fmt(c.sent)} sent</small></div>
-      <div class="ov-ct" data-tip="${A.esc(c.limit ? `${A.fmt(c.today)} of ${A.fmt(c.limit)} sent today` : `${A.fmt(c.today)} sent today (automatic daily limit)`)}"><b class="num">${A.fmt(c.today)}</b><small>today</small>${c.limit ? `<div class="ov-mini"><i style="width:${(lim * 100).toFixed(1)}%"></i></div>` : ''}</div></a>`;
+      <span class="ov-dot ${st}" aria-hidden="true"></span><div class="ov-cn"><b>${A.esc(c.name)}</b><small>${lbl} · ${compact(c.sent)} sent</small></div>
+      <div class="ov-ct" data-tip="${A.esc(c.limit ? `${A.fmt(c.today)} of ${A.fmt(c.limit)} sent today` : `${A.fmt(c.today)} sent today (automatic daily limit)`)}"><b class="num">${compact(c.today)}</b><small>today</small>${c.limit ? `<div class="ov-mini"><i style="width:${(lim * 100).toFixed(1)}%"></i></div>` : ''}</div></a>`;
   }).join('') + (s.campaigns.length > 5 ? `<a class="ov-more" href="#campaigns">All ${A.fmt(s.campaigns.length)} campaigns ${A.ic('arrow', 13)}</a>` : '');
 }
 function searchesBlock(s) {
   if (!s.searches.length) return `<div class="ov-empty">No search running. <a class="linkbtn" href="#find">Find leads</a></div>`;
   return s.searches.slice(0, 4).map(j => `<a class="ov-search" href="#find">
-    <span class="ov-dot live" aria-hidden="true"></span><div class="ov-cn"><b>${A.esc(j.name)}</b><small>${j.status === 'queued' ? 'Starting' : `${A.fmt(j.found || 0)} ${j.form ? 'with a form' : 'new leads'} so far`}</small></div>
+    <span class="ov-dot live" aria-hidden="true"></span><div class="ov-cn"><b>${A.esc(j.name)}</b><small>${j.status === 'queued' ? 'Starting' : `${compact(j.found || 0)} ${j.form ? 'with a form' : 'new leads'} so far`}</small></div>
     <div class="ov-sp"><div class="ov-mini"><i style="width:${(Math.min(1, j.pct) * 100).toFixed(1)}%"></i></div><small class="num">${Math.round(j.pct * 100)}%</small></div></a>`).join('');
 }
 
@@ -95,7 +95,7 @@ function body() {
   <div class="ov-grid">
     <section class="card ov-card"><div class="card-h"><div><h3>Pipeline</h3><p>From found to reached, with the share kept at each step</p></div><a class="linkbtn" href="#leads">Leads ${A.ic('arrow', 13)}</a></div>
       <div class="ov-funnel">${funnel(s)}</div></section>
-    <section class="card ov-card"><div class="card-h"><div><h3>Leads added</h3><p><b class="num">${A.fmt(s.addedToday)}</b> today · <b class="num">${A.fmt(s.addedWeek)}</b> in the last 7 days</p></div><a class="linkbtn" href="#find">Find leads ${A.ic('arrow', 13)}</a></div>
+    <section class="card ov-card"><div class="card-h"><div><h3>Leads added</h3><p><b class="num">${compact(s.addedToday)}</b> today · <b class="num">${compact(s.addedWeek)}</b> in the last 7 days</p></div><a class="linkbtn" href="#find">Find leads ${A.ic('arrow', 13)}</a></div>
       <div class="ov-chart">${addedChart(s)}</div></section>
   </div>
   <div class="ov-grid">

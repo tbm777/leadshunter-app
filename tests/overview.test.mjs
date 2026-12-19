@@ -51,7 +51,7 @@ test('day starts stay on midnight across a daylight-saving change', () => {
   for (const b of ptDayStarts(fall, 5)) assert.equal(ptClock(b).hour, 0);
 });
 
-test('campaigns: sent forms, today, active first; archived left out; loading shows nothing yet', () => {
+test('campaigns: sent forms, today, active first; archived left out of the list but kept in all-time sent; loading shows nothing yet', () => {
   const campaigns = [
     { id: 1, name: 'Paused one', status: 'paused', today: 0, daily_limit: 40, counts: { sent: 10, submitted: 5, sent_manual: 2, replied: 1, queued: 3 } },
     { id: 2, name: 'Live', status: 'active', today: 12, daily_limit: 0, counts: { sent: 100, submitted: 0, sent_manual: 4, replied: 3 }, job: { status: 'running' } },
@@ -61,7 +61,7 @@ test('campaigns: sent forms, today, active first; archived left out; loading sho
   assert.deepEqual(s.campaigns.map(c => c.id), [2, 1]);
   assert.deepEqual(s.campaigns.map(c => c.sent), [104, 17]);
   assert.equal(s.campaigns[0].sending, true);
-  assert.equal(s.sentAll, 121);
+  assert.equal(s.sentAll, 121 + 999, 'all time counts archived campaigns too, like the Campaigns page');
   assert.equal(s.activeCampaigns, 1);
   assert.deepEqual([s.sentToday, s.cap, s.manual], [12, 2000, 7]);
   const loading = overviewStats({ now: NOW });
