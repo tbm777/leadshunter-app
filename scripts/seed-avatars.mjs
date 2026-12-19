@@ -79,8 +79,46 @@ ${parts.join('\n\n')}
 `;
 }
 
+// The Webflow business (Dec 19): a new business named Webflow with the avatars Hello, Growth and Contact, 17 emails
+// each, all named Dustin Webflow, with placeholder 555-01xx phones paired line by line. Written to
+// migrations/0061_webflow_avatars.sql. The business is made if there is none of that name; running it twice adds nothing twice.
+export const WEBFLOW = [{ first: 'Hello', emails: list('hello'), position: 1 }, { first: 'Growth', emails: list('growth'), position: 2 }, { first: 'Contact', emails: list('contact'), position: 3 }];
+export function webflowSql() {
+  const NOW = "CAST(strftime('%s','now') AS INTEGER) * 1000";
+  const BIZ = "(SELECT id FROM businesses WHERE lower(trim(name)) = 'webflow' ORDER BY id LIMIT 1)";
+  const seen = new Set();
+  const parts = WEBFLOW.map(a => {
+    for (const e of a.emails) { if (seen.has(e.email)) throw new Error(`${e.email} is in two lists.`); seen.add(e.email); }
+    const rows = q(JSON.stringify(a.emails.map(e => [e.email, e.phone, e.first_name, e.last_name])));
+    const A = `(SELECT id FROM avatars WHERE business_id = ${BIZ} AND lower(first_name) = ${q(a.first.toLowerCase())} ORDER BY id LIMIT 1)`, col = k => `json_extract(e.value, '$[${k}]')`;
+    return `-- ${a.first}: ${a.emails.length} emails.
+INSERT INTO avatars (business_id, first_name, last_name, position, created_at)
+  SELECT ${BIZ}, ${q(a.first)}, '', ${a.position}, ${NOW} WHERE ${A} IS NULL;
+INSERT INTO senders (label, first_name, last_name, email, phone, company, website, country, business_id, daily_max, avatar_id, created_at)
+  SELECT ${col(2)} || ' ' || ${col(3)}, ${col(2)}, ${col(3)}, ${col(0)}, ${col(1)}, 'Webflow', 'webflowmigrationexpert.com', 'United States', ${BIZ}, 40, ${A}, ${NOW}
+  FROM json_each(${rows}) e
+  WHERE NOT EXISTS (SELECT 1 FROM senders x WHERE x.archived = 0 AND x.business_id = ${BIZ} AND lower(x.email) = ${col(0)})
+  ORDER BY e.key;`;
+  });
+  return `-- The Webflow business (written by scripts/seed-avatars.mjs): avatars Hello, Growth and Contact, each email its own
+-- profile named Dustin Webflow, with a placeholder phone (555-01xx, reserved for fiction) to replace later.
+-- Running it twice adds nothing twice.
+
+-- A copy of every sender profile as it was before this, in case anything needs putting back.
+CREATE TABLE IF NOT EXISTS senders_before_webflow AS SELECT * FROM senders;
+
+INSERT INTO businesses (name, position, created_at)
+  SELECT 'Webflow', (SELECT COALESCE(MAX(position), 0) + 1 FROM businesses), ${NOW} WHERE ${BIZ} IS NULL;
+
+${parts.join('\n\n')}
+`;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const out = new URL('../migrations/0059_seed_avatars.sql', import.meta.url);
   writeFileSync(out, seedSql());
   console.log(`Wrote ${fileURLToPath(out)} (${AVATARS.map(x => `${x.first}: ${x.emails.length} emails`).join(', ')}).`);
+  const out2 = new URL('../migrations/0061_webflow_avatars.sql', import.meta.url);
+  writeFileSync(out2, webflowSql());
+  console.log(`Wrote ${fileURLToPath(out2)} (${WEBFLOW.map(x => `${x.first}: ${x.emails.length} emails`).join(', ')}).`);
 }

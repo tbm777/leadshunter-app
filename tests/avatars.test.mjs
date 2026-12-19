@@ -281,3 +281,31 @@ test('the grouping migration puts every other profile in an avatar by first name
   assert.equal(by('loose@x.co'), null);
   assert.equal(all.filter(s => !s.avatar_id).length, 1);
 });
+
+test('the Webflow migration adds the business and Hello, Growth and Contact with 17 named emails each, once', async () => {
+  const { webflowSql, WEBFLOW } = await import('../scripts/seed-avatars.mjs');
+  assert.equal(webflowSql(), readFileSync(new URL('../migrations/0061_webflow_avatars.sql', import.meta.url), 'utf8'), 'the migration is the script’s output');
+  const lists = ['hello', 'growth', 'contact'].map(n => [list(n), phones(n)]);
+  for (const [L, P] of lists) { assert.equal(L.entries.length, 17); assert.equal(P.length, 17); assert.equal(L.errors.length + L.repeats, 0); assert.ok(L.entries.every(e => e.first_name === 'Dustin' && e.last_name === 'Webflow' && e.email.endsWith('@webflowmigrationexpert.com'))); }
+  assert.equal(new Set(lists.flatMap(([L]) => L.entries.map(e => e.email))).size, 51);
+  assert.equal(new Set(lists.flatMap(([, P]) => P)).size, 51);
+  const { db, env } = setup();
+  db.exec('DROP TABLE IF EXISTS senders_before_webflow');
+  const sql = webflowSql();
+  db.exec(sql); db.exec(sql);   // twice: nothing is added twice
+  const biz = db.prepare("SELECT id, position FROM businesses WHERE name = 'Webflow'").all();
+  assert.equal(biz.length, 1); assert.equal(biz[0].position, 3);
+  const avs = db.prepare('SELECT id, first_name, position FROM avatars WHERE business_id = ? ORDER BY position').all(biz[0].id).map(a => ({ ...a }));
+  assert.deepEqual(avs.map(a => [a.first_name, a.position]), [['Hello', 1], ['Growth', 2], ['Contact', 3]]);
+  WEBFLOW.forEach((w, i) => {
+    const ps = rows(db).filter(s => s.avatar_id === avs[i].id);
+    assert.deepEqual(ps.map(s => s.email), w.emails.map(e => e.email));
+    assert.deepEqual(ps.map(s => s.phone), lists[i][1]);
+    assert.ok(ps.every(s => s.label === 'Dustin Webflow' && s.company === 'Webflow' && s.website === 'webflowmigrationexpert.com' && s.business_id === biz[0].id && s.daily_max === 40));
+  });
+  assert.deepEqual([rows(db).find(s => s.email === 'hello.contact@webflowmigrationexpert.com').phone, rows(db).find(s => s.email === 'solutions@webflowmigrationexpert.com').phone], ['(202) 555-0148', '(305) 555-0150']);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM senders_before_webflow').get().n, 2);   // the copy taken before
+  assert.equal(rows(db).filter(s => s.business_id !== biz[0].id).length, 2);   // nothing else touched
+  const o = await body(outreachOverview(env));
+  assert.equal(o.avatars.filter(a => a.business_id === biz[0].id).length, 3);
+});
