@@ -2735,3 +2735,6 @@ button.sps-t.warn:hover{border-color:var(--warn)}
 @media (max-width:860px){.ov-grid{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:640px){.ov-hero{grid-template-columns:minmax(0,1fr);justify-items:center;padding:22px 16px}.ov-kpis{width:100%}.ov-kpi b{font-size:24px}.ov-kpi small{white-space:normal}
   .ov-frow{grid-template-columns:78px minmax(0,1fr) 52px 38px;gap:8px}}
+/* Dark mode: the page is near-black too, so the panel starts a touch lighter and keeps a visible edge. */
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .ov-hero{background:linear-gradient(135deg,#25304A 0%,#12151D 100%);border-color:rgba(255,255,255,.09);box-shadow:none}}
+:root[data-theme="dark"] .ov-hero{background:linear-gradient(135deg,#25304A 0%,#12151D 100%);border-color:rgba(255,255,255,.09);box-shadow:none}
