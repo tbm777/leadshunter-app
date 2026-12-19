@@ -1913,17 +1913,29 @@ function ntActionToast(msg, acts) {
 
 /* ------------------------------------------------------------------ sender profiles */
 // Sender profiles page state: search, and which business sections are folded (kept for this browser session).
-const SP = { q: '', show: 'all', biz: 'all', sel: new Set(), open: new Set(), folded: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-fold') || '[]')); } catch { return new Set(); } })() };
+const SP = { q: '', show: 'all', biz: 'all', sel: new Set(), open: new Set(), menu: null, av: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-av') || '[]')); } catch { return new Set(); } })(), folded: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-fold') || '[]')); } catch { return new Set(); } })() };
+const spAvToggle = k => { SP.av.has(k) ? SP.av.delete(k) : SP.av.add(k); try { sessionStorage.setItem('lh-sp-av', JSON.stringify([...SP.av])); } catch { /* fine */ } };
 const spFold = k => { SP.folded.has(k) ? SP.folded.delete(k) : SP.folded.add(k); try { sessionStorage.setItem('lh-sp-fold', JSON.stringify([...SP.folded])); } catch { /* fine */ } };
 // 555-0100 to 555-0199 are reserved fictional numbers: a profile with one still needs its real phone.
 const fakePhone = ph => /555[\s.-]?01\d\d\b/.test(String(ph || '').replace(/\D/g, '').replace(/^1?(\d{3})(\d{3})(\d{4})$/, '$1 $2-$3'));
 function sendersView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'senders' && A.render()); return loading(); }
   const total = OS.senders.length;
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>The name, email and phone the robot types into each contact form. Each business has its own.</p></div>
+  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>Who your forms come from. Each business has avatars, the people it sends as, and each avatar has its own emails.</p></div>
     <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div>
+  ${total ? `<div class="sp-stats" id="sp-stats">${spStatsHTML()}</div>` : ''}
   ${total > 6 ? `<div class="card sp-bar" id="sp-bar">${spBar()}</div>` : ''}
   <div id="sp-list">${spList()}</div><div id="sp-bulk">${spBulk()}</div>`;
+}
+/** The page's numbers: businesses, avatars, emails, today's sends, and phones still to replace. */
+function spStatsHTML() {
+  const f = A.fmt, L = new Map((OS.limits?.senders || []).map(x => [x.id, x])), ss = OS.senders;
+  const today = ss.reduce((n, s) => n + (L.get(s.id)?.today || 0), 0), cap = ss.reduce((n, s) => n + profCap(s), 0), fake = ss.filter(s => fakePhone(s.phone)).length;
+  const avs = (OS.avatars || []).filter(a => bizName(a.business_id)).length, biz = (OS.businesses || []).length;
+  const tile = (v, l, extra = '', attr = '') => `<div class="sps-t" ${attr}><b class="num">${v}</b><span>${l}</span>${extra}</div>`;
+  return tile(f(biz), `business${biz === 1 ? '' : 'es'}`) + tile(f(avs), `avatar${avs === 1 ? '' : 's'}`) + tile(f(ss.length), `email${ss.length === 1 ? '' : 's'}`)
+    + tile(f(today), `of ${f(cap)} forms sent today`, `<i class="sps-bar"><u style="width:${cap ? Math.min(100, today / cap * 100).toFixed(1) : 0}%"></u></i>`)
+    + (fake ? `<button class="sps-t warn" data-o="spfake" title="Show the profiles with a 555-01xx placeholder phone">${`<b class="num">${f(fake)}</b><span>placeholder phone${fake === 1 ? '' : 's'} to replace</span>`}</button>` : '');
 }
 const spUsedIds = () => new Set(OS.campaigns.filter(c => c.status !== 'archived').flatMap(c => [...campSenderIds(c), ...(c.variants || []).map(v => v.sender_id)]));
 const SP_SHOW = [['all', 'All'], ['used', 'In campaigns'], ['unused', 'Not used'], ['fake', 'Placeholder phone']];
@@ -1942,53 +1954,76 @@ function spBar() {
     <select class="input sp-sel" id="sp-show" aria-label="Show"><option value="all">Any status</option>${[['used', 'In campaigns'], ['unused', 'Not used yet'], ['fake', 'Placeholder phone']].filter(([k]) => n[k]).map(([k, l]) => `<option value="${k}" ${SP.show === k ? 'selected' : ''}>${l} (${A.fmt(n[k])})</option>`).join('')}</select>
     <span class="sp-count">${spFiltering() ? `<b class="num">${A.fmt(shown)}</b> of ${A.fmt(n.all)} profiles<button class="linkbtn" data-o="spclear">Clear filters</button>` : `<b class="num">${A.fmt(n.all)}</b> profiles`}</span>`;
 }
-const spRefresh = () => { A.$('#sp-list').innerHTML = spList(); const bar = A.$('#sp-bar'); if (bar) { const q = A.$('#sp-q'), at = q && document.activeElement === q ? q.selectionStart : null; bar.innerHTML = spBar(); if (at != null) { const n = A.$('#sp-q'); n.focus(); n.setSelectionRange(at, at); } } A.$('#sp-bulk').innerHTML = spBulk(); };
+const spRefresh = () => { A.$('#sp-list').innerHTML = spList(); const sst = A.$('#sp-stats'); if (sst) sst.innerHTML = spStatsHTML(); const bar = A.$('#sp-bar'); if (bar) { const q = A.$('#sp-q'), at = q && document.activeElement === q ? q.selectionStart : null; bar.innerHTML = spBar(); if (at != null) { const n = A.$('#sp-q'); n.focus(); n.setSelectionRange(at, at); } } A.$('#sp-bulk').innerHTML = spBulk(); };
 /** Selected profiles: set one daily limit on all of them, or remove them. */
 function spBulk() {
   const n = SP.sel.size; if (!n) return '';
   return `<div class="sp-bulkbar"><b class="num">${A.fmt(n)} selected</b><span class="sp-bulk-lim"><span>Daily limit</span><input class="input" id="sp-blim" type="number" min="1" max="1000" placeholder="40"><button class="btn sm" data-o="spbulklim">Set</button></span><button class="btn sm ghost danger-out" data-o="spbulkdel">${A.ic('trash', 13)}Remove</button><button class="linkbtn muted" data-o="spbulknone">Clear</button></div>`;
 }
 const SP_PAGE = 20;
+// Avatar colours: picked from the name, so an avatar keeps its colour everywhere.
+const AV_HUES = ['#EE6420', '#2F66D8', '#1C8F58', '#7A4FE0', '#0E7490', '#B4236B', '#B57A00', '#4F5B6E'];
+const avHue = name => { let h = 0; for (const ch of String(name || '').toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return AV_HUES[h % AV_HUES.length]; };
+/** Today's sends and limits, campaigns and placeholder phones, for a set of profiles. */
+function spStats(list, used) {
+  const L = new Map((OS.limits?.senders || []).map(x => [x.id, x]));
+  let today = 0, cap = 0, fake = 0; const camps = new Set();
+  for (const s of list) { const l = L.get(s.id); today += l ? l.today : 0; cap += profCap(s); if (fakePhone(s.phone) || normPhone(s.phone).error) fake++; for (const c of used(s.id)) camps.add(c.id); }
+  return { today, cap, fake, camps: camps.size, n: list.length };
+}
 function spList() {
   const used = id => OS.campaigns.filter(c => c.status !== 'archived' && (campSenderIds(c).includes(id) || (c.variants || []).some(v => v.sender_id === id)));
-  const u = spUsedIds(), q = spFiltering(), match = s => spMatch(s, u);
-  // In an avatar the name is the avatar's, so each row leads with its email.
+  const u = spUsedIds(), q = spFiltering(), match = s => spMatch(s, u), f = A.fmt;
+  // One email of an avatar (or one profile not in an avatar), as a row.
   const row = (s, inAv = false) => {
     const cs = used(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' '), L = (OS.limits?.senders || []).find(x => x.id === s.id);
     return `<div class="sprow ${SP.sel.has(s.id) ? 'sel' : ''}" data-o="editsender" data-sid="${s.id}" title="Edit this profile" role="button" tabindex="0">
-      <span class="spcb ${SP.sel.has(s.id) ? 'on' : ''}" data-spsel="${s.id}" role="checkbox" aria-checked="${SP.sel.has(s.id)}" aria-label="Select ${A.esc(s.label)}" title="Select"><i>${A.ic('check', 12)}</i></span>
-      <span class="spc-av">${A.esc(initials(s))}</span>
+      <span class="spcb ${SP.sel.has(s.id) ? 'on' : ''}" data-spsel="${s.id}" role="checkbox" aria-checked="${SP.sel.has(s.id)}" aria-label="Select ${A.esc(s.email)}" title="Select"><i>${A.ic('check', 12)}</i></span>
       <span class="sprow-id">${inAv ? `<b>${A.esc(s.email)}</b><small>${A.esc(s.label || name)}</small>` : `<b>${A.esc(s.label || name)}</b><small>${A.esc(s.email)}</small>`}</span>
-      <span class="sprow-c">${normPhone(s.phone).error ? `<span class="sp-fake" title="${A.esc(normPhone(s.phone).error)} Edit the profile to fix it.">${A.ic('alert', 12)}Check phone: ${A.esc(s.phone || 'none')}</span>` : fakePhone(s.phone) ? `<span class="sp-fake" title="555-01xx numbers are placeholders. Set the real phone (Edit all sets it on every profile of this business)">${A.ic('alert', 12)}Placeholder phone</span>` : `<span>${A.ic('phone', 13)}${A.esc(s.phone)}</span>`}</span>
-      <span class="sprow-l">${A.fmt(L ? L.today : 0)} of ${A.fmt(profCap(s))} today</span>
+      <span class="sprow-c">${normPhone(s.phone).error ? `<span class="sp-fake" title="${A.esc(normPhone(s.phone).error)} Edit the profile to fix it.">${A.ic('alert', 12)}Check phone: ${A.esc(s.phone || 'none')}</span>` : fakePhone(s.phone) ? `<span class="sp-ph fake" title="555-01xx numbers are placeholders. Edit the profile to set its real phone">${A.ic('phone', 12)}${A.esc(s.phone)}</span>` : `<span class="sp-ph">${A.ic('phone', 12)}${A.esc(s.phone)}</span>`}</span>
+      <span class="sprow-l"><b class="num">${f(L ? L.today : 0)}</b> of ${f(profCap(s))} today</span>
       <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
-      <span class="sprow-e"><button class="sp-dup" data-o="dupsender" data-sid="${s.id}" title="Duplicate: a new profile with the same business details" aria-label="Duplicate ${A.esc(s.label || name)}">${A.ic('copy', 13)}</button>${A.ic('edit', 13)}Edit</span></div>`;
+      <span class="sprow-e"><button class="sp-dup" data-o="dupsender" data-sid="${s.id}" title="Duplicate: a new profile with the same business details" aria-label="Duplicate ${A.esc(s.email)}">${A.ic('copy', 13)}</button><span class="sp-edit">${A.ic('edit', 13)}Edit</span></span></div>`;
   };
+  const rowsCard = (list, ok, noun, inAv) => { const vis = SP.open.has(ok) || q ? list : list.slice(0, SP_PAGE);
+    return `<div class="sprows">${vis.map(x => row(x, inAv)).join('')}${vis.length < list.length ? `<button class="sp-more" data-spopen="${ok}">Show all ${f(list.length)} ${noun}</button>` : ''}</div>`; };
   const groups = byBusiness(OS.senders, 'Other profiles');
   if (!groups.length) return `<div class="card"><div class="empty"><b>Start with your business</b>Add the business you do outreach for, then the people who send for it.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div></div>`;
   const out = groups.map(g => {
     const k = String(g.id ?? 'none'), shown = g.items.filter(match), folded = !q && SP.folded.has(k);
     if (q && !shown.length) return '';
-    const allSel = shown.length && shown.every(s => SP.sel.has(s.id)), avs = g.id != null ? avatarsOf(g.id) : [];
-    // A list shows SP_PAGE rows, then a Show all button (ok: the key that remembers it was opened).
-    const rowsCard = (list, ok, noun, inAv) => { const vis = SP.open.has(ok) || q ? list : list.slice(0, SP_PAGE);
-      return `<div class="card sprows">${vis.map(x => row(x, inAv)).join('')}${vis.length < list.length ? `<button class="sp-more" data-spopen="${ok}">Show all ${A.fmt(list.length)} ${noun}</button>` : ''}</div>`; };
-    const avSec = a => {
-      const mine = g.items.filter(x => x.avatar_id === a.id), list = shown.filter(x => x.avatar_id === a.id);
-      if (q && !list.length) return '';
-      const sel = list.length && list.every(x => SP.sel.has(x.id)), n = mine.length;
-      return `<div class="avsec"><div class="avsec-h"><span class="spc-av avsec-av">${A.esc(initials(a))}</span><span class="avsec-t"><b>${A.esc(avName(a))}</b><small>${n ? `${A.fmt(n)} email${n === 1 ? '' : 's'}${q ? ` · ${A.fmt(list.length)} match${list.length === 1 ? '' : 'es'}` : ''}` : 'No emails yet'}</small></span>
-        <span class="avsec-a">${list.length > 1 ? `<button class="linkbtn muted" data-spselav="${a.id}">${sel ? 'Clear selection' : `Select ${list.length === n ? 'all' : 'shown'}`}</button>` : ''}<button class="btn sm ghost" data-o="avemails" data-aid="${a.id}" title="Give ${A.esc(a.first_name)} more emails">${A.ic('plus', 13)}Add emails</button><button class="btn sm ghost" data-o="editav" data-aid="${a.id}">Rename</button><button class="btn sm ghost" data-o="delav" data-aid="${a.id}" style="color:var(--bad)">Delete</button></span></div>
-        ${list.length ? rowsCard(list, `${k}:${a.id}`, 'emails', true) : `<button class="sp-empty" data-o="avemails" data-aid="${a.id}">${A.ic('plus', 14)}Add ${A.esc(a.first_name)}’s emails</button>`}</div>`;
+    const avs = g.id != null ? avatarsOf(g.id) : [], allSel = shown.length && shown.every(s => SP.sel.has(s.id)), st = spStats(g.items, used);
+    // Avatar cards, then the profiles in no avatar as one more card. Opening a card shows its emails under its row.
+    const cards = [...avs.map(a => ({ key: `a${a.id}`, a, name: avName(a), all: g.items.filter(s => s.avatar_id === a.id) })),
+      { key: `n${k}`, a: null, name: avs.length ? 'Not in an avatar' : 'Profiles', all: g.items.filter(s => !avs.some(a => a.id === s.avatar_id)) }]
+      .map(c => ({ ...c, list: shown.filter(s => c.all.includes(s)) })).filter(c => (c.a && !q) || c.list.length);
+    const card = c => {
+      const open = SP.av.has(c.key) || (q && c.list.length <= 40), S = spStats(c.all, used), pct = S.cap ? Math.min(100, Math.round(S.today / S.cap * 100)) : 0;
+      const sel = c.list.length && c.list.every(s => SP.sel.has(s.id));
+      const acts = c.a ? `<div class="avc-acts"><button class="iconbtn sm" data-o="avemails" data-aid="${c.a.id}" title="Add emails" aria-label="Add emails to ${A.esc(c.name)}">${A.ic('plus', 14)}</button><button class="iconbtn sm" data-o="editav" data-aid="${c.a.id}" title="Rename" aria-label="Rename ${A.esc(c.name)}">${A.ic('edit', 13)}</button><button class="iconbtn sm avc-del" data-o="delav" data-aid="${c.a.id}" title="Delete avatar" aria-label="Delete ${A.esc(c.name)}">${A.ic('trash', 13)}</button></div>` : '';
+      return `<article class="avc ${open ? 'open' : ''} ${c.a ? '' : 'loose'}" style="--avc:${c.a ? avHue(c.name) : 'var(--idle)'}">
+        <button class="avc-main" data-avtoggle="${c.key}" aria-expanded="${open}">
+          <span class="avc-pic">${c.a ? A.esc(initials(c.a)) : A.ic('senders', 18)}</span>
+          <span class="avc-id"><b>${A.esc(c.name)}</b><small>${c.all.length ? `${f(c.all.length)} email${c.all.length === 1 ? '' : 's'}${q ? ` · ${f(c.list.length)} match${c.list.length === 1 ? '' : 'es'}` : ''}` : 'No emails yet'}</small></span>
+          <span class="avc-chev">${A.ic('arrow', 13)}</span></button>
+        ${c.all.length ? `<div class="avc-meter" title="${A.esc(`${f(S.today)} of ${f(S.cap)} forms sent today`)}"><div class="avc-bar"><i style="width:${pct}%"></i></div><span><b class="num">${f(S.today)}</b> of ${f(S.cap)} today</span></div>
+        <div class="avc-tags"><span class="avc-tag ${S.camps ? 'on' : ''}">${S.camps ? `${S.camps} campaign${S.camps === 1 ? '' : 's'}` : 'Not in a campaign'}</span>${S.fake ? `<span class="avc-tag warn" title="Placeholder (555-01xx) or unusable phones to replace">${A.ic('phone', 11)}${f(S.fake)} to replace</span>` : ''}</div>` : `<button class="avc-empty" data-o="avemails" data-aid="${c.a.id}">${A.ic('plus', 13)}Add ${A.esc(c.a.first_name)}’s emails</button>`}
+        <div class="avc-foot">${c.list.length > 1 ? `<button class="linkbtn muted" data-spselgrp="${c.key}" data-bk="${k}">${sel ? 'Clear selection' : `Select ${c.list.length === c.all.length ? 'all' : 'shown'}`}</button>` : '<span></span>'}${acts}</div>
+      </article>${open && c.list.length ? `<div class="avc-panel" style="--avc:${c.a ? avHue(c.name) : 'var(--idle)'}"><div class="avc-ph"><b>${A.esc(c.name)}</b><span>${f(c.list.length)} ${c.a ? 'email' : 'profile'}${c.list.length === 1 ? '' : 's'}</span><button class="iconbtn sm" data-avtoggle="${c.key}" aria-label="Close">${A.ic('x', 13)}</button></div>${rowsCard(c.list, `${k}:${c.key}`, c.a ? 'emails' : 'profiles', !!c.a)}</div>` : ''}`;
     };
-    const rest = shown.filter(x => !avs.some(a => a.id === x.avatar_id));
-    const listHTML = !avs.length ? rowsCard(shown, k, 'profiles', false)
-      : avs.map(avSec).join('') + (rest.length ? `<div class="avsec"><div class="avsec-h"><span class="spc-av avsec-av none">${A.ic('senders', 15)}</span><span class="avsec-t"><b>Not in an avatar</b><small>${A.fmt(rest.length)} profile${rest.length === 1 ? '' : 's'}</small></span></div>${rowsCard(rest, `${k}:none`, 'profiles', false)}</div>` : '');
+    const menuOpen = SP.menu === k;
+    const menu = g.id != null ? `<div class="kebab spk"><button class="iconbtn" data-spmenu="${k}" aria-label="More for ${A.esc(g.name)}" aria-haspopup="menu" aria-expanded="${menuOpen}">${A.ic('dots', 16)}</button>${menuOpen ? `<div class="menu" role="menu">
+        <button role="menuitem" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 14)}Add one profile</button>
+        <button role="menuitem" data-o="addpeople" data-bid="${g.id}">${A.ic('plus', 14)}Add several people</button>
+        ${g.items.length > 1 ? `<button role="menuitem" data-o="editallbiz" data-bid="${g.id}">${A.ic('edit', 14)}Edit all profiles</button>` : ''}
+        <button role="menuitem" data-o="renamebiz" data-bid="${g.id}">${A.ic('edit', 14)}Rename business</button>
+        <button role="menuitem" class="danger" data-o="delbiz" data-bid="${g.id}">${A.ic('trash', 14)}Delete business</button></div>` : ''}</div>` : '';
+    const meta = g.items.length ? [avs.length && `${f(avs.length)} avatar${avs.length === 1 ? '' : 's'}`, `${f(g.items.length)} email${g.items.length === 1 ? '' : 's'}`, `${f(st.today)} of ${f(st.cap)} sent today`].filter(Boolean).join(' · ') : 'No profiles yet';
     return `<section class="bizsec ${folded ? 'folded' : ''}">
-    <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}${q ? ` · ${shown.length} match${shown.length === 1 ? '' : 'es'}` : ''}` : 'No profiles yet'}</span></span></button>
+    <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${meta}${q ? ` · ${f(shown.length)} match${shown.length === 1 ? '' : 'es'}` : ''}</span></span></button>
       ${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}
-      <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button><button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button><button class="btn sm ghost" data-o="newav" data-bid="${g.id}" title="A person who sends for this business, with as many emails as you like">${A.ic('plus', 13)}Add avatar</button><button class="btn sm ghost" data-o="addpeople" data-bid="${g.id}" title="Type each person's name and phone, press Enter for the next one">${A.ic('plus', 13)}Add several</button><button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
-    ${folded ? '' : shown.length || (avs.length && !q) ? listHTML : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`;
+      <div class="bizsec-a">${g.id != null ? `<button class="btn sm primary" data-o="newav" data-bid="${g.id}" title="A person who sends for this business, with as many emails as you like">${A.ic('plus', 13)}Add avatar</button>${menu}` : ''}</div></div>
+    ${folded ? '' : cards.length ? `<div class="avgrid">${cards.map(card).join('')}</div>` : `<button class="sp-empty" data-o="newav" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} avatar</button>`}</section>`;
   }).join('');
   return out || `<div class="card"><div class="empty"><b>No profiles match these filters</b><button class="linkbtn" data-o="spclear">Clear filters</button></div></div>`;
 }
@@ -2428,12 +2463,20 @@ async function onClick(e) {
     const on = ss.every(s => SP.sel.has(s.id)); ss.forEach(s => on ? SP.sel.delete(s.id) : SP.sel.add(s.id));
     A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return;
   }
-  const spsa = t.closest('[data-spselav]');
-  if (spsa) {
-    const aid = +spsa.dataset.spselav, u = spUsedIds(), ss = OS.senders.filter(s => s.avatar_id === aid && spMatch(s, u));
+  const spsg = t.closest('[data-spselgrp]');
+  if (spsg) {   // select the shown emails of one avatar card (or the profiles in no avatar)
+    const key = spsg.dataset.spselgrp, bk = spsg.dataset.bk, u = spUsedIds(), aid = key[0] === 'a' ? +key.slice(1) : null;
+    const inBiz = s => String(s.business_id && bizName(s.business_id) ? s.business_id : 'none') === bk, avIds = new Set((OS.avatars || []).filter(a => String(a.business_id) === bk).map(a => a.id));
+    const ss = OS.senders.filter(s => inBiz(s) && spMatch(s, u) && (aid ? s.avatar_id === aid : !avIds.has(s.avatar_id)));
     const on = ss.every(s => SP.sel.has(s.id)); ss.forEach(s => on ? SP.sel.delete(s.id) : SP.sel.add(s.id));
     A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return;
   }
+  const avt = t.closest('[data-avtoggle]');
+  if (avt) { spAvToggle(avt.dataset.avtoggle); A.$('#sp-list').innerHTML = spList(); return; }
+  const spm = t.closest('[data-spmenu]');
+  if (spm) { SP.menu = SP.menu === spm.dataset.spmenu ? null : spm.dataset.spmenu; A.$('#sp-list').innerHTML = spList(); return; }
+  if (SP.menu && !t.closest('.spk')) { SP.menu = null; const el = A.$('#sp-list'); if (el) el.innerHTML = spList(); }
+  if (t.closest('.spk .menu [data-o]')) SP.menu = null;
   const spo = t.closest('[data-spopen]');
   if (spo) { SP.open.add(spo.dataset.spopen); A.$('#sp-list').innerHTML = spList(); return; }
   const spf = t.closest('[data-spfold]');
@@ -2497,6 +2540,7 @@ async function onClick(e) {
     case 'aprm': apRemoveRow(b.closest('.aprow')); break;
     case 'apsave': await apSave(); break;
     case 'spclear': SP.q = ''; SP.biz = 'all'; SP.show = 'all'; spRefresh(); break;
+    case 'spfake': SP.show = 'fake'; SP.q = ''; spRefresh(); A.$('#sp-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); break;
     case 'spqclear': SP.q = ''; spRefresh(); A.$('#sp-q')?.focus(); break;
     case 'spbulknone': SP.sel.clear(); A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); break;
     case 'spbulklim': {

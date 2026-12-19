@@ -260,3 +260,24 @@ test('deleting an avatar or its business leaves no profile pointing at it', asyn
   await deleteBusiness(env, 5, { profiles: 'remove' });
   assert.equal(db.prepare('SELECT COUNT(*) n FROM senders WHERE avatar_id IS NOT NULL').get().n, 0);
 });
+
+test('the grouping migration puts every other profile in an avatar by first name, changing nothing else', async () => {
+  const { db, env } = setup();
+  const sql = readFileSync(new URL('../migrations/0060_group_into_avatars.sql', import.meta.url), 'utf8');
+  const a = (await body(saveAvatar(env, { business_id: 5, first_name: 'James', emails: ['james@adaptify.tech'] }))).avatar;
+  db.exec(`INSERT INTO senders (label, first_name, last_name, email, phone, business_id, created_at) VALUES
+    ('Maria Brooks', 'Maria', 'Brooks', 'maria.b@x.co', '(512) 555-0120', 6, 0), ('Maria Collins', ' maria', 'Collins', 'maria.c@x.co', '(512) 555-0121', 6, 0),
+    ('Sam Lee', 'Sam', 'Lee', 'sam@x.co', '(512) 555-0122', 6, 0), ('James B', 'James', 'B', 'james.b@adaptify.tech', '(512) 555-0123', 5, 0),
+    ('Loose', 'Nobody', 'Else', 'loose@x.co', '(512) 555-0124', NULL, 0)`);
+  const before = rows(db).map(({ avatar_id, ...r }) => r);
+  db.exec(sql); db.exec(sql);   // twice: the same result
+  const all = rows(db);
+  assert.deepEqual(all.map(({ avatar_id, ...r }) => r), before);   // names, emails, phones untouched
+  const av = db.prepare('SELECT id, business_id, first_name, last_name, position FROM avatars ORDER BY business_id, position').all().map(x => ({ ...x }));
+  assert.deepEqual(av.map(x => [x.business_id, x.first_name, x.last_name, x.position]), [[5, 'James', '', 1], [6, 'Pat', '', 1], [6, 'Maria', '', 2], [6, 'Sam', '', 3]]);
+  const by = e => all.find(s => s.email === e).avatar_id, idOf = n => av.find(x => x.first_name === n).id;
+  assert.equal(by('james.b@adaptify.tech'), a.id);   // joined the James avatar already there
+  assert.deepEqual([by('maria.b@x.co'), by('maria.c@x.co'), by('sam@x.co'), by('pat@other.co')], [idOf('Maria'), idOf('Maria'), idOf('Sam'), idOf('Pat')]);
+  assert.equal(by('loose@x.co'), null);
+  assert.equal(all.filter(s => !s.avatar_id).length, 1);
+});
