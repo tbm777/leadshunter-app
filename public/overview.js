@@ -24,15 +24,18 @@ function ring(s) {
   const r = 54, C = 2 * Math.PI * r, have = s.sentToday !== null;
   const p = have && s.cap ? Math.min(1, s.sentToday / s.cap) : 0;
   return `<a class="ov-ring" href="#campaigns" data-tip="${have ? `${A.fmt(s.sentToday)} of ${A.fmt(s.cap)} forms sent today (all campaigns, Pacific time)` : 'Loading'}">
-    <svg viewBox="0 0 132 132" aria-hidden="true"><circle cx="66" cy="66" r="${r}" class="ov-ring-bg"/>${p > 0 ? `<circle cx="66" cy="66" r="${r}" class="ov-ring-fg" stroke-dasharray="${(p * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 66 66)"/>` : ''}
+    <svg viewBox="0 0 132 132" aria-hidden="true"><defs><linearGradient id="ovRingGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFB07A"/><stop offset="1" stop-color="#EE6420"/></linearGradient></defs>
+      <circle cx="66" cy="66" r="${r}" class="ov-ring-bg"/><circle cx="66" cy="66" r="47.5" class="ov-ring-dial"/>${p > 0 ? `<circle cx="66" cy="66" r="${r}" class="ov-ring-fg" stroke-dasharray="${(p * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 66 66)"/>` : ''}
       ${[0, 0.25, 0.5, 0.75].map(t => `<line x1="66" y1="6" x2="66" y2="11" class="ov-tick" transform="rotate(${t * 360} 66 66)"/>`).join('')}</svg>
     <div><b class="num">${have ? compact(s.sentToday) : n(null)}</b><span>forms sent today</span><small class="num">${have ? `of ${compact(s.cap)} a day` : ''}</small></div></a>`;
 }
-function kpi(href, label, value, sub, cls = '', tip = '') {
-  return `<a class="ov-kpi ${cls}" href="${href}"${tip ? ` data-tip="${A.esc(tip)}"` : ''}><span>${label}</span><b class="num">${value}</b><small>${sub}</small></a>`;
+function kpi(href, label, value, sub, cls = '', tip = '', icon = '') {
+  return `<a class="ov-kpi ${cls}" href="${href}"${tip ? ` data-tip="${A.esc(tip)}"` : ''}><span class="ov-kh">${icon ? `<i class="ov-ki" aria-hidden="true">${A.ic(icon, 14)}</i>` : ''}${label}</span><b class="num">${value}</b><small>${sub}</small></a>`;
 }
+/** Short number for a tile (1.2k), with the exact one for the hover text. */
+const cn = v => (v === null || v === undefined ? '<span class="ov-wait">—</span>' : compact(v));
 function funnel(s) {
-  const rows = [['Found', s.total, 'Leads in your list'], ['With a form', s.withForm, 'A contact form was found on their website'], ['Reached', s.reached, 'Marked Contacted or Replied'], ['Replied', s.replied, 'Marked Replied']];
+  const rows = [['Found', s.total, 'Leads in your list'], ['With a form', s.withForm, 'A contact form was found on their website'], ['Reached', s.reached, 'Leads marked Contacted']];
   const max = Math.max(1, s.total);
   return rows.map(([l, v, t], i) => {
     const prev = i ? rows[i - 1][1] : 0;
@@ -58,7 +61,7 @@ function campaignsBlock(s) {
     const lbl = c.status === 'active' ? (c.sending ? 'Sending' : 'Active') : c.status === 'paused' ? 'Paused' : 'Draft';
     const lim = c.limit ? Math.min(1, c.today / c.limit) : 0;
     return `<a class="ov-camp" href="#campaign/${c.id}">
-      <span class="ov-dot ${st}" aria-hidden="true"></span><div class="ov-cn"><b>${A.esc(c.name)}</b><small>${lbl} · ${A.fmt(c.sent)} sent · ${A.fmt(c.replied)} repl${c.replied === 1 ? 'y' : 'ies'}</small></div>
+      <span class="ov-dot ${st}" aria-hidden="true"></span><div class="ov-cn"><b>${A.esc(c.name)}</b><small>${lbl} · ${A.fmt(c.sent)} sent</small></div>
       <div class="ov-ct" data-tip="${A.esc(c.limit ? `${A.fmt(c.today)} of ${A.fmt(c.limit)} sent today` : `${A.fmt(c.today)} sent today (automatic daily limit)`)}"><b class="num">${A.fmt(c.today)}</b><small>today</small>${c.limit ? `<div class="ov-mini"><i style="width:${(lim * 100).toFixed(1)}%"></i></div>` : ''}</div></a>`;
   }).join('') + (s.campaigns.length > 5 ? `<a class="ov-more" href="#campaigns">All ${A.fmt(s.campaigns.length)} campaigns ${A.ic('arrow', 13)}</a>` : '');
 }
@@ -73,16 +76,17 @@ function body() {
   const s = stats(), o = OS();
   return `
   <section class="ov-hero">
+    <div class="ov-hh"><span class="ov-eb"><i aria-hidden="true"></i>Today · ${dayFmt.format(new Date())}</span><span class="ov-reset">Daily count resets at midnight PT</span></div>
     ${ring(s)}
     <div class="ov-kpis">
-      ${kpi('#leads', 'Ready to contact', A.fmt(s.ready), 'New leads with a form', '', 'Leads still marked New whose website has a contact form')}
-      ${kpi('#manual', 'Need you', n(o.loaded ? s.manual : null), 'In the Manual queue', s.manual ? 'hot' : '', 'Forms the robot handed to you (CAPTCHA, a call, or a check)')}
-      ${kpi('#leads', 'Replies', A.fmt(s.replied), s.reached ? `${fmtPct(s.replyRate)} of leads reached` : 'None reached yet', '', 'Leads marked Replied, against leads marked Contacted or Replied')}
-      ${kpi('#campaigns', 'Campaigns sending', n(s.activeCampaigns), s.sentAll !== null ? `${A.fmt(s.sentAll)} forms sent in all` : 'Loading', '', 'Active campaigns, and every form they have sent')}
+      ${kpi('#leads', 'To contact', cn(s.ready), 'New leads with a form', 'info', `${A.fmt(s.ready)} leads still marked New whose website has a contact form`, 'leads')}
+      ${kpi('#manual', 'Need you', cn(o.loaded ? s.manual : null), 'In the Manual queue', s.manual ? 'manual hot' : 'manual', `${o.loaded ? A.fmt(s.manual) + ' forms' : 'Forms'} the robot handed to you (CAPTCHA, a call, or a check)`, 'manual')}
+      ${kpi('#leads', 'Reached', cn(s.reached), s.reached ? 'Leads marked Contacted' : 'None reached yet', 'ok', `${A.fmt(s.reached)} leads marked Contacted`, 'check')}
+      ${kpi('#campaigns', 'Live campaigns', n(s.activeCampaigns), s.sentAll !== null ? `${compact(s.sentAll)} forms sent in all` : 'Loading', 'teal', s.sentAll !== null ? `${A.fmt(s.activeCampaigns)} active campaigns · ${A.fmt(s.sentAll)} forms sent in all` : 'Active campaigns', 'campaigns')}
     </div>
   </section>
   <div class="ov-grid">
-    <section class="card ov-card"><div class="card-h"><div><h3>Pipeline</h3><p>From found to replied, with the share kept at each step</p></div><a class="linkbtn" href="#leads">Leads ${A.ic('arrow', 13)}</a></div>
+    <section class="card ov-card"><div class="card-h"><div><h3>Pipeline</h3><p>From found to reached, with the share kept at each step</p></div><a class="linkbtn" href="#leads">Leads ${A.ic('arrow', 13)}</a></div>
       <div class="ov-funnel">${funnel(s)}</div></section>
     <section class="card ov-card"><div class="card-h"><div><h3>Leads added</h3><p><b class="num">${A.fmt(s.addedToday)}</b> today · <b class="num">${A.fmt(s.addedWeek)}</b> in the last 7 days</p></div><a class="linkbtn" href="#find">Find leads ${A.ic('arrow', 13)}</a></div>
       <div class="ov-chart">${addedChart(s)}</div></section>

@@ -2668,22 +2668,39 @@ button.sps-t.warn:hover{border-color:var(--warn)}
 .ov-live{display:inline-flex;align-items:center;gap:8px;align-self:flex-start;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 11px;background:var(--surface);white-space:nowrap}
 .ov-live i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 55%,transparent);animation:ovpulse 2.4s ease-out infinite}
 @keyframes ovpulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 55%,transparent)}80%,100%{box-shadow:0 0 0 7px transparent}}
-.ov-hero{position:relative;overflow:hidden;display:grid;grid-template-columns:auto minmax(0,1fr);gap:28px;align-items:center;padding:26px 28px;border-radius:18px;
-  background:linear-gradient(135deg,#1C2438 0%,#0C0E14 100%);color:#E9EBEF;border:1px solid #23262E;box-shadow:0 10px 30px rgba(8,9,12,.18)}
-.ov-ring{position:relative;display:grid;place-items:center;width:152px;height:152px;color:inherit;text-decoration:none;flex:none}
-.ov-ring svg{position:absolute;inset:0;width:100%;height:100%}
+.ov-hero{position:relative;overflow:hidden;isolation:isolate;display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:32px;row-gap:18px;align-items:center;padding:20px 28px 26px;border-radius:20px;
+  background:radial-gradient(420px 260px at 110px 62%,rgba(110,140,255,.16),transparent 70%),linear-gradient(135deg,#1C2438 0%,#0C0E14 100%);color:#E9EBEF;border:1px solid #23262E;box-shadow:0 10px 30px rgba(8,9,12,.18),inset 0 1px 0 rgba(255,255,255,.06)}
+/* Faint blueprint grid, fading out towards the right */
+.ov-hero::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);background-size:26px 26px;
+  -webkit-mask-image:radial-gradient(120% 140% at 0% 50%,#000 0%,transparent 75%);mask-image:radial-gradient(120% 140% at 0% 50%,#000 0%,transparent 75%)}
+.ov-hh{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ov-eb{display:inline-flex;align-items:center;gap:8px;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:#A6ACB8}
+.ov-eb i{width:6px;height:6px;border-radius:50%;background:#3CC283;box-shadow:0 0 8px #3CC283}
+.ov-reset{font-size:11.5px;color:#6E7480}
+.ov-ring{position:relative;display:grid;place-items:center;width:164px;height:164px;color:inherit;text-decoration:none;flex:none}
+.ov-ring::before{content:"";position:absolute;inset:18px;border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.06),transparent 70%)}
+.ov-ring svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .ov-ring-bg{fill:none;stroke:rgba(255,255,255,.08);stroke-width:8}
-.ov-ring-fg{fill:none;stroke:var(--accent);stroke-width:8;stroke-linecap:round;filter:drop-shadow(0 0 6px color-mix(in srgb,var(--accent) 60%,transparent));transition:stroke-dasharray .6s ease}
-.ov-tick{stroke:#3A3F4A;stroke-width:1.5;stroke-linecap:round}
+.ov-ring-fg{fill:none;stroke:url(#ovRingGrad);stroke-width:8;stroke-linecap:round;filter:drop-shadow(0 0 6px rgba(255,122,51,.45));transition:stroke-dasharray .6s ease}
+.ov-ring-dial{fill:none;stroke:rgba(255,255,255,.13);stroke-width:2.5;stroke-dasharray:.6 4.374}
+.ov-tick{stroke:#4A505C;stroke-width:1.5;stroke-linecap:round}
 .ov-ring div{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;line-height:1.15}
-.ov-ring b{font-size:32px;font-weight:600;letter-spacing:-.02em;color:#fff}
+.ov-ring b{font-size:34px;font-weight:600;letter-spacing:-.02em;color:#fff}
 .ov-ring span{font-size:11.5px;color:#A6ACB8;margin-top:3px}
 .ov-ring small{font-size:11px;color:#737A86;margin-top:2px}
 .ov-kpis{position:relative;z-index:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.ov-kpi{display:flex;flex-direction:column;gap:4px;padding:14px 16px;border-radius:12px;background:rgba(255,255,255,.04);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.07);color:inherit;text-decoration:none;min-width:0;transition:border-color .15s,background .15s}
-.ov-kpi:hover{border-color:rgba(255,255,255,.16);background:rgba(255,255,255,.07)}
-.ov-kpi span{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:#8B919D}
-.ov-kpi b{font-size:28px;font-weight:600;letter-spacing:-.02em;color:#fff;line-height:1.1}
+.ov-kpi{--t:#6A95F5;position:relative;overflow:hidden;display:flex;flex-direction:column;gap:6px;padding:14px 16px 15px;border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.02));-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.07);color:inherit;text-decoration:none;min-width:0;transition:border-color .15s,background .15s,transform .15s}
+/* a thin line of the tile's colour along the top edge, brightest in the middle */
+.ov-kpi::before{content:"";position:absolute;left:14px;right:14px;top:0;height:1px;background:linear-gradient(90deg,transparent,var(--t),transparent);opacity:.8}
+.ov-kpi::after{content:"";position:absolute;right:-30px;top:-30px;width:90px;height:90px;border-radius:50%;background:radial-gradient(circle,color-mix(in srgb,var(--t) 22%,transparent),transparent 70%);pointer-events:none}
+.ov-kpi:hover{border-color:rgba(255,255,255,.16);background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.03));transform:translateY(-1px)}
+.ov-kpi.info{--t:#6A95F5}.ov-kpi.manual{--t:#A584F7}.ov-kpi.ok{--t:#3CC283}.ov-kpi.teal{--t:#38BDB4}
+.ov-kh{display:block;padding-right:30px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:#8B919D;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ov-ki{position:absolute;right:12px;top:12px;z-index:1;display:grid;place-items:center;width:24px;height:24px;border-radius:7px;flex:none;color:var(--t);background:color-mix(in srgb,var(--t) 16%,transparent);border:1px solid color-mix(in srgb,var(--t) 28%,transparent)}
+.ov-ki svg{width:14px;height:14px}
+.ov-kpi b{font-size:30px;font-weight:600;letter-spacing:-.02em;color:#fff;line-height:1.1}
 .ov-kpi small{font-size:12px;color:#A6ACB8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ov-kpi.hot{border-color:color-mix(in srgb,var(--manual) 55%,#262A33)}
 .ov-kpi.hot b{color:#C9B6FF}
@@ -2730,10 +2747,10 @@ button.sps-t.warn:hover{border-color:var(--warn)}
 .ov-more:hover{color:var(--ink)}
 .ov-empty{padding:22px 10px;color:var(--muted);font-size:13px}
 .ov-tip{position:fixed;z-index:60;max-width:280px;padding:7px 10px;border-radius:8px;background:#14161B;color:#ECEEF2;font-size:12px;line-height:1.35;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,.25);border:1px solid #2A2E37}
-@media (prefers-reduced-motion:reduce){.ov-live i,.ov-dot.live{animation:none}.ov-ring-fg{transition:none}}
+@media (prefers-reduced-motion:reduce){.ov-live i,.ov-dot.live{animation:none}.ov-ring-fg,.ov-kpi{transition:none}}
 @media (max-width:1100px){.ov-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:860px){.ov-grid{grid-template-columns:minmax(0,1fr)}}
-@media (max-width:640px){.ov-hero{grid-template-columns:minmax(0,1fr);justify-items:center;padding:22px 16px}.ov-kpis{width:100%}.ov-kpi b{font-size:24px}.ov-kpi small{white-space:normal}
+@media (max-width:640px){.ov-hero{grid-template-columns:minmax(0,1fr);justify-items:center;padding:18px 16px 20px}.ov-hh{width:100%}.ov-reset{display:none}.ov-ki{display:none}.ov-kh{padding-right:0}.ov-kpis{width:100%}.ov-kpi b{font-size:24px}.ov-kpi small{white-space:normal}
   .ov-frow{grid-template-columns:78px minmax(0,1fr) 52px 38px;gap:8px}}
 /* Dark mode: the page is near-black too, so the panel starts a touch lighter and keeps a visible edge. */
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .ov-hero{background:linear-gradient(135deg,#25304A 0%,#12151D 100%);border-color:rgba(255,255,255,.09);box-shadow:none}}
