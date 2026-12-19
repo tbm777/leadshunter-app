@@ -22,3 +22,4 @@ console.log('\noutreach runs in the last 8 hours (id | campaign | status | forms
 for (const j of await q(`SELECT id, campaign_id, status, to_check, created_at, finished_at, params FROM searches WHERE kind = 'outreach' AND created_at > ${since} ORDER BY id`)) console.log(`  ${j.id} | ${j.campaign_id} | ${j.status} | ${j.to_check} | ${pt(j.created_at)} | ${pt(j.finished_at)} | ${j.params}`);
 console.log('\nstatus counts per campaign updated in 8h:', JSON.stringify(await q(`SELECT campaign_id c, status, COUNT(*) n FROM outreach WHERE campaign_id IN (SELECT id FROM campaigns WHERE updated_at > ${since}) GROUP BY 1, 2`)));
 console.log('autopause notes:', JSON.stringify(await q("SELECT k, v FROM meta WHERE k LIKE 'autopause:%'")));
+console.log('campaign 2 manual by reason:', JSON.stringify(await q("SELECT reason, COUNT(*) n FROM outreach WHERE campaign_id = 2 AND status = 'manual' GROUP BY 1 ORDER BY n DESC")));
