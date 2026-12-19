@@ -78,3 +78,9 @@ test('searches: only lead searches still running or starting, with progress by m
   const s = overviewStats({ searches, now: NOW });
   assert.deepEqual(s.searches.map(x => [x.id, x.pct, x.found]), [[1, 0.25, 30], [2, 0, 0]]);
 });
+
+test('ring number: short form, rounded down so it never shows more than was sent', async () => {
+  const { compact } = await import('../public/shared/overview.js');
+  assert.deepEqual([0, 999, 1000, 1234, 1999, 2000, 9999, 10000, 12500, 999999, 1200000].map(compact),
+    ['0', '999', '1k', '1.2k', '1.9k', '2k', '9.9k', '10k', '12k', '999k', '1.2M']);
+});

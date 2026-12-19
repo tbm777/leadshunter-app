@@ -62,3 +62,7 @@ export function overviewStats({ leads = [], searches = [], campaigns = null, lim
     searches: active.map(s => ({ id: s.id, name: s.name, status: s.status, pct: s.n_areas ? s.areas_done / s.n_areas : s.total ? s.done / s.total : 0, found: s.form && s.form !== 'any' ? s.qualified : s.new, form: !!(s.form && s.form !== 'any') })),
   };
 }
+
+/** Short form for the ring's centre: 950, 1.2k, 2k, 10k, 1.2M. Rounded down, so it never shows more than was sent; the
+ *  exact number is in the hover text. */
+export const compact = v => (v < 1000 ? String(v) : v < 1e4 ? `${Math.floor(v / 100) / 10}k` : v < 1e6 ? `${Math.floor(v / 1000)}k` : `${Math.floor(v / 1e5) / 10}M`);

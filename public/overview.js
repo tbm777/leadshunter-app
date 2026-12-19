@@ -1,7 +1,7 @@
 // Overview: the landing page. The numbers that matter, in one look, each linking to the page where you act on them.
 // Everything comes from data the app already has (leads in this browser, Search history, Campaigns), so it matches the
 // other pages exactly and adds no database writes; the Campaigns data is refreshed every 5 minutes while you're here.
-import { overviewStats } from './shared/overview.js';
+import { overviewStats, compact } from './shared/overview.js';
 import { ptClock } from './shared/deck.js';
 
 let A, OS = () => ({}), timer = null, lastLoad = 0;
@@ -26,7 +26,7 @@ function ring(s) {
   return `<a class="ov-ring" href="#campaigns" data-tip="${have ? `${A.fmt(s.sentToday)} of ${A.fmt(s.cap)} forms sent today (all campaigns, Pacific time)` : 'Loading'}">
     <svg viewBox="0 0 132 132" aria-hidden="true"><circle cx="66" cy="66" r="${r}" class="ov-ring-bg"/>${p > 0 ? `<circle cx="66" cy="66" r="${r}" class="ov-ring-fg" stroke-dasharray="${(p * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 66 66)"/>` : ''}
       ${[0, 0.25, 0.5, 0.75].map(t => `<line x1="66" y1="6" x2="66" y2="11" class="ov-tick" transform="rotate(${t * 360} 66 66)"/>`).join('')}</svg>
-    <div><b class="num">${n(s.sentToday)}</b><span>forms sent today</span><small class="num">${have ? `of ${A.fmt(s.cap)} a day` : ''}</small></div></a>`;
+    <div><b class="num">${have ? compact(s.sentToday) : n(null)}</b><span>forms sent today</span><small class="num">${have ? `of ${compact(s.cap)} a day` : ''}</small></div></a>`;
 }
 function kpi(href, label, value, sub, cls = '', tip = '') {
   return `<a class="ov-kpi ${cls}" href="${href}"${tip ? ` data-tip="${A.esc(tip)}"` : ''}><span>${label}</span><b class="num">${value}</b><small>${sub}</small></a>`;
