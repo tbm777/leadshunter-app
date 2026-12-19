@@ -1116,11 +1116,24 @@ async function startSearch() {
     if (e.status === 502) refreshSearches();
   } finally { FS.busy = false; refreshFind([]); renderJobs(); }
 }
+/**
+ * Time left for this run: from the map areas finished since it started (busy areas split into more searches, so map
+ * searches alone keep raising the total), and from progress toward the lead limit; whichever finishes first.
+ */
 function etaText(j) {
-  if (j.status !== 'running' || !j.started_at || !j.total || !j.done) return '';
-  const el = Date.now() - j.started_at, left = (el / j.done) * (j.total - j.done);
+  if (j.status !== 'running') return '';
+  const t0 = j.run_at || j.started_at; if (!t0) return '';
+  const el = Date.now() - t0, ests = [];
+  if (j.n_areas) { const d = j.areas_done - (j.run_at ? j.run_areas : 0); if (d > 0) ests.push(el / d * (j.n_areas - j.areas_done)); }
+  else if (j.total && j.done) ests.push(el / j.done * (j.total - j.done));   // searches from before areas were counted
+  if (j.limit && !j.limit_reached) {
+    const got = j.form && j.form !== 'any' ? j.qualified : j.new, g = got - (j.run_at ? j.run_got : 0);
+    if (g > 0) ests.push(el / g * Math.max(0, j.limit - got));
+  }
+  if (!ests.length) return el > 60e3 ? 'working out the time left…' : '';
+  const left = Math.min(...ests), m = Math.round(left / 60e3);
   if (left < 60e3) return 'less than a minute left';
-  return `about ${Math.round(left / 60e3)} min left`;
+  return m < 90 ? `about ${m} min left` : `about ${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min ` : ''}left`;
 }
 function jobsHTML() {
   if (!ST.searches.length) return `<div class="empty"><b>No searches yet</b>Your searches and their progress show up here.</div>`;
@@ -1135,10 +1148,10 @@ function jobsHTML() {
     const checking = j.status === 'running' && (check || (mapsDone && j.to_check > j.checked));
     const stage = j.status === 'queued' ? (resuming ? 'Resuming' : 'Starting') : checking ? 'Checking websites' : j.status === 'running' ? 'Searching Google Maps' : '';
     const pill = stuck ? '<span class="pill c-warn">Not responding</span>' : active ? `<span class="pill c-info">${stage}</span>` : j.status === 'failed' ? '<span class="pill c-bad">Stopped</span>' : j.status === 'cancelled' ? '<span class="pill c-idle">Cancelled</span>' : '<span class="pill c-ok">Done</span>';
-    const pct = check ? (j.to_check ? j.checked / j.to_check : 0) : checking ? (j.to_check ? j.checked / j.to_check : 1) : (j.total ? j.done / j.total : 0);
+    const pct = check ? (j.to_check ? j.checked / j.to_check : 0) : checking ? (j.to_check ? j.checked / j.to_check : 1) : j.n_areas ? j.areas_done / j.n_areas : (j.total ? j.done / j.total : 0);
     const progressLine = j.status === 'queued' ? (resuming ? 'Waiting for GitHub to start the runner. It picks up where it stopped…' : 'Waiting for GitHub to start the runner…')
       : checking ? `${fmt(j.checked)} of ${fmt(j.to_check)} websites checked`
-      : `${fmt(j.done)} of ${fmt(j.total)} map searches${etaText(j) ? ' · ' + etaText(j) : ''}`;
+      : (j.n_areas ? `${fmt(j.areas_done)} of ${fmt(j.n_areas)} areas · ${fmt(j.done)} map searches` : `${fmt(j.done)} of ${fmt(j.total)} map searches`) + (etaText(j) ? ' · ' + etaText(j) : '');
     const meta = [whenPT(j.created_at), check ? '' : (j.locations || []).slice(0, 3).join(', ') + ((j.locations || []).length > 3 ? ` +${j.locations.length - 3}` : ''), check ? '' : (['Business info', 'Website check', 'Contact form check'][j.depth] || '') + (j.emails ? ' + emails' : ''), check || (!j.minReviews && j.maxReviews == null) ? '' : `${fmt(j.minReviews || 0)}–${j.maxReviews == null ? 'any' : fmt(j.maxReviews)} reviews`, check || !j.website || j.website === 'any' ? '' : j.website === 'yes' ? 'with website' : 'no website', check || !j.form || j.form === 'any' ? '' : { form: 'has a form', open: 'no CAPTCHA', captcha: 'CAPTCHA only' }[j.form]].filter(Boolean).join(' · ');
     const stats = check
       ? `<span><b>${fmt(j.checked)}</b> of ${fmt(j.to_check)} checked</span>`

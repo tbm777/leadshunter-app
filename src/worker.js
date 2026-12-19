@@ -219,17 +219,22 @@ const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
 function industryOut(r) {
   return { id: r.id, name: r.name, terms: parse(r.terms, []), categories: parse(r.categories, []), archived: !!r.archived, position: r.position || 0 };
 }
-function searchOut(r) {
+/** Map areas finished: every split search adds to both done and total, and only areas already done get split. */
+const areasDone = (r, params) => (params.nCells ? Math.max(0, Math.min(params.nCells, (r.done_tasks || 0) - ((r.total_tasks || 0) - params.nCells))) : 0);
+/** Progress toward the lead limit: leads with a matching form when filtering by form, otherwise new leads. */
+const limitGot = (r, params) => (params.form && params.form !== 'any' ? r.qualified || 0 : r.new_count || 0);
+export function searchOut(r) {
   const params = parse(r.params, {});
   return {
     id: r.id, kind: r.kind, name: r.name, industry_id: r.industry_id, status: r.status, limit: r.limit_n,
     total: r.total_tasks, done: r.done_tasks, found: r.found, new: r.new_count, dup: r.dup, excluded: r.excluded, filtered: r.filtered || 0, qualified: r.qualified || 0,
     to_check: r.to_check, checked: r.checked, limit_reached: !!r.limit_reached, error: r.error, run_url: r.run_url,
     created_at: r.created_at, started_at: r.started_at, finished_at: r.finished_at, heartbeat_at: r.heartbeat_at,
+    n_areas: params.nCells || 0, areas_done: areasDone(r, params), run_at: r.run_at || null, run_areas: r.run_areas || 0, run_got: r.run_got || 0,
     depth: params.depth ?? 0, emails: !!params.emails, signals: params.signals || ['years', 'chat', 'ads'], minReviews: params.minReviews || 0, maxReviews: params.maxReviews ?? null, website: params.website || 'any', form: params.form || 'any', locations: params.locationLabels || [], terms: params.terms || [], mapless: !!params.mapless, areas: Array.isArray(params.circles) && params.circles.length > 0,
   };
 }
-const SEARCH_COLS = 'id, kind, name, industry_id, params, status, limit_n, total_tasks, done_tasks, found, new_count, dup, excluded, filtered, qualified, to_check, checked, limit_reached, error, run_url, created_at, started_at, finished_at, heartbeat_at';
+const SEARCH_COLS = 'id, kind, name, industry_id, params, status, limit_n, total_tasks, done_tasks, found, new_count, dup, excluded, filtered, qualified, to_check, checked, limit_reached, error, run_url, created_at, started_at, finished_at, heartbeat_at, run_at, run_areas, run_got';
 export const inList = (n) => Array(n).fill('?').join(',');
 export function chunk(arr, n) { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; }
 
@@ -638,7 +643,7 @@ async function runnerRoute(req, env, url) {
   if (!(mm = p.match(/^\/api\/runner\/jobs\/(\d+)(\/[a-z-]+)?$/))) throw new HttpError(404, 'Not found.');
   const id = +mm[1], action = mm[2] || '';
   const wantCells = action === '' && m === 'GET';
-  const s = await env.DB.prepare(`SELECT id, kind, industry_id, params, done_bits, status, limit_n, new_count, qualified, created_at, started_at, campaign_id${wantCells ? ', cells' : ''} FROM searches WHERE id = ?`).bind(id).first();
+  const s = await env.DB.prepare(`SELECT id, kind, industry_id, params, done_bits, status, limit_n, new_count, qualified, done_tasks, total_tasks, created_at, started_at, campaign_id${wantCells ? ', cells' : ''} FROM searches WHERE id = ?`).bind(id).first();
   if (!s) throw new HttpError(404, 'Job not found.');
   const params = parse(s.params, {});
 
@@ -649,7 +654,8 @@ async function runnerRoute(req, env, url) {
   if (action === '/start' && m === 'POST') {
     const b = await body(req);
     if (['cancelled', 'done'].includes(s.status)) return json({ proceed: false, status: s.status });
-    await env.DB.prepare("UPDATE searches SET status = 'running', started_at = COALESCE(started_at, ?), heartbeat_at = ?, run_url = ?, error = NULL WHERE id = ?").bind(now(), now(), String(b.run_url || '').slice(0, 300), id).run();
+    await env.DB.prepare("UPDATE searches SET status = 'running', started_at = COALESCE(started_at, ?), heartbeat_at = ?, run_url = ?, error = NULL, run_at = ?, run_areas = ?, run_got = ? WHERE id = ?")
+      .bind(now(), now(), String(b.run_url || '').slice(0, 300), now(), areasDone(s, params), limitGot(s, params), id).run();
     return json({ proceed: true });
   }
   if (action === '/outreach' && m === 'GET') return O.runnerItems(env, s, params);
@@ -661,6 +667,15 @@ async function runnerRoute(req, env, url) {
   // The map searches and checks it couldn't save are done again by the new run.
   if ((action === '/cell' || action === '/checks') && m === 'POST' && s.kind !== 'outreach' && !OWNED.includes(s.status)) return json({ stop: true, status: s.status, refused: true });
   if (action === '/cell' && m === 'POST') return ingestCell(env, s, params, await body(req));
+  // How many of these places earlier searches already put in Leads (reads only): a full map area that was covered before
+  // isn't split into smaller searches again. Leads this search found itself don't count.
+  if (action === '/known' && m === 'POST') {
+    const b = await body(req);
+    const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(x => String(x || '').trim().slice(0, 200)).filter(Boolean))].slice(0, 100);
+    let known = 0;
+    for (const part of chunk(ids, 90)) known += (await env.DB.prepare(`SELECT COUNT(*) AS n FROM leads WHERE place_id IN (${inList(part.length)}) AND search_id IS NOT ?`).bind(...part, s.id).first()).n;
+    return json({ known });
+  }
   if (action === '/checks' && m === 'POST') return ingestChecks(env, s, params, await body(req));
   if (action === '/pending-checks' && m === 'GET') {
     let rows;

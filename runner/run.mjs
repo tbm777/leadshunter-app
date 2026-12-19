@@ -18,12 +18,20 @@ const API = (process.env.LH_API || '').replace(/\/$/, '');
 const SECRET = process.env.RUNNER_SECRET;
 const JOB = process.env.JOB_ID;
 const GMAPS = process.env.GMAPS_BIN || './gmaps';
-const MAP_CONCURRENCY = +process.env.MAP_CONCURRENCY || 4;
+// Map searches at once. Each is one light request (fast mode, no browser). If Google pushes back, the run drops to
+// MAP_SAFE at once and keeps going instead of stopping.
+const MAP_CONCURRENCY = +process.env.MAP_CONCURRENCY || 8;
+const MAP_SAFE = 4;
+let mapLimit = MAP_CONCURRENCY;
 const CHECK_CONCURRENCY = +process.env.CHECK_CONCURRENCY || 24;
 const DEPTH = 5;              // fast-mode batches of ~20 results per map search
 const SATURATED = 18;         // a map search returns at most ~20 businesses: one this full is split into four smaller ones
 const MAX_SPLIT_LEVEL = 2;
+// A full area whose businesses were nearly all found by earlier searches was covered before: one of its four smaller
+// areas is searched as a probe, and the other three only if the probe turns up businesses Leads doesn't have yet.
+const KNOWN_SKIP = 0.9;
 const HEARTBEAT_MS = +process.env.HEARTBEAT_MS || 30000;
+const BLOCK_WAIT_MS = +process.env.BLOCK_WAIT_MS || 30000;   // first wait after Google pushes back (tests shorten it)
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // A search or check belongs to this run only while the app says it is running (it set that when this run started).
 const stillOurs = status => status === 'running';
@@ -106,13 +114,27 @@ function toPlace(o) {
   };
 }
 
+/** Share (0-1) of these places that earlier searches already put in Leads. 0 when unsure, so the area is searched fully. */
+let jobParams = {};
+/** Places this search would keep (its reviews and website filters); the rest are never saved, so they can't be "known". */
+const wanted = p => { const r = Math.max(0, Math.floor(+p.reviews || 0)), P = jobParams;
+  return r >= (P.minReviews || 0) && (P.maxReviews == null || r <= P.maxReviews) && (P.website !== 'yes' || !!p.website) && (P.website !== 'no' || !p.website); };
+/** Share (0-1) of the wanted places that earlier searches already put in Leads; null when there are fewer than `min`. */
+async function knownShare(places, min) {
+  const ids = places.filter(wanted).slice(0, 100).map(p => p.place_id);
+  if (!API || ids.length < min) return null;
+  try { const r = await api('POST', `/api/runner/jobs/${JOB}/known`, { ids }); return (+r.known || 0) / ids.length; }
+  catch { return 0; }   // unsure: search the whole area
+}
+
 /** One map search, splitting dense cells into smaller ones. Returns {places, extra, blocked}. */
 async function searchCell(cell, term, dir, level = 0) {
   let r = await runGosom(cell, term, dir);
   for (let attempt = 1; r.blocked && attempt <= 3; attempt++) {
     blockedStreak++;
-    log(`Google slowed us down. Waiting ${30 * attempt}s.`);
-    await sleep(30000 * attempt);
+    if (mapLimit > MAP_SAFE) { mapLimit = MAP_SAFE; SM.count('slowed_down', 'yes'); log(`Google pushed back: ${MAP_SAFE} map searches at once from now on.`); }
+    log(`Google slowed us down. Waiting ${Math.round(BLOCK_WAIT_MS * attempt / 1000)}s.`);
+    await sleep(BLOCK_WAIT_MS * attempt);
     r = await runGosom(cell, term, dir);
   }
   if (r.blocked) return { places: [], extra: 0, blocked: true };
@@ -121,13 +143,22 @@ async function searchCell(cell, term, dir, level = 0) {
   let places = r.places, extra = 0;
   if (places.length >= SATURATED && level < MAX_SPLIT_LEVEL) {
     const seen = new Set(places.map(p => p.place_id));
-    for (const child of splitCell(cell)) {
+    // Fewer than 5 businesses this search would keep (say most have too many reviews): not enough to judge, so search the
+    // smaller areas, which is where the smaller businesses show up.
+    let covered = ((await knownShare(places, 5)) ?? 0) >= KNOWN_SKIP;
+    const kids = splitCell(cell);
+    for (let i = 0; i < kids.length; i++) {
+      if (covered && i > 0) { SM.count('split', 'skipped'); break; }
       extra++;
-      const sub = await searchCell(child, term, dir, level + 1);
+      const sub = await searchCell(kids[i], term, dir, level + 1);
       extra += sub.extra;
       if (sub.blocked) return { places, extra, blocked: true };
-      for (const p of sub.places) if (!seen.has(p.place_id)) { seen.add(p.place_id); places.push(p); }
+      const fresh = sub.places.filter(p => !seen.has(p.place_id));
+      for (const p of fresh) { seen.add(p.place_id); places.push(p); }
+      // The probe found businesses Leads doesn't have: search the rest of the area after all.
+      if (covered && i === 0 && ((await knownShare(fresh, 1)) ?? 1) < KNOWN_SKIP) covered = false;
     }
+    SM.count('split', covered ? 'probe_only' : 'full');
   }
   return { places, extra, blocked: false };
 }
@@ -223,6 +254,7 @@ async function rebuildSnapshot() {
 async function main() {
   const job = await api('GET', `/api/runner/jobs/${JOB}`);
   log(`Job ${job.id} (${job.kind}), status ${job.status}`);
+  jobParams = job.params || {};
   const start = await api('POST', `/api/runner/jobs/${JOB}/start`, { run_url: process.env.RUN_URL || '' });
   if (!start.proceed) { log(`Nothing to do: job is ${start.status}.`); return; }
   if (job.kind === 'outreach') {
@@ -252,8 +284,8 @@ async function main() {
     log(`${todo.length} of ${cells.length} map searches left.`);
     const dir = await mkdtemp(join(tmpdir(), 'lh-'));
     let stop = false, next = 0, posted = 0, chain = Promise.resolve();
-    await Promise.all(Array.from({ length: MAP_CONCURRENCY }, async () => {
-      while (!stop && !stopMaps && next < todo.length) {
+    await Promise.all(Array.from({ length: MAP_CONCURRENCY }, async (_, w) => {
+      while (!stop && !stopMaps && next < todo.length && w < mapLimit) {
         // Don't run far ahead of the website checks (matters when the limit counts leads with a form).
         while (wantChecks && checkQueue.length > 80 && !stop && !stopMaps) await sleep(500);
         if (stop || stopMaps) break;
@@ -297,6 +329,8 @@ async function main() {
   clearInterval(heartbeat);
   const metrics = SM.toJSON({ checks: checksPosted, form_check: checkOpts.form });
   const st = metrics.stages;
+  const sp = SM.counts.split || {};
+  if (sp.full || sp.probe_only) log(`Full areas: ${sp.full || 0} split fully, ${sp.probe_only || 0} already covered (1 probe instead of 4 searches).`);
   if (st.map_search) log(`Timing: map search p50 ${(st.map_search.p50 / 1000).toFixed(1)}s, ${st.map_search.n} searches; site check p50 ${st.check_total ? (st.check_total.p50 / 1000).toFixed(1) : '-'}s.`);
   const fin = await api('POST', `/api/runner/jobs/${JOB}/finish`, { error, metrics });
   // Resumed meanwhile: the new run saves its own snapshot, so don't hold it up.
