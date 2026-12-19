@@ -1128,13 +1128,15 @@ function jobsHTML() {
   for (const id of [...JSEL]) if (!ST.searches.some(x => x.id === id && !ACTIVE(x))) JSEL.delete(id);
   const bar = JSEL.size ? `<div class="jselbar"><b class="num">${fmt(JSEL.size)} selected</b>${JSEL.size < ST.searches.filter(x => !ACTIVE(x)).length ? `<button class="linkbtn" data-act="jselall">Select all ${fmt(ST.searches.filter(x => !ACTIVE(x)).length)}</button>` : ''}<button class="linkbtn muted" data-act="jselnone">Clear</button><button class="btn sm" data-act="clearjobs" data-sel="1" style="margin-left:auto;color:var(--bad)">${ic('trash', 13)}Delete selected</button></div>` : '';
   return bar + list.map(j => {
-    const active = ACTIVE(j), check = j.kind === 'check', stuck = active && Date.now() - (j.heartbeat_at || j.started_at || j.created_at) > 5 * 60 * 1000;
+    // A queued search counts from when it was queued: a resumed one keeps its first start time, which isn't this run's.
+    const active = ACTIVE(j), check = j.kind === 'check', stuck = active && Date.now() - (j.status === 'queued' ? j.created_at : (j.heartbeat_at || j.started_at || j.created_at)) > 5 * 60 * 1000;
+    const resuming = j.status === 'queued' && (j.done > 0 || j.checked > 0);
     const mapsDone = !j.total || j.done >= j.total || j.limit_reached;
     const checking = j.status === 'running' && (check || (mapsDone && j.to_check > j.checked));
-    const stage = j.status === 'queued' ? 'Starting' : checking ? 'Checking websites' : j.status === 'running' ? 'Searching Google Maps' : '';
+    const stage = j.status === 'queued' ? (resuming ? 'Resuming' : 'Starting') : checking ? 'Checking websites' : j.status === 'running' ? 'Searching Google Maps' : '';
     const pill = stuck ? '<span class="pill c-warn">Not responding</span>' : active ? `<span class="pill c-info">${stage}</span>` : j.status === 'failed' ? '<span class="pill c-bad">Stopped</span>' : j.status === 'cancelled' ? '<span class="pill c-idle">Cancelled</span>' : '<span class="pill c-ok">Done</span>';
     const pct = check ? (j.to_check ? j.checked / j.to_check : 0) : checking ? (j.to_check ? j.checked / j.to_check : 1) : (j.total ? j.done / j.total : 0);
-    const progressLine = j.status === 'queued' ? 'Waiting for GitHub to start the runner…'
+    const progressLine = j.status === 'queued' ? (resuming ? 'Waiting for GitHub to start the runner. It picks up where it stopped…' : 'Waiting for GitHub to start the runner…')
       : checking ? `${fmt(j.checked)} of ${fmt(j.to_check)} websites checked`
       : `${fmt(j.done)} of ${fmt(j.total)} map searches${etaText(j) ? ' · ' + etaText(j) : ''}`;
     const meta = [whenPT(j.created_at), check ? '' : (j.locations || []).slice(0, 3).join(', ') + ((j.locations || []).length > 3 ? ` +${j.locations.length - 3}` : ''), check ? '' : (['Business info', 'Website check', 'Contact form check'][j.depth] || '') + (j.emails ? ' + emails' : ''), check || (!j.minReviews && j.maxReviews == null) ? '' : `${fmt(j.minReviews || 0)}–${j.maxReviews == null ? 'any' : fmt(j.maxReviews)} reviews`, check || !j.website || j.website === 'any' ? '' : j.website === 'yes' ? 'with website' : 'no website', check || !j.form || j.form === 'any' ? '' : { form: 'has a form', open: 'no CAPTCHA', captcha: 'CAPTCHA only' }[j.form]].filter(Boolean).join(' · ');

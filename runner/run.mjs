@@ -23,7 +23,10 @@ const CHECK_CONCURRENCY = +process.env.CHECK_CONCURRENCY || 24;
 const DEPTH = 5;              // fast-mode batches of ~20 results per map search
 const SATURATED = 18;         // a map search returns at most ~20 businesses: one this full is split into four smaller ones
 const MAX_SPLIT_LEVEL = 2;
+const HEARTBEAT_MS = +process.env.HEARTBEAT_MS || 30000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// A search or check belongs to this run only while the app says it is running (it set that when this run started).
+const stillOurs = status => status === 'running';
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 if (API && !/^https:\/\//.test(API) && !/^http:\/\/(localhost|127\.0\.0\.1)/.test(API)) { console.error("LH_API must be an https URL."); process.exit(2); }
@@ -135,6 +138,7 @@ let checkOpts = { form: false, email: false };
 let stopChecks = false;
 let stopMaps = false;   // set when the form-filter limit is reached during checks
 let checksPosted = 0;
+let cancelled = false;   // the search was cancelled, or resumed so that a new run takes over: wind down
 const checkQueue = [];
 const everQueued = new Set();
 const enqueueCheck = (lead) => { if (lead && lead[1] && !everQueued.has(lead[0])) { everQueued.add(lead[0]); checkQueue.push(lead); } };
@@ -147,7 +151,7 @@ async function flushChecksNow(force = false) {
     const batch = checkResults.splice(0, 50);
     const r = await api('POST', `/api/runner/jobs/${JOB}/checks`, { results: batch });
     checksPosted += batch.length;
-    if (r.stop) { stopChecks = true; stopMaps = true; }
+    if (r.stop) { stopChecks = true; stopMaps = true; if (r.refused) cancelled = true; }
   }
 }
 // Real-browser checks are slower, so only a few run at once.
@@ -235,9 +239,9 @@ async function main() {
   const wantChecks = (job.params.depth || 0) >= 1 || job.params.emails;
   let error = null;
 
-  // Tell the app we're alive every minute for the whole job (map searches and website checks).
-  let cancelled = false;
-  const heartbeat = setInterval(() => api('POST', `/api/runner/jobs/${JOB}/heartbeat`).then(r => { if (r.status === 'cancelled') { cancelled = true; stopChecks = true; stopMaps = true; } }).catch(() => {}), 60000);
+  // Tell the app we're alive every 30 seconds for the whole job (map searches and website checks), and stop as soon as the
+  // search is no longer this run's: cancelled, or resumed (queued again for a new run), or ended some other way.
+  const heartbeat = setInterval(() => api('POST', `/api/runner/jobs/${JOB}/heartbeat`).then(r => { if (!stillOurs(r.status)) { cancelled = true; stopChecks = true; stopMaps = true; } }).catch(() => {}), HEARTBEAT_MS);
   if (wantChecks) startCheckWorkers(); else mapsDone = true;
 
   if (job.kind === 'search') {
@@ -266,7 +270,7 @@ async function main() {
           posted++;
           for (const lead of r.new_leads || []) enqueueCheck(lead);
           if (posted % 10 === 0) log(`${posted}/${todo.length} map searches, last: ${res.places.length} results, ${r.new} new.`);
-          if (r.stop) { stop = true; log('Stopping: limit reached or job cancelled.'); }
+          if (r.stop) { stop = true; if (r.refused) cancelled = true; log(r.refused ? 'Stopping: the search was resumed or ended, so a new run takes over.' : 'Stopping: limit reached or job cancelled.'); }
         }).catch(e => { stop = true; error = 'Could not save results: ' + e.message; });
         await chain;
       }
@@ -277,7 +281,8 @@ async function main() {
 
   // Website checks: leads queued during the search plus anything left unchecked (resumed jobs, check jobs).
   // Stopped by you: end here. Don't start the website checks that were still waiting (they could take a long time).
-  if (!error) { try { const j = await api('GET', `/api/runner/jobs/${JOB}`); if (j.status === 'cancelled') { cancelled = true; stopChecks = true; checkQueue.length = 0; log('Cancelled: skipping the remaining website checks.'); } } catch { /* keep going */ } }
+  if (!error && !cancelled) { try { const j = await api('GET', `/api/runner/jobs/${JOB}`); if (!stillOurs(j.status)) cancelled = true; } catch { /* keep going */ } }
+  if (cancelled) { stopChecks = true; checkQueue.length = 0; log('Cancelled or resumed elsewhere: skipping the remaining website checks.'); }
   if (wantChecks && !error && !cancelled) {
     const pending = await api('GET', `/api/runner/jobs/${JOB}/pending-checks`);
     for (const l of pending.leads) enqueueCheck(l);
@@ -293,7 +298,9 @@ async function main() {
   const metrics = SM.toJSON({ checks: checksPosted, form_check: checkOpts.form });
   const st = metrics.stages;
   if (st.map_search) log(`Timing: map search p50 ${(st.map_search.p50 / 1000).toFixed(1)}s, ${st.map_search.n} searches; site check p50 ${st.check_total ? (st.check_total.p50 / 1000).toFixed(1) : '-'}s.`);
-  await api('POST', `/api/runner/jobs/${JOB}/finish`, { error, metrics });
+  const fin = await api('POST', `/api/runner/jobs/${JOB}/finish`, { error, metrics });
+  // Resumed meanwhile: the new run saves its own snapshot, so don't hold it up.
+  if (fin && fin.superseded) { log('The search was resumed: the new run takes it from here.'); return; }
   try { await rebuildSnapshot(); } catch (e) { log('Snapshot failed (the app still syncs changes):', e.message); }
   if (error) { log(error); process.exitCode = 1; }
 }

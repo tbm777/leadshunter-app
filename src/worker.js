@@ -367,19 +367,49 @@ export async function dispatch(env, id) {
   if (res.status === 404) return `GitHub could not find the runner workflow or the repository ${env.GH_REPO} (${reason || 'not found'}). Make sure GH_TOKEN can access this repository, then press Retry.`;
   return `GitHub could not start the job (error ${res.status}). Press Retry in a minute.`;
 }
-async function cancelSearch(env, id) {
+export async function cancelSearch(env, id) {
   await env.DB.prepare("UPDATE searches SET status = 'cancelled', finished_at = ? WHERE id = ? AND status IN ('queued','running')").bind(now(), id).run();
   return getSearch(env, id);
 }
-async function retrySearch(env, id) {
+/** When a job last showed signs of life: a queued job since it was queued (a resumed job keeps its first start time, which
+ *  says nothing about the new run), a running one since its runner last checked in. */
+export const lastSign = (r) => r.status === 'queued' ? r.created_at : (r.heartbeat_at || r.started_at || r.created_at);
+/** Resume or retry a stopped search where it left off. The run before it is stopped first: GitHub runs one job's runs one
+ *  after another, so a run that is still winding down would otherwise hold the new one at "Starting", and leads it was still
+ *  saving would show up under a search that says it hasn't started. */
+export async function retrySearch(env, id) {
   const row = await env.DB.prepare(`SELECT ${SEARCH_COLS} FROM searches WHERE id = ?`).bind(id).first();
   if (!row) throw new HttpError(404, 'Search not found.');
-  const hb = (await env.DB.prepare('SELECT COALESCE(heartbeat_at, started_at, created_at) AS t FROM searches WHERE id = ?').bind(id).first()).t;
-  const stuck = ['running', 'queued'].includes(row.status) && now() - hb > 5 * 60 * 1000;
+  const stuck = ['running', 'queued'].includes(row.status) && now() - lastSign(row) > 5 * 60 * 1000;
   if (!['failed', 'cancelled'].includes(row.status) && !stuck) throw new HttpError(409, 'This search is still running. If it looks stuck, wait 5 minutes and press Retry again.');
-  await env.DB.prepare("UPDATE searches SET status = 'queued', error = NULL, finished_at = NULL, heartbeat_at = NULL, created_at = ? WHERE id = ?").bind(now(), id).run();
-  row.status = 'queued'; row.error = null;
+  const t = now();
+  // Queued first: from here on the old run's results are refused and it stops at its next check-in.
+  await env.DB.prepare("UPDATE searches SET status = 'queued', error = NULL, finished_at = NULL, heartbeat_at = NULL, created_at = ? WHERE id = ?").bind(t, id).run();
+  await cancelRun(env, row.run_url);
+  // A search that keeps only leads with a form hid the candidates it hadn't checked yet when it stopped. Bring them back so
+  // this run checks them (the same ones Scrape more brings back); without this a resumed search would skip them for good.
+  const params = parse(row.params, {});
+  if (row.kind === 'search' && params.form && params.form !== 'any' && row.finished_at) {
+    const ids = (await env.DB.prepare('SELECT id FROM leads WHERE search_id = ? AND deleted = 1 AND checked_at IS NULL AND website IS NOT NULL AND updated_at <= ? LIMIT 20000').bind(id, row.finished_at).all()).results.map(r => r.id);
+    if (ids.length) {
+      let sq = await reserveSeq(env, ids.length);
+      for (const part of chunk(ids.map(x => env.DB.prepare('UPDATE leads SET deleted = 0, seq = ?, updated_at = ? WHERE id = ? AND deleted = 1 AND checked_at IS NULL').bind(sq++, t, x)), 400)) await env.DB.batch(part);
+    }
+  }
+  row.status = 'queued'; row.error = null; row.created_at = t; row.heartbeat_at = null; row.finished_at = null;
   return dispatchAndReturn(env, row);
+}
+/** Stop a job's earlier GitHub run if it is still going (best effort: a finished run answers 409, which is fine). */
+export async function cancelRun(env, runUrl) {
+  if (!configCheck(env).github || !runUrl) return false;
+  const m = String(runUrl).match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)/);
+  if (!m || m[1].toLowerCase() !== String(env.GH_REPO).toLowerCase()) return false;
+  try {
+    const res = await fetch(`https://api.github.com/repos/${env.GH_REPO}/actions/runs/${m[2]}/cancel`, {
+      method: 'POST', headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: 'application/vnd.github+json', 'user-agent': 'leadshunter-worker', 'x-github-api-version': '2022-11-28' },
+    });
+    return res.status === 202;
+  } catch (e) { console.error('cancel run', e && e.message); return false; }
 }
 /** Raise a finished search's limit and let it continue: matches hidden because the limit was full come back first,
  *  candidates that were never checked get checked, and the map searches it hadn't done yet run (searches that stopped
@@ -626,6 +656,10 @@ async function runnerRoute(req, env, url) {
   if (action === '/outreach-start' && m === 'POST') return O.runnerStartItem(env, s, params, await body(req));
   if (action === '/outreach-result' && m === 'POST') return O.runnerResult(env, s, params, await body(req));
   if (action === '/shot' && m === 'PUT') return O.runnerShot(env, s, params, req, url);
+  // A search or check that was resumed (queued again) or has ended no longer belongs to the run that is still posting:
+  // its results are refused and it is told to stop, so nothing is added while the app says the search is starting.
+  // The map searches and checks it couldn't save are done again by the new run.
+  if ((action === '/cell' || action === '/checks') && m === 'POST' && s.kind !== 'outreach' && !OWNED.includes(s.status)) return json({ stop: true, status: s.status, refused: true });
   if (action === '/cell' && m === 'POST') return ingestCell(env, s, params, await body(req));
   if (action === '/checks' && m === 'POST') return ingestChecks(env, s, params, await body(req));
   if (action === '/pending-checks' && m === 'GET') {
@@ -648,6 +682,8 @@ async function runnerRoute(req, env, url) {
   }
   if (action === '/finish' && m === 'POST') {
     const b = await body(req);
+    // Resumed while this run was winding down: the new run owns the search now, so this one changes nothing.
+    if (s.kind !== 'outreach' && s.status === 'queued') return json({ status: s.status, superseded: true });
     if (s.kind === 'search' && params.form && params.form !== 'any') {
       // Candidates that were never checked can't be shown as matching the form filter.
       const left = (await env.DB.prepare('SELECT id FROM leads WHERE search_id = ? AND checked_at IS NULL AND deleted = 0 LIMIT 5000').bind(id).all()).results;
@@ -665,6 +701,9 @@ async function runnerRoute(req, env, url) {
   }
   throw new HttpError(404, 'Not found.');
 }
+
+/** Job states in which a search's runner may still save results (a cancel keeps what it was already sending). */
+const OWNED = ['running', 'cancelled'];
 
 /** Store a job's timing stats. Numbers and short keys only; anything else is dropped. */
 async function saveMetrics(env, s, params, m, status) {
