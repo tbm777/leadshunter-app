@@ -1913,8 +1913,10 @@ function ntActionToast(msg, acts) {
 
 /* ------------------------------------------------------------------ sender profiles */
 // Sender profiles page state: search, and which business sections are folded (kept for this browser session).
-const SP = { q: '', show: 'all', biz: 'all', sel: new Set(), open: new Set(), menu: null, av: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-av') || '[]')); } catch { return new Set(); } })(), folded: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-fold') || '[]')); } catch { return new Set(); } })() };
-const spAvToggle = k => { SP.av.has(k) ? SP.av.delete(k) : SP.av.add(k); try { sessionStorage.setItem('lh-sp-av', JSON.stringify([...SP.av])); } catch { /* fine */ } };
+const SP = { q: '', show: 'all', biz: 'all', sel: new Set(), open: new Set(), menu: null, av: new Set(), folded: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-fold') || '[]')); } catch { return new Set(); } })() };
+// Avatar cards start closed each time you come to the page; one you open stays open while you work there.
+const spAvToggle = k => { SP.av.has(k) ? SP.av.delete(k) : SP.av.add(k); };
+addEventListener('hashchange', e => { if (!/#senders\b/.test(e.oldURL || '')) { SP.av.clear(); SP.menu = null; } });
 const spFold = k => { SP.folded.has(k) ? SP.folded.delete(k) : SP.folded.add(k); try { sessionStorage.setItem('lh-sp-fold', JSON.stringify([...SP.folded])); } catch { /* fine */ } };
 // 555-0100 to 555-0199 are reserved fictional numbers: a profile with one still needs its real phone.
 const fakePhone = ph => /555[\s.-]?01\d\d\b/.test(String(ph || '').replace(/\D/g, '').replace(/^1?(\d{3})(\d{3})(\d{4})$/, '$1 $2-$3'));
@@ -1998,7 +2000,7 @@ function spList() {
       { key: `n${k}`, a: null, name: avs.length ? 'Not in an avatar' : 'Profiles', all: g.items.filter(s => !avs.some(a => a.id === s.avatar_id)) }]
       .map(c => ({ ...c, list: shown.filter(s => c.all.includes(s)) })).filter(c => (c.a && !q) || c.list.length);
     const card = c => {
-      const open = SP.av.has(c.key) || (q && c.list.length <= 40), S = spStats(c.all, used), pct = S.cap ? Math.min(100, Math.round(S.today / S.cap * 100)) : 0;
+      const open = SP.av.has(c.key), S = spStats(c.all, used), pct = S.cap ? Math.min(100, Math.round(S.today / S.cap * 100)) : 0;
       const sel = c.list.length && c.list.every(s => SP.sel.has(s.id));
       const acts = c.a ? `<div class="avc-acts"><button class="iconbtn sm" data-o="avemails" data-aid="${c.a.id}" title="Add emails" aria-label="Add emails to ${A.esc(c.name)}">${A.ic('plus', 14)}</button><button class="iconbtn sm" data-o="editav" data-aid="${c.a.id}" title="Rename" aria-label="Rename ${A.esc(c.name)}">${A.ic('edit', 13)}</button><button class="iconbtn sm avc-del" data-o="delav" data-aid="${c.a.id}" title="Delete avatar" aria-label="Delete ${A.esc(c.name)}">${A.ic('trash', 13)}</button></div>` : '';
       return `<article class="avc ${open ? 'open' : ''} ${c.a ? '' : 'loose'}" style="--avc:${c.a ? avHue(c.name) : 'var(--idle)'}">
