@@ -6,7 +6,8 @@ import { emailKind, EK_PERSONAL } from './shared/emailkind.js';
 import { clickSelect } from './shared/rangesel.js';
 import { defaultExportName, exportFileName } from './shared/filename.js';
 import { installSelects } from './nselect.js';
-import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto } from './outreach.js';
+import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto, outreachState } from './outreach.js';
+import { install as installOverview, refreshOverview } from './overview.js';
 
 /* ================================================================ basics */
 const $ = s => document.querySelector(s);
@@ -35,6 +36,7 @@ const P = {
   phone: '<path d="M5 3.5h3.2l1.6 4.2-2.1 1.4a11 11 0 0 0 5.7 5.7l1.4-2.1 4.2 1.6v3.2A2 2 0 0 1 17 20.5 14.5 14.5 0 0 1 3.5 7 2 2 0 0 1 5 3.5Z"/>',
   find: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  overview: '<rect x="3" y="3" width="7.5" height="9" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="1.6"/><rect x="13.5" y="11.5" width="7.5" height="9.5" rx="1.6"/><rect x="3" y="15" width="7.5" height="6" rx="1.6"/>',
   leads: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.8.7 3 2.5 3.5 5.2"/>',
   campaigns: '<path d="M21 3 10 14"/><path d="M21 3l-7 18-4-7-7-4z"/>',
   manual: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="m9 13 2 2 4-4"/>',
@@ -233,7 +235,7 @@ function shell() {
   tickClock();
 }
 function renderNav(active) {
-  $('#nav').innerHTML = `<div class="nav-label">Leads</div>` + NAV.map(([id, label, icon]) => `<a href="#${id}" class="${active === id ? 'on' : ''}">${ic(icon)}${label}${id === 'leads' ? `<span class="count">${ST.leads.length >= 1000 ? (ST.leads.length / 1000).toFixed(ST.leads.length >= 10000 ? 0 : 1) + 'k' : ST.leads.length}</span>` : ''}</a>`).join('')
+  $('#nav').innerHTML = `<a href="#overview" class="${active === 'overview' ? 'on' : ''}">${ic('overview')}Overview</a><div class="nav-label">Leads</div>` + NAV.map(([id, label, icon]) => `<a href="#${id}" class="${active === id ? 'on' : ''}">${ic(icon)}${label}${id === 'leads' ? `<span class="count">${ST.leads.length >= 1000 ? (ST.leads.length / 1000).toFixed(ST.leads.length >= 10000 ? 0 : 1) + 'k' : ST.leads.length}</span>` : ''}</a>`).join('')
     + `<div class="nav-label">Outreach</div>` + outreachNav().map(([id, label, icon, n, dot]) => `<a href="${active !== id && NAV_LAST[id] ? NAV_LAST[id] : '#' + id}" class="${active === id ? 'on' : ''}">${ic(icon)}${label}${n ? `<span class="count hot">${n > 999 ? '999+' : n}</span>` : ''}${dot ? `<i class="navdot ${dot}" title="Needs attention"></i>` : ''}</a>`).join('')
     + `<div class="nav-label">Workspace</div><a href="#usage" class="${active === 'usage' ? 'on' : ''}">${ic('chart')}Usage</a>`;
   const rc = $('#railcount'); if (rc) rc.textContent = `${fmt(ST.leads.length)} leads stored here, so filtering is instant and free.`;
@@ -280,8 +282,8 @@ const TITLES = { leads: 'Leads', find: 'Find leads', industries: 'Industries', u
 const V = {}, MOUNT = {}, CRUMBS = {}, NAV_ACTIVE = {}, NAV_LAST = {};
 const SCROLL = new Map();   // scroll position per page, restored when you come back
 function render() {
-  const [view, arg] = (location.hash || '#leads').slice(1).split('/');
-  const v = V[view] ? view : 'leads';
+  const [view, arg] = (location.hash || '#overview').slice(1).split('/');
+  const v = V[view] ? view : 'overview';
   CURRENT_VIEW = v; CURRENT_ARG = arg;
   NAV_LAST[NAV_ACTIVE[v] || v] = location.hash || '#' + v;
   renderNav(NAV_ACTIVE[v] || v);
@@ -304,6 +306,7 @@ function onLeadsChanged() {
   if (CURRENT_VIEW) renderNav(NAV_ACTIVE[CURRENT_VIEW] || CURRENT_VIEW);
   if ($('#vt')) { L$.viewCounts = null; leadsUpdate(); }
   rerenderInd();
+  refreshOverview();
 }
 
 /* ================================================================ leads page */
@@ -1867,6 +1870,8 @@ installSelects();
 installOutreach({
   $, esc, fmt, ic, api, toast, closeOverlay, whenPT, ST, V, MOUNT, TITLES, CRUMBS, NAV_ACTIVE, render, renderNav, sync: () => sync(),
   openLead: (id) => { if (ST.byId.has(id)) leadDrawer(id); else toast('This lead is no longer in your list.', 'alert'); },
+  onOutreach: () => refreshOverview(),
   selection: () => [...L$.sel], currentView: () => CURRENT_VIEW, currentArg: () => CURRENT_ARG, clearSelection: () => { L$.sel.clear(); if ($('#vt')) { renderSel(); renderRows(); } },
 });
+installOverview({ $, esc, fmt, ic, ST, V, MOUNT, TITLES, loadOutreach, currentView: () => CURRENT_VIEW }, outreachState);
 boot();

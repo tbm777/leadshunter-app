@@ -14,6 +14,8 @@ import { ringSegs, arcPath, ptClock, addSample, evenPace } from './shared/deck.j
 
 let A;                       // helpers from app.js
 const OS = { loaded: false, senders: [], avatars: [], campaigns: [], manual: 0 };
+/** The Campaigns data as loaded (read-only use: the Overview page). */
+export const outreachState = () => OS;
 const CP = {};               // campaign page state, per open campaign
 const MQ = { items: [], sel: 0, loading: false };
 let pollT = 0;
@@ -112,6 +114,7 @@ export async function loadOutreach() {
     for (const c of r.campaigns) { const was = OS.campaigns.find(x => x.id === c.id); if (was?.vstats && !Object.keys(c.vstats || {}).length) c.vstats = was.vstats; }
     OS.businesses = r.businesses || []; OS.senders = r.senders; OS.avatars = r.avatars || []; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true; OS.loadedAt = Date.now();
     A.renderNav(A.currentView());
+    A.onOutreach?.();
   } catch (e) { if (e.status !== 401) console.warn('Outreach unavailable', e); }
 }
 function upsertCampaign(c) { const i = OS.campaigns.findIndex(x => x.id === c.id); if (i >= 0) OS.campaigns[i] = c; else OS.campaigns.unshift(c); }
