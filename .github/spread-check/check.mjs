@@ -16,3 +16,9 @@ for (const c of await q("SELECT id, pace, mode, daily_limit, window_start, windo
   console.log('  sent per hour today (PT):', JSON.stringify(await q(`SELECT strftime('%H', sent_at / 1000 - 8 * 3600, 'unixepoch') h, COUNT(*) n FROM outreach WHERE campaign_id = ${c.id} AND sent_at > ${since} GROUP BY 1`)));
 }
 console.log('\nsenders archived for active campaigns:', JSON.stringify(await q("SELECT COUNT(*) n FROM campaigns c JOIN senders s ON s.id = c.sender_id WHERE c.status = 'active' AND s.archived = 1")));
+console.log('\nall campaigns (id | status | pace | next run | updated):');
+for (const c of await q('SELECT id, status, pace, next_send_at, updated_at FROM campaigns ORDER BY updated_at DESC LIMIT 15')) console.log(`  ${c.id} | ${c.status} | ${c.pace} | ${pt(c.next_send_at)} | ${pt(c.updated_at)}`);
+console.log('\noutreach runs in the last 8 hours (id | campaign | status | forms | created | finished | params):');
+for (const j of await q(`SELECT id, campaign_id, status, to_check, created_at, finished_at, params FROM searches WHERE kind = 'outreach' AND created_at > ${since} ORDER BY id`)) console.log(`  ${j.id} | ${j.campaign_id} | ${j.status} | ${j.to_check} | ${pt(j.created_at)} | ${pt(j.finished_at)} | ${j.params}`);
+console.log('\nstatus counts per campaign updated in 8h:', JSON.stringify(await q(`SELECT campaign_id c, status, COUNT(*) n FROM outreach WHERE campaign_id IN (SELECT id FROM campaigns WHERE updated_at > ${since}) GROUP BY 1, 2`)));
+console.log('autopause notes:', JSON.stringify(await q("SELECT k, v FROM meta WHERE k LIKE 'autopause:%'")));
