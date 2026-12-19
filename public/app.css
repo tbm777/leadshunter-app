@@ -2669,7 +2669,7 @@ button.sps-t.warn:hover{border-color:var(--warn)}
 .ov-live i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 55%,transparent);animation:ovpulse 2.4s ease-out infinite}
 @keyframes ovpulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 55%,transparent)}80%,100%{box-shadow:0 0 0 7px transparent}}
 .ov-hero{position:relative;overflow:hidden;display:grid;grid-template-columns:auto minmax(0,1fr);gap:28px;align-items:center;padding:26px 28px;border-radius:18px;
-  background:linear-gradient(135deg,#7A3410 0%,#2A1A16 40%,#12141B 75%,#0C0E14 100%);color:#E9EBEF;border:1px solid #23262E;box-shadow:0 10px 30px rgba(8,9,12,.18)}
+  background:linear-gradient(135deg,#1C2438 0%,#0C0E14 100%);color:#E9EBEF;border:1px solid #23262E;box-shadow:0 10px 30px rgba(8,9,12,.18)}
 .ov-ring{position:relative;display:grid;place-items:center;width:152px;height:152px;color:inherit;text-decoration:none;flex:none}
 .ov-ring svg{position:absolute;inset:0;width:100%;height:100%}
 .ov-ring-bg{fill:none;stroke:rgba(255,255,255,.08);stroke-width:8}
