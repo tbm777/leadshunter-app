@@ -9,7 +9,7 @@ const varbar = attr => `<div class="tagbar varbar"><span class="tagbar-l" title=
 import { render as renderPlain } from './shared/templates/plain.js';
 import { dropZone, folderName, MERGE_MS } from './shared/playbook.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
-import { normPhone, normEmail, splitName, senderErrors, parseEmails } from './shared/senders.js';
+import { normPhone, normEmail, splitName, senderErrors, parseEmailList } from './shared/senders.js';
 import { ringSegs, arcPath, ptClock, addSample, evenPace } from './shared/deck.js';
 
 let A;                       // helpers from app.js
@@ -89,7 +89,7 @@ const vWho = (c, v) => (v.sender_id || sendersOf(c).length < 2 ? firstName(vSend
 const asWho = (it, c) => { const snd = itemSender(it, c); return `${c && (c.variants || []).length ? ` · variant ${it.variant || 'A'}` : ''}${snd ? ` · as ${snd.first_name} ${snd.last_name}` : ''}`; };
 const firstName = snd => snd ? (snd.first_name || snd.label) : 'No sender';
 const domain = u => String(u || '').replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '');
-const initials = s => ((s.first_name || '?')[0] + (s.last_name || '')[0]).toUpperCase();
+const initials = s => ((s.first_name || '?')[0] + ((s.last_name || '')[0] || '')).toUpperCase();
 /* Avatars: a person a business sends as, with several emails (each email is its own profile, with the avatar's name). */
 const avatarsOf = bid => (OS.avatars || []).filter(a => a.business_id === bid);
 const avName = a => [a.first_name, a.last_name].filter(Boolean).join(' ');
@@ -2052,10 +2052,10 @@ function senderDrawer(s = {}, onSaved) {
   A.$('#overlay').innerHTML = `<div class="scrim" data-act="close"><div class="drawer" data-stop role="dialog" aria-label="Sender profile">
     <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : s.copyOf ? `Copy of ${A.esc(s.copyOf)}` : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">Other (no business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div>
-      <div class="field" id="sp-avf" ${avatarsOf(s.business_id || null).length ? '' : 'hidden'}><label for="sp-avatar_id">Avatar</label><select class="input" id="sp-avatar_id">${avOpts(s.business_id || null, s.avatar_id)}</select><span class="help">Every email of an avatar uses the avatar’s name.</span></div></section>
+      <div class="field" id="sp-avf" ${avatarsOf(s.business_id || null).length ? '' : 'hidden'}><label for="sp-avatar_id">Avatar</label><select class="input" id="sp-avatar_id">${avOpts(s.business_id || null, s.avatar_id)}</select><span class="help">Groups this email with the avatar’s other emails. Its name stays its own.</span></div></section>
     <section><h5>Daily limit</h5>
       <div class="field"><label for="sp-daily_max">Forms per day from this profile</label><div class="sset-suffix"><input class="input" id="sp-daily_max" type="number" min="1" max="1000" value="${profCap(s)}"><span>a day</span></div><span class="help">Counted across every campaign that sends as this profile. A campaign's automatic limit adds up its profiles' limits.</span></div></section>
-    <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div><span class="help" id="sp-avlock" hidden>The name comes from the avatar. Rename the avatar to change it on all its emails.</span>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
+    <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
     <section><h5>Your business</h5>${f('company', 'Company')}${f('website', 'Website')}</section>
     <section><h5>Address</h5><span class="help" style="margin-top:-4px">Only typed in when a form asks for an address. Leave it empty and each form gets the city, state and ZIP of the business you're contacting, so you look local. The street is a placeholder.</span>${f('address', 'Street')}<div class="fsrow2">${f('city', 'City')}${f('state', 'State')}</div>${f('zip', 'ZIP code')}</section>
     <section><h5>Questions the form asks that aren't in your profile</h5><span class="help" style="margin-top:-4px">The robot answers these so a form never fails for a missing value. Your subject and message come from the campaign.</span>
@@ -2065,14 +2065,13 @@ function senderDrawer(s = {}, onSaved) {
     <div class="drawer-foot">${s.id ? `<button class="btn ghost" data-o="delsender" data-sid="${s.id}" style="margin-right:auto;color:var(--bad)">Delete</button><button class="btn ghost" data-o="dupsender" data-sid="${s.id}" title="A new profile with the same business, company, website, address and limit">${A.ic('copy', 13)}Duplicate</button>` : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="savesender" data-sid="${s.id || ''}">${s.id ? 'Save changes' : 'Create profile'}</button></div></div></div>`;
   senderDrawer.onSaved = onSaved;
   spAvSync();
-  setTimeout(() => A.$(s.avatar_id ? '#sp-email' : '#sp-first_name')?.focus(), 0);
+  setTimeout(() => A.$(s.avatar_id && s.first_name ? '#sp-email' : '#sp-first_name')?.focus(), 0);
 }
 const avOpts = (bid, sel) => `<option value="">No avatar</option>${avatarsOf(bid).map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${A.esc(avName(a))}</option>`).join('')}`;
-/** With an avatar picked, the drawer's first and last name are the avatar's and can't be typed over. */
+/** Picking an avatar for a profile with no name yet fills in the avatar's name, which can then be changed. */
 function spAvSync() {
-  const a = avById(+A.$('#sp-avatar_id')?.value || 0);
-  for (const k of ['first_name', 'last_name']) { const i = A.$('#sp-' + k); if (!i) continue; if (a) { i.value = a[k]; spCheckField(k, false); } i.readOnly = !!a; i.classList.toggle('locked', !!a); }
-  const h = A.$('#sp-avlock'); if (h) h.hidden = !a;
+  const a = avById(+A.$('#sp-avatar_id')?.value || 0); if (!a) return;
+  for (const k of ['first_name', 'last_name']) { const i = A.$('#sp-' + k); if (i && !i.value.trim() && a[k]) { i.value = a[k]; spCheckField(k, false); } }
 }
 /** A new profile like this one: same business, company, website, address, phone and limit; a new person's name and email. */
 function dupSender(id) {
@@ -2222,10 +2221,10 @@ function avModal(bid, av = null, toEmails = false) {
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal avm" data-stop role="dialog" aria-label="${av ? 'Edit avatar' : 'Add avatar'}" style="max-width:560px">
     <div class="card-h"><div><h2>${av ? A.esc(avName(av)) : `Add an avatar to ${A.esc(bz?.name || 'this business')}`}</h2><p>${av ? `${A.fmt(mine.length)} email${mine.length === 1 ? '' : 's'}. A new name goes on all of them.` : 'A person who sends for this business, with as many emails as you like. Each email is its own profile, with its own daily limit.'}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
-      <div class="fsrow2"><div class="field"><label for="av-first">First name</label><input class="input" id="av-first" data-avk="first" value="${A.esc(av?.first_name || '')}" placeholder="Jessica" maxlength="60" autocomplete="off"><span class="help">[Sender First Name] in a message becomes this.</span></div>
-        <div class="field"><label for="av-last">Last name</label><input class="input" id="av-last" data-avk="last" value="${A.esc(av?.last_name || '')}" placeholder="Hayes" maxlength="60" autocomplete="off"><span class="help">Forms ask for it.</span></div></div>
-      <div class="field"><label for="av-emails">${av ? 'Add emails <span class="opt-tag">optional</span>' : 'Emails'}</label><textarea class="input" id="av-emails" data-avk="emails" rows="7" placeholder="jess@company.com&#10;jessica.m@company.com" spellcheck="false" autocomplete="off"></textarea>
-        <span class="help">One a line, or paste a list.${ss.length ? ` An email that’s already a profile of ${A.esc(bz?.name || 'this business')} joins ${av ? A.esc(av.first_name) : 'the avatar'}.` : ''}</span><span class="help av-count" id="av-count" aria-live="polite"></span></div>
+      <div class="fsrow2"><div class="field"><label for="av-first">First name</label><input class="input" id="av-first" data-avk="first" value="${A.esc(av?.first_name || '')}" placeholder="Jessica" maxlength="60" autocomplete="off"><span class="help">Emails added without a name use it.</span></div>
+        <div class="field"><label for="av-last">Last name <span class="opt-tag">optional</span></label><input class="input" id="av-last" data-avk="last" value="${A.esc(av?.last_name || '')}" placeholder="Hayes" maxlength="60" autocomplete="off"><span class="help">Needed only for emails added without a name.</span></div></div>
+      <div class="field"><label for="av-emails">${av ? 'Add emails <span class="opt-tag">optional</span>' : 'Emails'}</label><textarea class="input" id="av-emails" data-avk="emails" rows="7" placeholder="jess@company.com, Jess Morgan&#10;jessica.m@company.com, Jessica Miller" spellcheck="false" autocomplete="off"></textarea>
+        <span class="help">One a line, or paste a list. A full name after an email is that email’s own name; [Sender First Name] uses it.${ss.length ? ` An email that’s already a profile of ${A.esc(bz?.name || 'this business')} joins ${av ? A.esc(av.first_name) : 'the avatar'}.` : ''}</span><span class="help av-count" id="av-count" aria-live="polite"></span></div>
       <div class="field"><label for="av-phone">Phone for new emails ${tpl.phone ? '<span class="opt-tag">optional</span>' : ''}</label><input class="input" id="av-phone" data-avk="phone" type="tel" placeholder="${A.esc(tpl.phone || '(512) 555-0142')}" autocomplete="off"><span class="help">${tpl.phone ? `Leave empty to use ${A.esc(tpl.phone)}, like ${mine.length ? 'its other emails' : 'this business’s profiles'}.` : 'Forms require one.'}</span></div>
       ${ss.length ? `<span class="help">New emails also get ${A.esc(from)}. You can change any profile later.</span>` : ''}
       <div class="help" id="av-err" style="color:var(--bad)" role="alert"></div></div>
@@ -2235,28 +2234,29 @@ function avModal(bid, av = null, toEmails = false) {
 }
 /** What the typed emails would do: new profiles, profiles that join, ones already in this avatar, and any problem. */
 function avPlan() {
-  const p = parseEmails(A.$('#av-emails')?.value || ''), ss = OS.senders.filter(s => s.business_id === AV.bid);
-  const byEmail = new Map(ss.map(s => [String(s.email).toLowerCase(), s])), out = { emails: p.emails, repeats: p.repeats, add: 0, join: 0, have: 0, errors: p.errors.map(e => `${e.raw}: ${e.error}`) };
-  for (const em of p.emails) {
-    const s = byEmail.get(em), other = s && s.avatar_id && s.avatar_id !== AV.id ? avById(s.avatar_id) : null;
-    if (!s) out.add++;
-    else if (other && other.business_id === AV.bid) out.errors.push(`${em} already belongs to ${avName(other)}. Remove it there first.`);
-    else if (AV.id && s.avatar_id === AV.id) out.have++;
+  const p = parseEmailList(A.$('#av-emails')?.value || ''), ss = OS.senders.filter(s => s.business_id === AV.bid), last = A.$('#av-last')?.value.trim() || '';
+  const byEmail = new Map(ss.map(s => [String(s.email).toLowerCase(), s]));
+  const out = { emails: p.entries, repeats: p.repeats, add: 0, join: 0, have: 0, named: p.entries.filter(e => e.first_name).length, errors: p.errors.map(e => `Line ${e.at} (${e.raw}): ${e.error}`) };
+  for (const e of p.entries) {
+    const s = byEmail.get(e.email), other = s && s.avatar_id && s.avatar_id !== AV.id ? avById(s.avatar_id) : null;
+    if (!s) { out.add++; if (!e.first_name && !last) out.errors.push(`${e.email} has no name. Give the avatar a last name, or put a full name after the email.`); }
+    else if (other && other.business_id === AV.bid) out.errors.push(`${e.email} already belongs to ${avName(other)}. Remove it there first.`);
+    else if (AV.id && s.avatar_id === AV.id && !e.first_name) out.have++;
     else out.join++;
   }
   return out;
 }
 function avCheck(show = true) {
-  const P = avPlan(), first = A.$('#av-first')?.value.trim() || '', last = A.$('#av-last')?.value.trim() || '';
-  const ne = senderErrors({ first_name: first, last_name: last, email: 'x@example.com', phone: '(512) 555-0142' });
+  const P = avPlan(), first = A.$('#av-first')?.value.trim() || '';
+  const ne = senderErrors({ first_name: first, last_name: '-', email: 'x@example.com', phone: '(512) 555-0142' });
   const ph = A.$('#av-phone')?.value.trim() || '', phErr = ph ? normPhone(ph).error : '';
-  const f = A.fmt, bits = [P.add && `${f(P.add)} new`, P.join && `${f(P.join)} already here, joining`, P.have && `${f(P.have)} already in this avatar`, P.repeats && `${f(P.repeats)} repeated, added once`].filter(Boolean);
-  const ct = A.$('#av-count'); if (ct) ct.textContent = P.emails.length ? `${f(P.emails.length)} email${P.emails.length === 1 ? '' : 's'}: ${bits.join(', ')}.` : '';
-  const err = P.errors[0] ? (P.errors.length > 1 ? `${P.errors[0]} (and ${P.errors.length - 1} more)` : P.errors[0]) : phErr || (show ? ne.first_name || ne.last_name || (!AV.id && !P.emails.length ? 'Add at least one email.' : '') : '');
+  const f = A.fmt, n = P.emails.length, bits = [P.add && `${f(P.add)} new`, P.join && `${f(P.join)} already here, joining`, P.have && `${f(P.have)} already in this avatar`, P.named && `${f(P.named)} with ${P.named === 1 ? 'its' : 'their'} own name`, P.repeats && `${f(P.repeats)} repeated, added once`].filter(Boolean);
+  const ct = A.$('#av-count'); if (ct) ct.textContent = n ? `${f(n)} email${n === 1 ? '' : 's'}: ${bits.join(', ')}.` : '';
+  const err = P.errors[0] ? (P.errors.length > 1 ? `${P.errors[0]} (and ${P.errors.length - 1} more)` : P.errors[0]) : phErr || (show ? ne.first_name || (!AV.id && !n ? 'Add at least one email.' : '') : '');
   const el = A.$('#av-err'); if (el) el.textContent = err;
   A.$('#av-emails')?.classList.toggle('bad', !!P.errors.length);
   const go = A.$('#av-go'); if (go) go.disabled = !!P.errors.length || !!phErr;
-  return { P, ok: !err && !ne.first_name && !ne.last_name && (AV.id || P.emails.length) };
+  return { P, ok: !err && !ne.first_name && (AV.id || n) };
 }
 async function avSave() {
   const { P, ok } = avCheck(true); if (!ok) return;

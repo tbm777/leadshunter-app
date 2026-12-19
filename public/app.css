@@ -2565,7 +2565,6 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .avsec-a{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .avm textarea.input{font-family:var(--f-mono,ui-monospace,monospace);font-size:12.5px;line-height:1.5;resize:vertical;min-height:120px}
 .av-count:empty{display:none}
-.input.locked{background:var(--surface-2);color:var(--muted)}
 /* In a long profile picker: an avatar's name above its emails. */
 .spgrp{grid-column:1/-1;display:flex;align-items:baseline;gap:8px;padding:10px 10px 4px;font-size:12.5px}
 .spgrp:first-child{padding-top:4px}

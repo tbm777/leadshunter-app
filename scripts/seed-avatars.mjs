@@ -1,0 +1,86 @@
+// Writes the migration that sets up the first avatars:
+//  - Adaptify: the existing James profile becomes the avatar James; Jessica and Lisa get 60 emails each.
+//  - The Bat Marketing (the business whose profiles use @thebatmarketing.com): David gets 60 emails. The 24 David
+//    profiles already there (david.anderson@ and so on) join him.
+// scripts/data/<name>-emails.txt has one "email, Full Name" a line, so each email keeps its own name (Jess Morgan,
+// Dave Miller), and <name>-phones.txt the phone for the email on the same line (all in the 555-0100 to 555-0199 range,
+// which is reserved for fiction; the app lists them under "Placeholder phone" to replace). A new email becomes its own
+// profile with the company, website, address and daily limit of a profile already in that business (James at Adaptify,
+// David Anderson at The Bat Marketing). A profile already there joins and takes its name and phone from the lists.
+//   node scripts/seed-avatars.mjs
+// It only writes migrations/0059_seed_avatars.sql; the Deploy workflow applies it like any other migration.
+// The SQL is safe to run more than once, and adds nothing for a business it can't find.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { normPhone, parseEmailList } from '../public/shared/senders.js';
+
+const list = name => {
+  const r = parseEmailList(readFileSync(new URL(`./data/${name}-emails.txt`, import.meta.url), 'utf8'));
+  if (r.errors.length || r.repeats) throw new Error(`${name}-emails.txt: ${r.errors[0] ? `line ${r.errors[0].at}: ${r.errors[0].error}` : 'an email is listed twice'}`);
+  if (r.entries.some(e => !e.first_name || !e.last_name)) throw new Error(`${name}-emails.txt: every email needs a full name.`);
+  const phones = readFileSync(new URL(`./data/${name}-phones.txt`, import.meta.url), 'utf8').split('\n').map(x => x.trim()).filter(Boolean).map((x, i) => {
+    const p = normPhone(x); if (p.error) throw new Error(`${name}-phones.txt line ${i + 1}: ${p.error}`); return p.value;
+  });
+  if (phones.length !== r.entries.length) throw new Error(`${name}: ${r.entries.length} emails but ${phones.length} phones.`);
+  return r.entries.map((e, i) => ({ ...e, phone: phones[i] }));
+};
+const q = s => `'${String(s).replace(/'/g, "''")}'`;
+
+// Each business is found by what's in it, not only its name, since names can be edited in the app.
+const ADAPTIFY = "(SELECT id FROM businesses WHERE lower(trim(name)) LIKE 'adaptify%' ORDER BY lower(trim(name)) = 'adaptify' DESC, id LIMIT 1)";
+const JAMES = `(SELECT id FROM senders WHERE archived = 0 AND business_id = ${ADAPTIFY} AND lower(trim(first_name)) = 'james' ORDER BY id LIMIT 1)`;
+const TBM = "(SELECT business_id FROM senders WHERE archived = 0 AND business_id IS NOT NULL AND lower(email) LIKE '%@thebatmarketing.com' ORDER BY lower(email) = 'david.anderson@thebatmarketing.com' DESC, id LIMIT 1)";
+const TBM_TPL = `(SELECT id FROM senders WHERE archived = 0 AND business_id = ${TBM} AND lower(email) LIKE '%@thebatmarketing.com' ORDER BY lower(email) = 'david.anderson@thebatmarketing.com' DESC, lower(trim(first_name)) = 'david' DESC, id LIMIT 1)`;
+export const AVATARS = [
+  { first: 'Jessica', emails: list('jessica'), biz: ADAPTIFY, tpl: JAMES, position: 2 },
+  { first: 'Lisa', emails: list('lisa'), biz: ADAPTIFY, tpl: JAMES, position: 3 },
+  { first: 'David', emails: list('david'), biz: TBM, tpl: TBM_TPL, position: 1 },
+];
+
+export function seedSql() {
+  const NOW = "CAST(strftime('%s','now') AS INTEGER) * 1000";
+  const AV = (biz, n) => `(SELECT id FROM avatars WHERE business_id = ${biz} AND lower(first_name) = ${q(n.toLowerCase())} ORDER BY id LIMIT 1)`;
+  const seen = new Set();
+  const parts = AVATARS.map((a, i) => {
+    for (const e of a.emails) { if (seen.has(e.email)) throw new Error(`${e.email} is in two lists.`); seen.add(e.email); }
+    const rows = q(JSON.stringify(a.emails.map(e => [e.email, e.phone, e.first_name, e.last_name])));
+    const F = q(a.first), A = AV(a.biz, a.first), col = (k, v = 'value') => `json_extract(${v}, '$[${k}]')`;
+    const mine = k => `(SELECT ${col(k)} FROM json_each(${rows}) WHERE ${col(0)} = lower(senders.email))`;
+    return `-- ${a.first}: the avatar, then ${a.emails.length} emails, each with its own name. One already a profile of this business (and in
+-- no avatar) joins, taking its name and phone from the list.
+INSERT INTO avatars (business_id, first_name, last_name, position, created_at)
+  SELECT ${a.biz}, ${F}, '', ${a.position}, ${NOW} WHERE ${a.tpl} IS NOT NULL AND ${A} IS NULL;
+UPDATE senders SET avatar_id = ${A}, first_name = ${mine(2)}, last_name = ${mine(3)}, phone = ${mine(1)},
+    label = CASE WHEN label = '' OR label = first_name || ' ' || last_name THEN ${mine(2)} || ' ' || ${mine(3)} ELSE label END
+  WHERE archived = 0 AND avatar_id IS NULL AND business_id = ${a.biz} AND ${A} IS NOT NULL
+    AND lower(email) IN (SELECT ${col(0)} FROM json_each(${rows}));
+INSERT INTO senders (label, first_name, last_name, email, phone, company, website, address, city, state, zip, country, business_id, daily_max, avatar_id, created_at)
+  SELECT ${col(2, 'e.value')} || ' ' || ${col(3, 'e.value')}, ${col(2, 'e.value')}, ${col(3, 'e.value')}, ${col(0, 'e.value')}, ${col(1, 'e.value')}, t.company, t.website, t.address, t.city, t.state, t.zip, t.country, t.business_id, t.daily_max, ${A}, ${NOW}
+  FROM json_each(${rows}) e JOIN senders t ON t.id = ${a.tpl}
+  WHERE ${A} IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM senders x WHERE x.archived = 0 AND x.business_id = t.business_id AND lower(x.email) = ${col(0, 'e.value')})
+  ORDER BY e.key;`;
+  });
+  return `-- The first avatars (written by scripts/seed-avatars.mjs). Adaptify: James from his existing profile, then Jessica
+-- and Lisa. The Bat Marketing: David, whose existing David profiles join him. Each email has its own name and
+-- phone (555-01xx, reserved for fiction, to replace later); new emails copy the rest from a profile of the same business.
+-- Nothing is added for a business that isn't there; running it twice adds nothing twice.
+
+-- A copy of every sender profile as it was before this, in case anything needs putting back.
+CREATE TABLE IF NOT EXISTS senders_before_avatars AS SELECT * FROM senders;
+
+-- James: his profile becomes the avatar James, keeping its name and phone.
+INSERT INTO avatars (business_id, first_name, last_name, position, created_at)
+  SELECT business_id, 'James', '', 1, ${NOW} FROM senders WHERE id = ${JAMES} AND ${AV(ADAPTIFY, 'james')} IS NULL;
+UPDATE senders SET avatar_id = ${AV(ADAPTIFY, 'james')}
+  WHERE archived = 0 AND avatar_id IS NULL AND business_id = ${ADAPTIFY} AND lower(trim(first_name)) = 'james';
+
+${parts.join('\n\n')}
+`;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const out = new URL('../migrations/0059_seed_avatars.sql', import.meta.url);
+  writeFileSync(out, seedSql());
+  console.log(`Wrote ${fileURLToPath(out)} (${AVATARS.map(x => `${x.first}: ${x.emails.length} emails`).join(', ')}).`);
+}

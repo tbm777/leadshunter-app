@@ -1,6 +1,6 @@
 // Outreach: sender profiles, campaigns, the send queue, the manual queue and the runner endpoints for form sending.
 import { isSocialHost } from '../public/shared/normalize.js';
-import { normPhone, normEmail, senderErrors, parseEmails } from '../public/shared/senders.js';
+import { normPhone, normEmail, senderErrors, parseEmailList } from '../public/shared/senders.js';
 import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_COLS } from './worker.js';
 
 const now = () => Date.now();
@@ -319,36 +319,38 @@ export async function deleteBusiness(env, id, opts = {}) {
 }
 
 /* ------------------------------------------------------------------ avatars: a person a business sends as, with several emails */
-// Each email of an avatar is its own sender profile (its own daily limit), so sending works the same; the avatar holds the
-// name, which is written onto every one of its profiles.
+// Each email of an avatar is its own sender profile (its own daily limit and its own name, like Dave Miller or David
+// Lee), so sending works the same. The avatar groups them under one name; an email added without a name gets the
+// avatar's first and last name.
 const avatarOut = a => ({ id: a.id, business_id: a.business_id || null, first_name: a.first_name, last_name: a.last_name, position: a.position || 0 });
 const MAX_AVATAR_EMAILS = 500;
-/** Emails from a list or from pasted text (one a line, or split by commas, semicolons or spaces): checked, lower-cased,
- *  each once. A bad one stops the whole save and is named. */
+/** Emails, each with an optional full name ("email, First Last"), from a list or pasted text. A bad line stops the
+ *  whole save and is named. Returns [{ email, first_name, last_name }]. */
 export function avatarEmails(raw) {
-  const { emails, errors } = parseEmails(raw);
-  if (errors.length) throw new HttpError(400, `Email ${errors[0].at} (${errors[0].raw.slice(0, 120)}): ${errors[0].error}`);
-  if (emails.length > MAX_AVATAR_EMAILS) throw new HttpError(400, `That's ${emails.length} emails. Add up to ${MAX_AVATAR_EMAILS} at a time.`);
-  return emails;
+  const { entries, errors } = parseEmailList(raw);
+  if (errors.length) throw new HttpError(400, `Line ${errors[0].at} (${errors[0].raw.slice(0, 120)}): ${errors[0].error}`);
+  if (entries.length > MAX_AVATAR_EMAILS) throw new HttpError(400, `That's ${entries.length} emails. Add up to ${MAX_AVATAR_EMAILS} at a time.`);
+  return entries;
 }
 /**
- * Make an avatar, or rename one, and give it emails. b: { business_id (new only), first_name, last_name, emails, phone }.
- * An email that's already a profile of this business joins the avatar (and takes its name); any other email becomes a new
- * profile with the business's details (company, website, address, phone, daily limit), copied from the avatar's own
- * profiles first, else from the business's. Everything is checked before anything is written.
+ * Make an avatar, or rename one, and give it emails. b: { business_id (new only), first_name, last_name (optional),
+ * emails, phone }. An email that's already a profile of this business joins the avatar (taking the name given with it,
+ * else the avatar's first name, keeping its own last name); any other email becomes a new profile named as given, else
+ * with the avatar's name, and the business's details (company, website, address, phone, daily limit), copied from the
+ * avatar's own profiles first, else from one in no avatar. Everything is checked before anything is written.
  */
 export async function saveAvatar(env, b, id) {
   const first_name = str(b.first_name, 60), last_name = str(b.last_name, 60);
-  const ne = senderErrors({ first_name, last_name, email: 'x@example.com', phone: '(512) 555-0142' });
-  if (ne.first_name || ne.last_name) throw new HttpError(400, ne.first_name || ne.last_name);
+  const ne = senderErrors({ first_name, last_name: last_name || '-', email: 'x@example.com', phone: '(512) 555-0142' });
+  if (ne.first_name) throw new HttpError(400, ne.first_name);
   const cur = id ? await env.DB.prepare('SELECT * FROM avatars WHERE id = ?').bind(id).first() : null;
   if (id && !cur) throw new HttpError(404, 'Avatar not found.');
   const bid = cur ? cur.business_id : await businessId(env, b.business_id);
   if (!bid) throw new HttpError(400, 'Pick the business this avatar sends for.');
   if (await env.DB.prepare('SELECT 1 FROM avatars WHERE business_id = ? AND lower(first_name) = lower(?) AND lower(last_name) = lower(?) AND id != ?').bind(bid, first_name, last_name, id || 0).first())
-    throw new HttpError(409, `This business already has an avatar called ${first_name} ${last_name}.`);
-  const emails = avatarEmails(b.emails);
-  if (!cur && !emails.length) throw new HttpError(400, 'Add at least one email for this avatar.');
+    throw new HttpError(409, `This business already has an avatar called ${`${first_name} ${last_name}`.trim()}.`);
+  const list = avatarEmails(b.emails);
+  if (!cur && !list.length) throw new HttpError(400, 'Add at least one email for this avatar.');
   const [profs, avs] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM senders WHERE business_id = ? AND archived = 0 ORDER BY id').bind(bid),
     env.DB.prepare('SELECT id, first_name, last_name FROM avatars WHERE business_id = ?').bind(bid),
@@ -356,42 +358,45 @@ export async function saveAvatar(env, b, id) {
   const byEmail = new Map(profs.results.map(p => [String(p.email).toLowerCase(), p]));
   const avName = aid => { const a = avs.results.find(x => x.id === aid); return a ? `${a.first_name} ${a.last_name}`.trim() : 'another avatar'; };
   const join = [], add = [];
-  for (const em of emails) {
-    const p = byEmail.get(em);
-    if (!p) add.push(em);
-    else if (p.avatar_id && p.avatar_id !== id && avs.results.some(x => x.id === p.avatar_id)) throw new HttpError(409, `${em} already belongs to ${avName(p.avatar_id)}. Remove it there first.`);
-    else if (p.avatar_id !== id || !id) join.push(p.id);
+  for (const e of list) {
+    const p = byEmail.get(e.email);
+    if (!p) {
+      if (!e.first_name && !last_name) throw new HttpError(400, `${e.email} has no name. Give the avatar a last name, or put a full name after the email.`);
+      add.push([e.email, e.first_name || first_name, e.last_name || last_name]);
+    } else if (p.avatar_id && p.avatar_id !== id && avs.results.some(x => x.id === p.avatar_id)) throw new HttpError(409, `${e.email} already belongs to ${avName(p.avatar_id)}. Remove it there first.`);
+    else if (p.avatar_id !== id || !id || e.first_name) join.push([p.id, e.first_name || first_name, e.last_name || p.last_name]);
   }
-  // New emails copy the business details of a profile like them: the avatar's own, one joining it, else the business's.
-  const tpl = (cur && profs.results.find(p => p.avatar_id === cur.id)) || profs.results.find(p => join.includes(p.id)) || profs.results.find(p => !p.avatar_id) || profs.results[0] || {};
+  // New emails copy the business details of a profile like them: the avatar's own, one joining it, one in no avatar.
+  const joinIds = join.map(x => x[0]);
+  const tpl = (cur && profs.results.find(p => p.avatar_id === cur.id)) || profs.results.find(p => joinIds.includes(p.id)) || profs.results.find(p => !p.avatar_id) || profs.results[0] || {};
   let phone = tpl.phone || '';
   if (str(b.phone, 40)) { const r = normPhone(str(b.phone, 40)); if (r.error) throw new HttpError(400, r.error); phone = r.value; }
   if (add.length && normPhone(phone).error) throw new HttpError(400, 'Add a phone number for the new emails. Forms require one.');
   if (add.length) phone = normPhone(phone).value;
-  const t = now(), full = `${first_name} ${last_name}`;
+  const t = now(), nm = `${first_name} ${last_name}`.trim();
+  const dupe = e => { if (/UNIQUE/i.test(String(e?.message))) throw new HttpError(409, `This business already has an avatar called ${nm}.`); throw e; };
   let aid = id;
   if (!cur) {
     try { aid = (await env.DB.prepare('INSERT INTO avatars (business_id, first_name, last_name, position, created_at) VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM avatars WHERE business_id = ?), ?) RETURNING id').bind(bid, first_name, last_name, bid, t).first()).id; }
-    catch (e) { if (/UNIQUE/i.test(String(e?.message))) throw new HttpError(409, `This business already has an avatar called ${first_name} ${last_name}.`); throw e; }
+    catch (e) { dupe(e); }
   }
   const ss = [];
-  // A profile's label follows the name unless it was given a label of its own.
-  const relabel = "label = CASE WHEN label = '' OR label = first_name || ' ' || last_name THEN ? ELSE label END";
+  // A profile's label follows its name unless it was given a label of its own.
+  const relabel = (f, l) => `label = CASE WHEN label = '' OR label = first_name || ' ' || last_name THEN ${f} || ' ' || ${l} ELSE label END`;
   if (cur && (cur.first_name !== first_name || cur.last_name !== last_name)) {
     ss.push(env.DB.prepare('UPDATE avatars SET first_name = ?, last_name = ? WHERE id = ?').bind(first_name, last_name, aid));
-    ss.push(env.DB.prepare(`UPDATE senders SET ${relabel}, first_name = ?, last_name = ? WHERE avatar_id = ? AND archived = 0`).bind(full, first_name, last_name, aid));
+    // Its emails that use the old first name take the new one; a last name changes where it was the avatar's (Dave stays Dave).
+    const F = 'CASE WHEN first_name = ?1 THEN ?2 ELSE first_name END', L = "CASE WHEN ?3 != '' AND ?4 != '' AND last_name = ?3 THEN ?4 ELSE last_name END";
+    ss.push(env.DB.prepare(`UPDATE senders SET ${relabel(F, L)}, first_name = ${F}, last_name = ${L} WHERE avatar_id = ?5 AND archived = 0`).bind(cur.first_name, first_name, cur.last_name, last_name, aid));
   }
-  if (join.length) ss.push(env.DB.prepare(`UPDATE senders SET ${relabel}, avatar_id = ?, first_name = ?, last_name = ? WHERE archived = 0 AND id IN (SELECT value FROM json_each(?))`).bind(full, aid, first_name, last_name, JSON.stringify(join)));
-  // All the new emails in one statement.
+  // Joining and new emails, each in one statement however many there are.
+  const J = "(SELECT json_extract(value, '$[%]') FROM json_each(?1) WHERE json_extract(value, '$[0]') = senders.id)";
+  if (join.length) ss.push(env.DB.prepare(`UPDATE senders SET ${relabel(J.replace('%', 1), J.replace('%', 2))}, avatar_id = ?2, first_name = ${J.replace('%', 1)}, last_name = ${J.replace('%', 2)} WHERE archived = 0 AND id IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(JSON.stringify(join), aid));
   if (add.length) ss.push(env.DB.prepare(`INSERT INTO senders (label, first_name, last_name, email, phone, company, website, address, city, state, zip, country, business_id, daily_max, avatar_id, created_at)
-    SELECT ?, ?, ?, value, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM json_each(?) ORDER BY key`)
-    .bind(full, first_name, last_name, phone, tpl.company || '', tpl.website || '', tpl.address || '', tpl.city || '', tpl.state || '', tpl.zip || '', tpl.country || 'United States', bid, profileCap(tpl.daily_max), aid, t, JSON.stringify(add)));
+    SELECT json_extract(value, '$[1]') || ' ' || json_extract(value, '$[2]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[0]'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM json_each(?) ORDER BY key`)
+    .bind(phone, tpl.company || '', tpl.website || '', tpl.address || '', tpl.city || '', tpl.state || '', tpl.zip || '', tpl.country || 'United States', bid, profileCap(tpl.daily_max), aid, t, JSON.stringify(add)));
   try { if (ss.length) await env.DB.batch(ss); }
-  catch (e) {
-    if (!cur) await env.DB.prepare('DELETE FROM avatars WHERE id = ?').bind(aid).run();
-    if (/UNIQUE/i.test(String(e?.message))) throw new HttpError(409, `This business already has an avatar called ${first_name} ${last_name}.`);
-    throw e;
-  }
+  catch (e) { if (!cur) await env.DB.prepare('DELETE FROM avatars WHERE id = ?').bind(aid).run(); dupe(e); }
   return json({ avatar: avatarOut(await env.DB.prepare('SELECT * FROM avatars WHERE id = ?').bind(aid).first()), added: add.length, joined: join.length });
 }
 /** Delete an avatar. Its emails stay as profiles of the business (with the same name), or are removed with it when
@@ -419,20 +424,13 @@ export async function saveSender(env, b, id) {
     business_id: await businessId(env, b.business_id),
     daily_max: +b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT,
   };
-  // A profile of an avatar takes the avatar's name, so every email of "Jessica" says Jessica. An avatar belongs to one
-  // business: a profile moved to another business leaves its avatar (unless the request picks one there).
+  // A profile can be one of an avatar's emails. An avatar belongs to one business: a profile moved to another business
+  // leaves its avatar (unless the request picks one there). Its name stays its own.
   const ask = b.avatar_id !== undefined ? +b.avatar_id || null : null;
-  const was = id ? await env.DB.prepare('SELECT avatar_id, first_name, last_name FROM senders WHERE id = ?').bind(id).first() : null;
-  const keep = b.avatar_id === undefined ? was?.avatar_id || null : null;
+  const keep = b.avatar_id === undefined && id ? (await env.DB.prepare('SELECT avatar_id FROM senders WHERE id = ?').bind(id).first())?.avatar_id || null : null;
   let av = ask || keep ? await env.DB.prepare('SELECT * FROM avatars WHERE id = ?').bind(ask || keep).first() : null;
   if (ask && !av) throw new HttpError(400, 'That avatar no longer exists.');
   if (av && av.business_id !== v.business_id) { if (ask) throw new HttpError(400, 'That avatar belongs to another business.'); av = null; }
-  if (av) {
-    // Its label follows the avatar's name too, unless the profile has a label of its own.
-    const fulls = [`${v.first_name} ${v.last_name}`, was && `${was.first_name} ${was.last_name}`].filter(Boolean);
-    if (!v.label || fulls.includes(v.label)) v.label = `${av.first_name} ${av.last_name}`;
-    v.first_name = av.first_name; v.last_name = av.last_name;
-  }
   v.avatar_id = av ? av.id : null;
   // Checked the same way as in the app; phone and email are saved in one clean format.
   const e = senderErrors(v);

@@ -48,16 +48,33 @@ export function senderErrors(s) {
   const ph = normPhone(s.phone); if (ph.error) e.phone = ph.error;
   return e;
 }
-/** A list of emails, or pasted text (one a line, or split by commas, semicolons or spaces): each checked, lower-cased
- *  and kept once, in order. Returns { emails, repeats, errors: [{ at, raw, error }] } (at counts from 1). */
-export function parseEmails(raw) {
-  const list = (Array.isArray(raw) ? raw : String(raw ?? '').split(/[\s,;]+/)).map(x => String(x ?? '').trim().replace(/^<|>$/g, '')).filter(Boolean);
-  const emails = [], errors = [], seen = new Set(); let repeats = 0;
-  list.forEach((x, i) => {
-    const r = normEmail(x);
-    if (r.error) errors.push({ at: i + 1, raw: x, error: r.error });
-    else if (seen.has(r.value)) repeats++;
-    else { seen.add(r.value); emails.push(r.value); }
-  });
-  return { emails, repeats, errors };
+/**
+ * Emails for an avatar, each with an optional full name: pasted text, one email a line, or "email, Full Name" (also
+ * "Full Name <email>", tabs from a sheet, or several bare emails on one line). An array of strings or
+ * { email, first_name, last_name } works too. Each email is checked, lower-cased and kept once, in order.
+ * Returns { entries: [{ email, first_name, last_name }] (names '' when none was given), repeats, errors: [{ at, raw, error }] }.
+ */
+export function parseEmailList(raw) {
+  const lines = Array.isArray(raw) ? raw : String(raw ?? '').split(/\r?\n/);
+  const entries = [], errors = [], seen = new Set(); let repeats = 0, at = 0;
+  const add = (email, name, rawText) => {
+    at++;
+    const r = normEmail(email);
+    if (r.error) { errors.push({ at, raw: String(rawText).trim().slice(0, 160), error: r.error }); return; }
+    if (seen.has(r.value)) { repeats++; return; }
+    const n = typeof name === 'object' && name ? { first_name: String(name.first_name ?? '').trim(), last_name: String(name.last_name ?? '').trim() } : splitName(name);
+    if (n.first_name && !n.last_name) { errors.push({ at, raw: String(rawText).trim().slice(0, 160), error: 'Give the full name, first and last, or leave the name out.' }); return; }
+    seen.add(r.value); entries.push({ email: r.value, first_name: n.first_name.slice(0, 60), last_name: n.last_name.slice(0, 60) });
+  };
+  for (const line of lines) {
+    if (line && typeof line === 'object') { add(line.email, line, line.email); continue; }
+    const text = String(line ?? '').trim(); if (!text) continue;
+    const parts = text.replace(/[<>]/g, ' ').split(/[\s,;]+/).filter(Boolean);
+    const mails = parts.filter(x => x.includes('@')), words = parts.filter(x => !x.includes('@'));
+    if (!mails.length) { at++; errors.push({ at, raw: text.slice(0, 160), error: 'There’s no email on this line.' }); continue; }
+    if (mails.length > 1 && words.length) { at++; errors.push({ at, raw: text.slice(0, 160), error: 'Put one person per line when you add names.' }); continue; }
+    if (mails.length > 1) { for (const m of mails) add(m, '', m); continue; }
+    add(mails[0], words.join(' '), text);
+  }
+  return { entries, repeats, errors };
 }
