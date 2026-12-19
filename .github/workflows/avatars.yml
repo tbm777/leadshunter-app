@@ -1,7 +1,12 @@
 name: Check avatars
 
 # Prints how many emails each sender avatar has (counts and first names only), to check the avatars set up by a migration.
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: Email domain to look for (optional)
+        required: false
 
 permissions:
   contents: read
@@ -19,3 +24,4 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DOMAIN: ${{ inputs.domain }}
