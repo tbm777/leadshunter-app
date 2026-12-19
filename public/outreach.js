@@ -9,11 +9,11 @@ const varbar = attr => `<div class="tagbar varbar"><span class="tagbar-l" title=
 import { render as renderPlain } from './shared/templates/plain.js';
 import { dropZone, folderName, MERGE_MS } from './shared/playbook.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
-import { normPhone, normEmail, splitName, senderErrors } from './shared/senders.js';
+import { normPhone, normEmail, splitName, senderErrors, parseEmails } from './shared/senders.js';
 import { ringSegs, arcPath, ptClock, addSample, evenPace } from './shared/deck.js';
 
 let A;                       // helpers from app.js
-const OS = { loaded: false, senders: [], campaigns: [], manual: 0 };
+const OS = { loaded: false, senders: [], avatars: [], campaigns: [], manual: 0 };
 const CP = {};               // campaign page state, per open campaign
 const MQ = { items: [], sel: 0, loading: false };
 let pollT = 0;
@@ -90,6 +90,10 @@ const asWho = (it, c) => { const snd = itemSender(it, c); return `${c && (c.vari
 const firstName = snd => snd ? (snd.first_name || snd.label) : 'No sender';
 const domain = u => String(u || '').replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '');
 const initials = s => ((s.first_name || '?')[0] + (s.last_name || '')[0]).toUpperCase();
+/* Avatars: a person a business sends as, with several emails (each email is its own profile, with the avatar's name). */
+const avatarsOf = bid => (OS.avatars || []).filter(a => a.business_id === bid);
+const avName = a => [a.first_name, a.last_name].filter(Boolean).join(' ');
+const avById = id => (OS.avatars || []).find(a => a.id === id) || null;
 
 function leadFor(it) {
   const L = A.ST.byId.get(it.lead_id);
@@ -106,7 +110,7 @@ export async function loadOutreach() {
     const r = await A.api('GET', '/api/outreach');
     // Results per variant come only with a campaign's own page: keep the ones already loaded.
     for (const c of r.campaigns) { const was = OS.campaigns.find(x => x.id === c.id); if (was?.vstats && !Object.keys(c.vstats || {}).length) c.vstats = was.vstats; }
-    OS.businesses = r.businesses || []; OS.senders = r.senders; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true; OS.loadedAt = Date.now();
+    OS.businesses = r.businesses || []; OS.senders = r.senders; OS.avatars = r.avatars || []; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true; OS.loadedAt = Date.now();
     A.renderNav(A.currentView());
   } catch (e) { if (e.status !== 401) console.warn('Outreach unavailable', e); }
 }
@@ -208,7 +212,14 @@ function senderPicker(sel, key, chosenBiz) {
   const biz = pickerBiz(sel, chosenBiz), g = groups.find(x => String(x.id) === String(biz)) || { id: null, items: [] };
   const bizRow = groups.length > 1 || !groups.length ? `<div class="bizpick" role="radiogroup" aria-label="Business">${groups.map(x => { const on = String(x.id) === String(biz); return `<button type="button" role="radio" aria-checked="${on}" class="bizopt ${on ? 'on' : ''}" data-pickbiz="${key}:${x.id ?? ''}"><i class="bizav">${A.esc(x.id == null ? '–' : bizInitials(x.name))}</i><span><b>${A.esc(x.name)}</b><small>${x.items.length ? `${x.items.length} profile${x.items.length === 1 ? '' : 's'}` : 'No profiles yet'}</small></span></button>`; }).join('')}<button type="button" class="bizopt add" data-o="newbiz">${A.ic('plus', 14)}<span><b>Add business</b></span></button></div>` : '';
   const many = g.items.length > 6, nOn = sel.filter(id => g.items.some(s => s.id === id)).length;
-  const chips = g.items.map(s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}" title="${A.esc(`${s.label} · ${s.email}`)}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}>${many ? '<i class="spbox-ck" aria-hidden="true"></i>' : ''}<span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span>${many ? '' : `<i class="spck">${A.ic('check', 11)}</i>`}</label>`; }).join('');
+  // With many profiles, each avatar's emails come together under its name, with Pick all for that avatar.
+  const avs = many && g.id != null ? avatarsOf(g.id).filter(a => g.items.some(s => s.avatar_id === a.id)) : [];
+  const avKey = s => (avs.some(a => a.id === s.avatar_id) ? s.avatar_id : 0);
+  const chip = s => { const on = sel.includes(s.id); return `<label class="spchip ${on ? 'on' : ''}" data-av="${avKey(s)}" title="${A.esc(`${s.label} · ${s.email}`)}"><input type="checkbox" value="${s.id}" ${on ? 'checked' : ''}>${many ? '<i class="spbox-ck" aria-hidden="true"></i>' : ''}<span class="spav">${A.esc(initials(s))}</span><span class="sptx"><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span>${many ? '' : `<i class="spck">${A.ic('check', 11)}</i>`}</label>`; };
+  const grp = (aid, name, list) => `<div class="spgrp" data-spgrp="${aid}"><b>${A.esc(name)}</b><small>${list.length} email${list.length === 1 ? '' : 's'}</small><button type="button" class="linkbtn muted" data-spav="${key}:${aid}">${list.every(x => sel.includes(x.id)) ? 'Clear' : 'Pick all'}</button></div>`;
+  const rest = g.items.filter(s => !avKey(s));
+  const chips = !avs.length ? g.items.map(chip).join('')
+    : [...avs.map(a => { const its = g.items.filter(s => s.avatar_id === a.id); return grp(a.id, avName(a), its) + its.map(chip).join(''); }), rest.length ? grp(0, 'Not in an avatar', rest) + rest.map(chip).join('') : ''].join('');
   const addBtn = `data-o="newsender" ${g.id ? `data-bid="${g.id}"` : ''}`, addLbl = `New ${g.id ? A.esc(bizName(g.id)) + ' ' : ''}profile`;
   const help = `<span class="help" data-spickhelp="${key}">${g.items.length ? spickHelp(nOn) : 'This business has no sender profile yet. Forms need a name, email and phone.'}</span>`;
   if (!many) return `${bizRow}<div class="spick" data-spick="${key}" data-spbiz="${g.id ?? ''}" role="group" aria-label="Sender profiles">${chips}<button type="button" class="spchip spadd" ${addBtn}>${A.ic('plus', 14)}<span class="sptx"><b>${addLbl}</b></span></button></div>${help}`;
@@ -229,11 +240,31 @@ function spFilter(key) {
   box.querySelectorAll('label.spchip').forEach(l => { const on = l.querySelector('input').checked;
     const vis = (!q || l.textContent.toLowerCase().includes(q)) && (show === 'all' || (show === 'on') === on); l.hidden = !vis; n += vis; });
   const none = A.$(`[data-spnone="${key}"]`); if (none) none.hidden = n > 0;
+  spGrpRefresh(key);
+}
+/** Avatar headings in a profile list: hidden when none of their emails show; Pick all or Clear for the ones on show. */
+function spGrpRefresh(key) {
+  const box = A.$(`[data-spick="${key}"]`); if (!box) return;
+  box.querySelectorAll('[data-spgrp]').forEach(h => {
+    const ls = [...box.querySelectorAll(`label.spchip[data-av="${h.dataset.spgrp}"]`)].filter(l => !l.hidden);
+    h.hidden = !ls.length;
+    const b = h.querySelector('[data-spav]'); if (b) b.textContent = ls.length && ls.every(l => l.querySelector('input').checked) ? 'Clear' : 'Pick all';
+  });
+}
+/** Tick or untick some of a picker's profiles, then save (campaign settings) or update the New campaign form. */
+function spTickAll(key, labels, on) {
+  const c = curCampaign(), rows = [...document.querySelectorAll(`[data-spick="${key}"] label.spchip`)], tick = (l, v) => { l.querySelector('input').checked = v; l.classList.toggle('on', v); };
+  labels.forEach(l => tick(l, on));
+  if (key === 'settings' && rows.length && !rows.some(l => l.querySelector('input').checked)) tick(rows[0], true);   // a campaign keeps at least one profile
+  spFilter(key);
+  if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); limitRefresh('nc', NC.order); ncSum(); }
+  else if (c) { const next = pickedSenders('settings', campSenderIds(c)); spickRefresh('settings', next.length); limitRefresh('settings', next); saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign())); }
 }
 /** After ticking: the help line and the "n of m picked" count. */
 function spickRefresh(key, n) {
   const h = A.$(`[data-spickhelp="${key}"]`); if (h) h.textContent = spickHelp(n);
   const ct = A.$(`[data-spcount="${key}"]`); if (ct) ct.innerHTML = `<b>${n}</b> of ${document.querySelectorAll(`[data-spick="${key}"] input`).length} picked`;
+  spGrpRefresh(key);
 }
 const spickHelp = n => (n > 1 ? `Leads are shared evenly between the ${n} profiles, so no single profile sends too many.` : 'Pick more than one to share the leads between them, so no single profile sends too many.');
 /** The ticked profiles, keeping the order they had (the first one is the main profile) and adding new ticks at the end. */
@@ -1921,12 +1952,13 @@ const SP_PAGE = 20;
 function spList() {
   const used = id => OS.campaigns.filter(c => c.status !== 'archived' && (campSenderIds(c).includes(id) || (c.variants || []).some(v => v.sender_id === id)));
   const u = spUsedIds(), q = spFiltering(), match = s => spMatch(s, u);
-  const row = s => {
+  // In an avatar the name is the avatar's, so each row leads with its email.
+  const row = (s, inAv = false) => {
     const cs = used(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' '), L = (OS.limits?.senders || []).find(x => x.id === s.id);
     return `<div class="sprow ${SP.sel.has(s.id) ? 'sel' : ''}" data-o="editsender" data-sid="${s.id}" title="Edit this profile" role="button" tabindex="0">
       <span class="spcb ${SP.sel.has(s.id) ? 'on' : ''}" data-spsel="${s.id}" role="checkbox" aria-checked="${SP.sel.has(s.id)}" aria-label="Select ${A.esc(s.label)}" title="Select"><i>${A.ic('check', 12)}</i></span>
       <span class="spc-av">${A.esc(initials(s))}</span>
-      <span class="sprow-id"><b>${A.esc(s.label || name)}</b><small>${A.esc(s.email)}</small></span>
+      <span class="sprow-id">${inAv ? `<b>${A.esc(s.email)}</b><small>${A.esc(s.label || name)}</small>` : `<b>${A.esc(s.label || name)}</b><small>${A.esc(s.email)}</small>`}</span>
       <span class="sprow-c">${normPhone(s.phone).error ? `<span class="sp-fake" title="${A.esc(normPhone(s.phone).error)} Edit the profile to fix it.">${A.ic('alert', 12)}Check phone: ${A.esc(s.phone || 'none')}</span>` : fakePhone(s.phone) ? `<span class="sp-fake" title="555-01xx numbers are placeholders. Set the real phone (Edit all sets it on every profile of this business)">${A.ic('alert', 12)}Placeholder phone</span>` : `<span>${A.ic('phone', 13)}${A.esc(s.phone)}</span>`}</span>
       <span class="sprow-l">${A.fmt(L ? L.today : 0)} of ${A.fmt(profCap(s))} today</span>
       <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
@@ -1937,12 +1969,26 @@ function spList() {
   const out = groups.map(g => {
     const k = String(g.id ?? 'none'), shown = g.items.filter(match), folded = !q && SP.folded.has(k);
     if (q && !shown.length) return '';
-    const all = SP.open.has(k) || q, vis = all ? shown : shown.slice(0, SP_PAGE), allSel = shown.length && shown.every(s => SP.sel.has(s.id));
+    const allSel = shown.length && shown.every(s => SP.sel.has(s.id)), avs = g.id != null ? avatarsOf(g.id) : [];
+    // A list shows SP_PAGE rows, then a Show all button (ok: the key that remembers it was opened).
+    const rowsCard = (list, ok, noun, inAv) => { const vis = SP.open.has(ok) || q ? list : list.slice(0, SP_PAGE);
+      return `<div class="card sprows">${vis.map(x => row(x, inAv)).join('')}${vis.length < list.length ? `<button class="sp-more" data-spopen="${ok}">Show all ${A.fmt(list.length)} ${noun}</button>` : ''}</div>`; };
+    const avSec = a => {
+      const mine = g.items.filter(x => x.avatar_id === a.id), list = shown.filter(x => x.avatar_id === a.id);
+      if (q && !list.length) return '';
+      const sel = list.length && list.every(x => SP.sel.has(x.id)), n = mine.length;
+      return `<div class="avsec"><div class="avsec-h"><span class="spc-av avsec-av">${A.esc(initials(a))}</span><span class="avsec-t"><b>${A.esc(avName(a))}</b><small>${n ? `${A.fmt(n)} email${n === 1 ? '' : 's'}${q ? ` · ${A.fmt(list.length)} match${list.length === 1 ? '' : 'es'}` : ''}` : 'No emails yet'}</small></span>
+        <span class="avsec-a">${list.length > 1 ? `<button class="linkbtn muted" data-spselav="${a.id}">${sel ? 'Clear selection' : `Select ${list.length === n ? 'all' : 'shown'}`}</button>` : ''}<button class="btn sm ghost" data-o="avemails" data-aid="${a.id}" title="Give ${A.esc(a.first_name)} more emails">${A.ic('plus', 13)}Add emails</button><button class="btn sm ghost" data-o="editav" data-aid="${a.id}">Rename</button><button class="btn sm ghost" data-o="delav" data-aid="${a.id}" style="color:var(--bad)">Delete</button></span></div>
+        ${list.length ? rowsCard(list, `${k}:${a.id}`, 'emails', true) : `<button class="sp-empty" data-o="avemails" data-aid="${a.id}">${A.ic('plus', 14)}Add ${A.esc(a.first_name)}’s emails</button>`}</div>`;
+    };
+    const rest = shown.filter(x => !avs.some(a => a.id === x.avatar_id));
+    const listHTML = !avs.length ? rowsCard(shown, k, 'profiles', false)
+      : avs.map(avSec).join('') + (rest.length ? `<div class="avsec"><div class="avsec-h"><span class="spc-av avsec-av none">${A.ic('senders', 15)}</span><span class="avsec-t"><b>Not in an avatar</b><small>${A.fmt(rest.length)} profile${rest.length === 1 ? '' : 's'}</small></span></div>${rowsCard(rest, `${k}:none`, 'profiles', false)}</div>` : '');
     return `<section class="bizsec ${folded ? 'folded' : ''}">
     <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${g.items.length ? `${g.items.length} profile${g.items.length === 1 ? '' : 's'}${q ? ` · ${shown.length} match${shown.length === 1 ? '' : 'es'}` : ''}` : 'No profiles yet'}</span></span></button>
       ${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}
-      <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button><button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button><button class="btn sm ghost" data-o="addpeople" data-bid="${g.id}" title="Type each person's name and phone, press Enter for the next one">${A.ic('plus', 13)}Add several</button><button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
-    ${folded ? '' : shown.length ? `<div class="card sprows">${vis.map(row).join('')}${vis.length < shown.length ? `<button class="sp-more" data-spopen="${k}">Show all ${A.fmt(shown.length)} profiles</button>` : ''}</div>` : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`;
+      <div class="bizsec-a">${g.id != null ? `${g.items.length > 1 ? `<button class="btn sm ghost" data-o="editallbiz" data-bid="${g.id}" title="Set the phone, daily limit, company or website on all its profiles">${A.ic('edit', 13)}Edit all</button>` : ''}<button class="btn sm ghost" data-o="renamebiz" data-bid="${g.id}">Rename</button><button class="btn sm ghost" data-o="delbiz" data-bid="${g.id}" style="color:var(--bad)">Delete</button><button class="btn sm ghost" data-o="newav" data-bid="${g.id}" title="A person who sends for this business, with as many emails as you like">${A.ic('plus', 13)}Add avatar</button><button class="btn sm ghost" data-o="addpeople" data-bid="${g.id}" title="Type each person's name and phone, press Enter for the next one">${A.ic('plus', 13)}Add several</button><button class="btn sm" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 13)}Add profile</button>` : ''}</div></div>
+    ${folded ? '' : shown.length || (avs.length && !q) ? listHTML : `<button class="sp-empty" data-o="newsender" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} profile</button>`}</section>`;
   }).join('');
   return out || `<div class="card"><div class="empty"><b>No profiles match these filters</b><button class="linkbtn" data-o="spclear">Clear filters</button></div></div>`;
 }
@@ -2005,10 +2051,11 @@ function senderDrawer(s = {}, onSaved) {
   };
   A.$('#overlay').innerHTML = `<div class="scrim" data-act="close"><div class="drawer" data-stop role="dialog" aria-label="Sender profile">
     <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : s.copyOf ? `Copy of ${A.esc(s.copyOf)}` : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">Other (no business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div></section>
+    <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">Other (no business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div>
+      <div class="field" id="sp-avf" ${avatarsOf(s.business_id || null).length ? '' : 'hidden'}><label for="sp-avatar_id">Avatar</label><select class="input" id="sp-avatar_id">${avOpts(s.business_id || null, s.avatar_id)}</select><span class="help">Every email of an avatar uses the avatar’s name.</span></div></section>
     <section><h5>Daily limit</h5>
       <div class="field"><label for="sp-daily_max">Forms per day from this profile</label><div class="sset-suffix"><input class="input" id="sp-daily_max" type="number" min="1" max="1000" value="${profCap(s)}"><span>a day</span></div><span class="help">Counted across every campaign that sends as this profile. A campaign's automatic limit adds up its profiles' limits.</span></div></section>
-    <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
+    <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div><span class="help" id="sp-avlock" hidden>The name comes from the avatar. Rename the avatar to change it on all its emails.</span>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
     <section><h5>Your business</h5>${f('company', 'Company')}${f('website', 'Website')}</section>
     <section><h5>Address</h5><span class="help" style="margin-top:-4px">Only typed in when a form asks for an address. Leave it empty and each form gets the city, state and ZIP of the business you're contacting, so you look local. The street is a placeholder.</span>${f('address', 'Street')}<div class="fsrow2">${f('city', 'City')}${f('state', 'State')}</div>${f('zip', 'ZIP code')}</section>
     <section><h5>Questions the form asks that aren't in your profile</h5><span class="help" style="margin-top:-4px">The robot answers these so a form never fails for a missing value. Your subject and message come from the campaign.</span>
@@ -2017,7 +2064,15 @@ function senderDrawer(s = {}, onSaved) {
     <div class="help" id="sp-err" style="color:var(--bad);padding:0 20px"></div>
     <div class="drawer-foot">${s.id ? `<button class="btn ghost" data-o="delsender" data-sid="${s.id}" style="margin-right:auto;color:var(--bad)">Delete</button><button class="btn ghost" data-o="dupsender" data-sid="${s.id}" title="A new profile with the same business, company, website, address and limit">${A.ic('copy', 13)}Duplicate</button>` : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="savesender" data-sid="${s.id || ''}">${s.id ? 'Save changes' : 'Create profile'}</button></div></div></div>`;
   senderDrawer.onSaved = onSaved;
-  setTimeout(() => A.$('#sp-first_name')?.focus(), 0);
+  spAvSync();
+  setTimeout(() => A.$(s.avatar_id ? '#sp-email' : '#sp-first_name')?.focus(), 0);
+}
+const avOpts = (bid, sel) => `<option value="">No avatar</option>${avatarsOf(bid).map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${A.esc(avName(a))}</option>`).join('')}`;
+/** With an avatar picked, the drawer's first and last name are the avatar's and can't be typed over. */
+function spAvSync() {
+  const a = avById(+A.$('#sp-avatar_id')?.value || 0);
+  for (const k of ['first_name', 'last_name']) { const i = A.$('#sp-' + k); if (!i) continue; if (a) { i.value = a[k]; spCheckField(k, false); } i.readOnly = !!a; i.classList.toggle('locked', !!a); }
+  const h = A.$('#sp-avlock'); if (h) h.hidden = !a;
 }
 /** A new profile like this one: same business, company, website, address, phone and limit; a new person's name and email. */
 function dupSender(id) {
@@ -2156,11 +2211,88 @@ async function apSave() {
     A.closeOverlay(); A.render(); A.toast(`${A.fmt(r.senders.length)} profile${r.senders.length === 1 ? '' : 's'} added`);
   } catch (err) { A.$('#ap-err').textContent = err.message; apCheck(true); }
 }
+/* An avatar: its name, and emails to give it. New emails become profiles with the business's details; an email that's
+   already a profile of this business joins the avatar. */
+const AV = { bid: null, id: null };
+function avModal(bid, av = null, toEmails = false) {
+  const bz = OS.businesses.find(x => x.id === bid), ss = OS.senders.filter(s => s.business_id === bid), mine = av ? ss.filter(s => s.avatar_id === av.id) : [];
+  const tpl = mine[0] || ss[0] || {};
+  AV.bid = bid; AV.id = av ? av.id : null;
+  const from = [tpl.company && `company ${tpl.company}`, tpl.website && `website ${tpl.website}`, tpl.city && 'address', `${A.fmt(profCap(tpl))} forms a day each`].filter(Boolean).join(', ');
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal avm" data-stop role="dialog" aria-label="${av ? 'Edit avatar' : 'Add avatar'}" style="max-width:560px">
+    <div class="card-h"><div><h2>${av ? A.esc(avName(av)) : `Add an avatar to ${A.esc(bz?.name || 'this business')}`}</h2><p>${av ? `${A.fmt(mine.length)} email${mine.length === 1 ? '' : 's'}. A new name goes on all of them.` : 'A person who sends for this business, with as many emails as you like. Each email is its own profile, with its own daily limit.'}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
+      <div class="fsrow2"><div class="field"><label for="av-first">First name</label><input class="input" id="av-first" data-avk="first" value="${A.esc(av?.first_name || '')}" placeholder="Jessica" maxlength="60" autocomplete="off"><span class="help">[Sender First Name] in a message becomes this.</span></div>
+        <div class="field"><label for="av-last">Last name</label><input class="input" id="av-last" data-avk="last" value="${A.esc(av?.last_name || '')}" placeholder="Hayes" maxlength="60" autocomplete="off"><span class="help">Forms ask for it.</span></div></div>
+      <div class="field"><label for="av-emails">${av ? 'Add emails <span class="opt-tag">optional</span>' : 'Emails'}</label><textarea class="input" id="av-emails" data-avk="emails" rows="7" placeholder="jess@company.com&#10;jessica.m@company.com" spellcheck="false" autocomplete="off"></textarea>
+        <span class="help">One a line, or paste a list.${ss.length ? ` An email that’s already a profile of ${A.esc(bz?.name || 'this business')} joins ${av ? A.esc(av.first_name) : 'the avatar'}.` : ''}</span><span class="help av-count" id="av-count" aria-live="polite"></span></div>
+      <div class="field"><label for="av-phone">Phone for new emails ${tpl.phone ? '<span class="opt-tag">optional</span>' : ''}</label><input class="input" id="av-phone" data-avk="phone" type="tel" placeholder="${A.esc(tpl.phone || '(512) 555-0142')}" autocomplete="off"><span class="help">${tpl.phone ? `Leave empty to use ${A.esc(tpl.phone)}, like ${mine.length ? 'its other emails' : 'this business’s profiles'}.` : 'Forms require one.'}</span></div>
+      ${ss.length ? `<span class="help">New emails also get ${A.esc(from)}. You can change any profile later.</span>` : ''}
+      <div class="help" id="av-err" style="color:var(--bad)" role="alert"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="avsave" id="av-go">${av ? 'Save' : 'Add avatar'}</button></div></div></div>`;
+  avCheck(false);
+  setTimeout(() => A.$(toEmails ? '#av-emails' : '#av-first')?.focus(), 0);
+}
+/** What the typed emails would do: new profiles, profiles that join, ones already in this avatar, and any problem. */
+function avPlan() {
+  const p = parseEmails(A.$('#av-emails')?.value || ''), ss = OS.senders.filter(s => s.business_id === AV.bid);
+  const byEmail = new Map(ss.map(s => [String(s.email).toLowerCase(), s])), out = { emails: p.emails, repeats: p.repeats, add: 0, join: 0, have: 0, errors: p.errors.map(e => `${e.raw}: ${e.error}`) };
+  for (const em of p.emails) {
+    const s = byEmail.get(em), other = s && s.avatar_id && s.avatar_id !== AV.id ? avById(s.avatar_id) : null;
+    if (!s) out.add++;
+    else if (other && other.business_id === AV.bid) out.errors.push(`${em} already belongs to ${avName(other)}. Remove it there first.`);
+    else if (AV.id && s.avatar_id === AV.id) out.have++;
+    else out.join++;
+  }
+  return out;
+}
+function avCheck(show = true) {
+  const P = avPlan(), first = A.$('#av-first')?.value.trim() || '', last = A.$('#av-last')?.value.trim() || '';
+  const ne = senderErrors({ first_name: first, last_name: last, email: 'x@example.com', phone: '(512) 555-0142' });
+  const ph = A.$('#av-phone')?.value.trim() || '', phErr = ph ? normPhone(ph).error : '';
+  const f = A.fmt, bits = [P.add && `${f(P.add)} new`, P.join && `${f(P.join)} already here, joining`, P.have && `${f(P.have)} already in this avatar`, P.repeats && `${f(P.repeats)} repeated, added once`].filter(Boolean);
+  const ct = A.$('#av-count'); if (ct) ct.textContent = P.emails.length ? `${f(P.emails.length)} email${P.emails.length === 1 ? '' : 's'}: ${bits.join(', ')}.` : '';
+  const err = P.errors[0] ? (P.errors.length > 1 ? `${P.errors[0]} (and ${P.errors.length - 1} more)` : P.errors[0]) : phErr || (show ? ne.first_name || ne.last_name || (!AV.id && !P.emails.length ? 'Add at least one email.' : '') : '');
+  const el = A.$('#av-err'); if (el) el.textContent = err;
+  A.$('#av-emails')?.classList.toggle('bad', !!P.errors.length);
+  const go = A.$('#av-go'); if (go) go.disabled = !!P.errors.length || !!phErr;
+  return { P, ok: !err && !ne.first_name && !ne.last_name && (AV.id || P.emails.length) };
+}
+async function avSave() {
+  const { P, ok } = avCheck(true); if (!ok) return;
+  const btn = A.$('#av-go'); btn.disabled = true; btn.textContent = 'Saving…';
+  const b = { business_id: AV.bid, first_name: A.$('#av-first').value.trim(), last_name: A.$('#av-last').value.trim(), emails: P.emails, phone: A.$('#av-phone').value.trim() };
+  try {
+    const r = await A.api(AV.id ? 'PUT' : 'POST', AV.id ? `/api/avatars/${AV.id}` : '/api/avatars', b);
+    await loadOutreach(); A.closeOverlay(); A.render();
+    const n = r.added + r.joined, name = avName(r.avatar);
+    A.toast(AV.id ? (n ? `${A.fmt(n)} email${n === 1 ? '' : 's'} added to ${name}` : `${name} saved`) : `${name} added with ${A.fmt(n)} email${n === 1 ? '' : 's'}`);
+  } catch (e) { A.$('#av-err').textContent = e.message; btn.disabled = false; btn.textContent = AV.id ? 'Save' : 'Add avatar'; }
+}
+function delAvModal(aid) {
+  const a = avById(aid); if (!a) return;
+  const n = OS.senders.filter(s => s.avatar_id === aid).length;
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete avatar" style="width:min(480px,100%)"><div class="card-h"><div><h2>Delete the avatar “${A.esc(avName(a))}”?</h2><p>${n ? `It has ${A.fmt(n)} email${n === 1 ? '' : 's'}.` : 'It has no emails.'}</p></div></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:8px">
+      ${n ? `<label class="opt sm on"><input type="radio" name="delav" value="keep" checked><div><b>Keep ${n === 1 ? 'its email' : `its ${A.fmt(n)} emails`}</b><span>They stay as profiles of this business, named ${A.esc(avName(a))}, and campaigns keep sending as them</span></div></label><label class="opt sm"><input type="radio" name="delav" value="remove"><div><b>Remove ${n === 1 ? 'its email' : `its ${A.fmt(n)} emails`} too</b><span>Past sends still show who they came from. Waits if a running campaign sends as one.</span></div></label>` : ''}
+      <div class="help" id="dav-err" style="color:var(--bad)"></div></div>
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="delavok" data-aid="${aid}">${A.ic('trash', 14)}Delete avatar</button></div></div></div>`;
+}
+async function delAvGo(btn) {
+  const aid = +btn.dataset.aid, remove = document.querySelector('[name="delav"]:checked')?.value === 'remove'; btn.disabled = true;
+  try {
+    const r = await A.api('DELETE', `/api/avatars/${aid}${remove ? '?profiles=remove' : ''}`);
+    if (remove) for (const id of OS.senders.filter(s => s.avatar_id === aid).map(s => s.id)) SP.sel.delete(id);
+    A.closeOverlay(); await loadOutreach(); A.render();
+    A.toast(remove && r.profiles ? `Avatar deleted with ${A.fmt(r.profiles)} email${r.profiles === 1 ? '' : 's'}` : 'Avatar deleted. Its emails stay as profiles.');
+  } catch (e) { const el = A.$('#dav-err'); if (el) el.textContent = e.message; btn.disabled = false; }
+}
 async function saveSender(id) {
   const bad = SP_CHECKED.filter(k => !spCheckField(k));
   if (bad.length) { A.$('#sp-err').textContent = bad.length > 1 ? `Fix the ${bad.length} fields marked in red.` : 'Fix the field marked in red.'; A.$('#sp-' + bad[0])?.focus(); return; }
   const b = {}; for (const k of ['first_name', 'last_name', 'email', 'phone', 'company', 'website', 'address', 'city', 'state', 'zip', 'label']) b[k] = A.$('#sp-' + k).value;
   b.business_id = +A.$('#sp-business_id').value || null;
+  b.avatar_id = +A.$('#sp-avatar_id')?.value || null;
   b.daily_max = +A.$('#sp-daily_max').value || PROFILE_LIMIT;
   const btn = document.querySelector('[data-o="savesender"]'); btn.disabled = true;
   try {
@@ -2225,14 +2357,16 @@ async function onClick(e) {
   if (ncd) { ncd.classList.toggle('on'); ncd.setAttribute('aria-pressed', ncd.classList.contains('on')); ncSum(); return; }
   const spa = t.closest('[data-spall]');
   if (spa) {
-    const [key, on] = spa.dataset.spall.split(':'), c = curCampaign();
     // Only the rows on show: with a search or filter, Select all and Clear act on what you can see.
-    const rows = [...document.querySelectorAll(`[data-spick="${key}"] label.spchip`)], tick = (l, v) => { l.querySelector('input').checked = v; l.classList.toggle('on', v); };
-    rows.filter(l => !l.hidden).forEach(l => tick(l, on === '1'));
-    if (key === 'settings' && rows.length && !rows.some(l => l.querySelector('input').checked)) tick(rows[0], true);   // a campaign keeps at least one profile
-    spFilter(key);
-    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); limitRefresh('nc', NC.order); ncSum(); }
-    else if (c) { const next = pickedSenders('settings', campSenderIds(c)); spickRefresh('settings', next.length); saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign())); }
+    const [key, on] = spa.dataset.spall.split(':');
+    spTickAll(key, [...document.querySelectorAll(`[data-spick="${key}"] label.spchip`)].filter(l => !l.hidden), on === '1');
+    return;
+  }
+  const spv = t.closest('[data-spav]');
+  if (spv) {   // Pick all (or Clear) of one avatar's emails on show
+    const [key, aid] = spv.dataset.spav.split(':');
+    const ls = [...document.querySelectorAll(`[data-spick="${key}"] label.spchip[data-av="${aid}"]`)].filter(l => !l.hidden);
+    spTickAll(key, ls, !ls.every(l => l.querySelector('input').checked));
     return;
   }
   const sj = t.closest('[data-sjump]');
@@ -2294,6 +2428,12 @@ async function onClick(e) {
     const on = ss.every(s => SP.sel.has(s.id)); ss.forEach(s => on ? SP.sel.delete(s.id) : SP.sel.add(s.id));
     A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return;
   }
+  const spsa = t.closest('[data-spselav]');
+  if (spsa) {
+    const aid = +spsa.dataset.spselav, u = spUsedIds(), ss = OS.senders.filter(s => s.avatar_id === aid && spMatch(s, u));
+    const on = ss.every(s => SP.sel.has(s.id)); ss.forEach(s => on ? SP.sel.delete(s.id) : SP.sel.add(s.id));
+    A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return;
+  }
   const spo = t.closest('[data-spopen]');
   if (spo) { SP.open.add(spo.dataset.spopen); A.$('#sp-list').innerHTML = spList(); return; }
   const spf = t.closest('[data-spfold]');
@@ -2347,6 +2487,12 @@ async function onClick(e) {
     case 'editallbiz': editAllModal(+b.dataset.bid); break;
     case 'dupsender': e.stopPropagation(); dupSender(+b.dataset.sid); break;
     case 'addpeople': apModal(+b.dataset.bid); break;
+    case 'newav': avModal(+b.dataset.bid); break;
+    case 'editav': { const a = avById(+b.dataset.aid); if (a) avModal(a.business_id, a); break; }
+    case 'avemails': { const a = avById(+b.dataset.aid); if (a) avModal(a.business_id, a, true); break; }
+    case 'avsave': await avSave(); break;
+    case 'delav': delAvModal(+b.dataset.aid); break;
+    case 'delavok': await delAvGo(b); break;
     case 'aprow': apAddRow(); break;
     case 'aprm': apRemoveRow(b.closest('.aprow')); break;
     case 'apsave': await apSave(); break;
@@ -2622,6 +2768,7 @@ function insertTag(tag) {
 }
 function onInput(e) {
   if (e.target.dataset?.apk || e.target.id === 'ap-pat') { apCheck(false); return; }
+  if (e.target.dataset?.avk) { avCheck(false); return; }
   if (e.target.dataset?.spf && SP_CHECKED.includes(e.target.dataset.spf) && e.target.classList.contains('bad')) spCheckField(e.target.dataset.spf, false);
   if (e.target.id === 'sp-q') { SP.q = e.target.value; spRefresh(); return; }
   if (e.target.dataset && e.target.dataset.spq) {   // filter a long profile list (ticked ones stay ticked while hidden)
@@ -2661,6 +2808,8 @@ function updateFallbackHints() {
 function onFocus(e) { if (e.target.dataset && e.target.dataset.msave !== undefined) lastField = e.target.id; }
 function onChange(e) {
   const t = e.target, c = curCampaign();
+  if (t.id === 'sp-business_id') { const sel = A.$('#sp-avatar_id'), bid = +t.value || null; if (sel) { sel.innerHTML = avOpts(bid, null); A.$('#sp-avf').hidden = !avatarsOf(bid).length; spAvSync(); } return; }
+  if (t.id === 'sp-avatar_id') { spAvSync(); return; }
   if (t.dataset?.spf && SP_CHECKED.includes(t.dataset.spf)) { spCheckField(t.dataset.spf); return; }
   if (t.dataset?.apk || t.id === 'ap-pat' || t.id === 'ap-phone') {
     if (t.dataset.apk === 'phone' || t.id === 'ap-phone') { const r = normPhone(t.value); if (r.value) t.value = r.value; }

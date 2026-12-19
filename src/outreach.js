@@ -1,6 +1,6 @@
 // Outreach: sender profiles, campaigns, the send queue, the manual queue and the runner endpoints for form sending.
 import { isSocialHost } from '../public/shared/normalize.js';
-import { normPhone, normEmail, senderErrors } from '../public/shared/senders.js';
+import { normPhone, normEmail, senderErrors, parseEmails } from '../public/shared/senders.js';
 import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_COLS } from './worker.js';
 
 const now = () => Date.now();
@@ -103,9 +103,10 @@ export async function stopSequences(env, leadIds, why) {
 /* ------------------------------------------------------------------ overview */
 export async function outreachOverview(env) {
   const today = ptMidnight();
-  const [biz, snd, cmp, cnt, todayQ, jobs, live, stp, sq, vr] = await env.DB.batch([
+  const [biz, snd, avs, cmp, cnt, todayQ, jobs, live, stp, sq, vr] = await env.DB.batch([
     env.DB.prepare('SELECT id, name, position FROM businesses ORDER BY position, id'),
     env.DB.prepare('SELECT * FROM senders WHERE archived = 0 ORDER BY id'),
+    env.DB.prepare('SELECT * FROM avatars ORDER BY business_id, position, id'),
     env.DB.prepare("SELECT * FROM campaigns WHERE status != 'archived' ORDER BY id DESC"),
     env.DB.prepare('SELECT campaign_id, k, n FROM outreach_counts WHERE n != 0'),
     // Per campaign, so each count reads only today's sends through the (campaign, sent time) index.
@@ -129,6 +130,7 @@ export async function outreachOverview(env) {
   return json({
     businesses: biz.results,
     senders: snd.results.map(senderOut),
+    avatars: avs.results.map(avatarOut),
     // Results per variant (vstats) come with a single campaign's page, the only place they show.
     campaigns: cmp.results.map(c => campaignOut(c, by[c.id] || {}, td[c.id] || 0, jb[c.id] || null, stepsBy[c.id] || [], seqBy[c.id] || {}, varBy[c.id] || [], [])),
     manual,
@@ -162,7 +164,7 @@ function liveJob(j, lv) {
 // Step types: the robot sends 'form'; the others become tasks in your Manual queue.
 const CHANNELS = ['form', 'email', 'call', 'voicedrop', 'sms'];
 const stepOut = s => ({ step: s.step, channel: s.channel, delay_days: s.delay_days, subject: s.subject, message: s.message });
-const senderOut = s => ({ id: s.id, business_id: s.business_id || null, daily_max: profileCap(s.daily_max), label: s.label, first_name: s.first_name, last_name: s.last_name, email: s.email, phone: s.phone, company: s.company, website: s.website, address: s.address, city: s.city, state: s.state, zip: s.zip, country: s.country });
+const senderOut = s => ({ id: s.id, business_id: s.business_id || null, avatar_id: s.avatar_id || null, daily_max: profileCap(s.daily_max), label: s.label, first_name: s.first_name, last_name: s.last_name, email: s.email, phone: s.phone, company: s.company, website: s.website, address: s.address, city: s.city, state: s.state, zip: s.zip, country: s.country });
 function campaignOut(c, counts = {}, today = 0, job = null, steps = [], seq = {}, variants = [], vstats = []) {
   const n = k => counts[k] || 0;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -309,7 +311,94 @@ export async function deleteBusiness(env, id, opts = {}) {
   }
   await env.DB.batch([
     opts.notes === 'delete' ? env.DB.prepare('DELETE FROM notes WHERE business_id = ?').bind(id) : env.DB.prepare('UPDATE notes SET business_id = NULL WHERE business_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM avatars WHERE business_id = ?').bind(id),
     env.DB.prepare('DELETE FROM businesses WHERE id = ?').bind(id),
+  ]);
+  return json({ ok: true, profiles: profs.length });
+}
+
+/* ------------------------------------------------------------------ avatars: a person a business sends as, with several emails */
+// Each email of an avatar is its own sender profile (its own daily limit), so sending works the same; the avatar holds the
+// name, which is written onto every one of its profiles.
+const avatarOut = a => ({ id: a.id, business_id: a.business_id || null, first_name: a.first_name, last_name: a.last_name, position: a.position || 0 });
+const MAX_AVATAR_EMAILS = 500;
+/** Emails from a list or from pasted text (one a line, or split by commas, semicolons or spaces): checked, lower-cased,
+ *  each once. A bad one stops the whole save and is named. */
+export function avatarEmails(raw) {
+  const { emails, errors } = parseEmails(raw);
+  if (errors.length) throw new HttpError(400, `Email ${errors[0].at} (${errors[0].raw.slice(0, 120)}): ${errors[0].error}`);
+  if (emails.length > MAX_AVATAR_EMAILS) throw new HttpError(400, `That's ${emails.length} emails. Add up to ${MAX_AVATAR_EMAILS} at a time.`);
+  return emails;
+}
+/**
+ * Make an avatar, or rename one, and give it emails. b: { business_id (new only), first_name, last_name, emails, phone }.
+ * An email that's already a profile of this business joins the avatar (and takes its name); any other email becomes a new
+ * profile with the business's details (company, website, address, phone, daily limit), copied from the avatar's own
+ * profiles first, else from the business's. Everything is checked before anything is written.
+ */
+export async function saveAvatar(env, b, id) {
+  const first_name = str(b.first_name, 60), last_name = str(b.last_name, 60);
+  const ne = senderErrors({ first_name, last_name, email: 'x@example.com', phone: '(512) 555-0142' });
+  if (ne.first_name || ne.last_name) throw new HttpError(400, ne.first_name || ne.last_name);
+  const cur = id ? await env.DB.prepare('SELECT * FROM avatars WHERE id = ?').bind(id).first() : null;
+  if (id && !cur) throw new HttpError(404, 'Avatar not found.');
+  const bid = cur ? cur.business_id : await businessId(env, b.business_id);
+  if (!bid) throw new HttpError(400, 'Pick the business this avatar sends for.');
+  if (await env.DB.prepare('SELECT 1 FROM avatars WHERE business_id = ? AND lower(first_name) = lower(?) AND lower(last_name) = lower(?) AND id != ?').bind(bid, first_name, last_name, id || 0).first())
+    throw new HttpError(409, `This business already has an avatar called ${first_name} ${last_name}.`);
+  const emails = avatarEmails(b.emails);
+  if (!cur && !emails.length) throw new HttpError(400, 'Add at least one email for this avatar.');
+  const [profs, avs] = await env.DB.batch([
+    env.DB.prepare('SELECT * FROM senders WHERE business_id = ? AND archived = 0 ORDER BY id').bind(bid),
+    env.DB.prepare('SELECT id, first_name, last_name FROM avatars WHERE business_id = ?').bind(bid),
+  ]);
+  const byEmail = new Map(profs.results.map(p => [String(p.email).toLowerCase(), p]));
+  const avName = aid => { const a = avs.results.find(x => x.id === aid); return a ? `${a.first_name} ${a.last_name}`.trim() : 'another avatar'; };
+  const join = [], add = [];
+  for (const em of emails) {
+    const p = byEmail.get(em);
+    if (!p) add.push(em);
+    else if (p.avatar_id && p.avatar_id !== id && avs.results.some(x => x.id === p.avatar_id)) throw new HttpError(409, `${em} already belongs to ${avName(p.avatar_id)}. Remove it there first.`);
+    else if (p.avatar_id !== id || !id) join.push(p.id);
+  }
+  // New emails copy the business details of a profile like them: the avatar's own, one joining it, else the business's.
+  const tpl = (cur && profs.results.find(p => p.avatar_id === cur.id)) || profs.results.find(p => join.includes(p.id)) || profs.results[0] || {};
+  let phone = tpl.phone || '';
+  if (str(b.phone, 40)) { const r = normPhone(str(b.phone, 40)); if (r.error) throw new HttpError(400, r.error); phone = r.value; }
+  if (add.length && normPhone(phone).error) throw new HttpError(400, 'Add a phone number for the new emails. Forms require one.');
+  if (add.length) phone = normPhone(phone).value;
+  const t = now(), full = `${first_name} ${last_name}`;
+  let aid = id;
+  if (!cur) aid = (await env.DB.prepare('INSERT INTO avatars (business_id, first_name, last_name, position, created_at) VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM avatars WHERE business_id = ?), ?) RETURNING id').bind(bid, first_name, last_name, bid, t).first()).id;
+  const ss = [];
+  // A profile's label follows the name unless it was given a label of its own.
+  const relabel = "label = CASE WHEN label = '' OR label = first_name || ' ' || last_name THEN ? ELSE label END";
+  if (cur && (cur.first_name !== first_name || cur.last_name !== last_name)) {
+    ss.push(env.DB.prepare('UPDATE avatars SET first_name = ?, last_name = ? WHERE id = ?').bind(first_name, last_name, aid));
+    ss.push(env.DB.prepare(`UPDATE senders SET ${relabel}, first_name = ?, last_name = ? WHERE avatar_id = ? AND archived = 0`).bind(full, first_name, last_name, aid));
+  }
+  if (join.length) ss.push(env.DB.prepare(`UPDATE senders SET ${relabel}, avatar_id = ?, first_name = ?, last_name = ? WHERE archived = 0 AND id IN (SELECT value FROM json_each(?))`).bind(full, aid, first_name, last_name, JSON.stringify(join)));
+  // All the new emails in one statement.
+  if (add.length) ss.push(env.DB.prepare(`INSERT INTO senders (label, first_name, last_name, email, phone, company, website, address, city, state, zip, country, business_id, daily_max, avatar_id, created_at)
+    SELECT ?, ?, ?, value, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM json_each(?) ORDER BY key`)
+    .bind(full, first_name, last_name, phone, tpl.company || '', tpl.website || '', tpl.address || '', tpl.city || '', tpl.state || '', tpl.zip || '', tpl.country || 'United States', bid, profileCap(tpl.daily_max), aid, t, JSON.stringify(add)));
+  try { if (ss.length) await env.DB.batch(ss); }
+  catch (e) { if (!cur) await env.DB.prepare('DELETE FROM avatars WHERE id = ?').bind(aid).run(); throw e; }
+  return json({ avatar: avatarOut(await env.DB.prepare('SELECT * FROM avatars WHERE id = ?').bind(aid).first()), added: add.length, joined: join.length });
+}
+/** Delete an avatar. Its emails stay as profiles of the business (with the same name), or are removed with it when
+ *  opts.profiles = 'remove', which waits while an active campaign sends as one of them. */
+export async function deleteAvatar(env, id, opts = {}) {
+  if (!(await env.DB.prepare('SELECT 1 FROM avatars WHERE id = ?').bind(id).first())) throw new HttpError(404, 'Avatar not found.');
+  const profs = (await env.DB.prepare('SELECT id FROM senders WHERE avatar_id = ? AND archived = 0').bind(id).all()).results.map(r => r.id);
+  if (opts.profiles === 'remove' && profs.length) {
+    const busy = await busySenders(env), using = new Set(profs.flatMap(p => [...(busy.get(p) || [])]));
+    if (using.size) throw new HttpError(409, `Active campaigns send as its emails: ${[...using].slice(0, 3).join(', ')}${using.size > 3 ? ` and ${using.size - 3} more` : ''}. Pause them first, or keep its emails.`);
+    await removeSenders(env, profs);
+  }
+  await env.DB.batch([
+    env.DB.prepare('UPDATE senders SET avatar_id = NULL WHERE avatar_id = ? AND archived = 0').bind(id),
+    env.DB.prepare('DELETE FROM avatars WHERE id = ?').bind(id),
   ]);
   return json({ ok: true, profiles: profs.length });
 }
@@ -322,6 +411,15 @@ export async function saveSender(env, b, id) {
     business_id: await businessId(env, b.business_id),
     daily_max: +b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT,
   };
+  // A profile of an avatar takes the avatar's name, so every email of "Jessica" says Jessica. An avatar belongs to one
+  // business: a profile moved to another business leaves its avatar (unless the request picks one there).
+  const ask = b.avatar_id !== undefined ? +b.avatar_id || null : null;
+  const keep = b.avatar_id === undefined && id ? (await env.DB.prepare('SELECT avatar_id FROM senders WHERE id = ?').bind(id).first())?.avatar_id || null : null;
+  let av = ask || keep ? await env.DB.prepare('SELECT * FROM avatars WHERE id = ?').bind(ask || keep).first() : null;
+  if (ask && !av) throw new HttpError(400, 'That avatar no longer exists.');
+  if (av && av.business_id !== v.business_id) { if (ask) throw new HttpError(400, 'That avatar belongs to another business.'); av = null; }
+  if (av) { v.first_name = av.first_name; v.last_name = av.last_name; }
+  v.avatar_id = av ? av.id : null;
   // Checked the same way as in the app; phone and email are saved in one clean format.
   const e = senderErrors(v);
   if (Object.keys(e).length) throw new HttpError(400, e.first_name || e.last_name || e.email || e.phone);

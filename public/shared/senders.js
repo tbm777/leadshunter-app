@@ -48,3 +48,16 @@ export function senderErrors(s) {
   const ph = normPhone(s.phone); if (ph.error) e.phone = ph.error;
   return e;
 }
+/** A list of emails, or pasted text (one a line, or split by commas, semicolons or spaces): each checked, lower-cased
+ *  and kept once, in order. Returns { emails, repeats, errors: [{ at, raw, error }] } (at counts from 1). */
+export function parseEmails(raw) {
+  const list = (Array.isArray(raw) ? raw : String(raw ?? '').split(/[\s,;]+/)).map(x => String(x ?? '').trim().replace(/^<|>$/g, '')).filter(Boolean);
+  const emails = [], errors = [], seen = new Set(); let repeats = 0;
+  list.forEach((x, i) => {
+    const r = normEmail(x);
+    if (r.error) errors.push({ at: i + 1, raw: x, error: r.error });
+    else if (seen.has(r.value)) repeats++;
+    else { seen.add(r.value); emails.push(r.value); }
+  });
+  return { emails, repeats, errors };
+}
