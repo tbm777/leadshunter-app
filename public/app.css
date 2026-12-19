@@ -2632,3 +2632,11 @@ button.sps-t.warn:hover{border-color:var(--warn)}
 .spgrp .linkbtn{margin-left:auto}
 .spgrp[hidden]{display:none}
 .bizsec-a{flex-wrap:wrap;justify-content:flex-end}
+/* A business is one container: its header bar on top, its avatar cards inside. */
+.bizsec{margin-top:18px;border:1px solid var(--line);border-radius:18px;background:var(--surface-2);box-shadow:var(--shadow);overflow:hidden}
+.bizsec .bizsec-h{margin:0;border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;padding:14px 16px 14px 12px;background:var(--surface)}
+.bizsec.folded .bizsec-h{border-bottom:0}
+.bizsec>.avgrid{padding:14px}
+.bizsec>.sp-empty{margin:14px;width:calc(100% - 28px)}
+.bizsec .avc{box-shadow:0 1px 2px rgba(20,22,27,.04)}
+.bizsec .avc-panel{box-shadow:none}
