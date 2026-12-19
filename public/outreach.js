@@ -178,16 +178,15 @@ function emptyCampaigns() {
     <div class="osteps">${step(1, 'Sender profile', 'Your name, email and phone for the forms.', !OS.senders.length)}${step(2, 'Write the message', 'Subject and message, with the company name filled in.', OS.senders.length)}${step(3, 'Add leads and start', 'Pick leads on the Leads page, test, then start.', false)}</div>
     <div class="row" style="justify-content:center;padding:0 0 28px">${OS.senders.length ? `<button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button>` : `<button class="btn primary" data-o="newsender">${A.ic('plus')}Create sender profile</button>`}</div></div>`;
 }
-/** Spread (the default): evenly through the sending hours, one form at a time at uneven gaps. Fast: everything at once. */
-const PACE_HELP = { spread: 'Recommended. Forms go out evenly across the sending hours, one at a time with uneven gaps, so the traffic looks like people filling forms and is less likely to be flagged as spam.', fast: 'The day’s forms go out right away, many robots at once. Bursts like this are more likely to be blocked by spam filters.' };
-/** Plain-English plan for "Spread through the day", from the same math as src/pacing.js (checked every 10 min, sends once 5+ are due). */
+/** Spread (the default): small runs at irregular times through the sending hours. Fast: everything at once. */
+const PACE_HELP = { spread: 'Recommended. Forms go out in small runs at irregular times, every 20 to 60 minutes, busier in business hours in the leads’ time zone, and the sender profiles take turns. What’s ready today finishes before the window closes, so the traffic looks like people filling forms.', fast: 'The day’s forms go out right away, many robots at once. Bursts like this are more likely to be blocked by spam filters.' };
+/** Plain-English plan for "Spread through the day", from the same rules as src/pacing.js (planRun). */
 function spreadPlan(limit, startH, endH) {
-  const span = endH - startH, slots = Math.round(span * 6);
-  const head = 'Spread: every 10 minutes the app checks how many forms should be out by now and starts the robot once 5 or more are due. The robot then sends them one at a time over the next few minutes, at uneven gaps. If it falls behind, the next start catches up. ';
+  const span = endH - startH;
+  const head = 'Spread: the app sends a small run every 20 to 60 minutes, at random times, each run’s forms one by one at uneven gaps. Before every run it works out what’s left for today (the leads that are ready and every daily limit) and sends a share of it, more from 9 to 11 AM and 1 to 4 PM in the leads’ time zone, less at lunch and in the evening. Adding leads, a pause or a late start never causes a burst: the rest of the day is simply planned again. ';
   if (!(span > 0) || !(limit > 0)) return head;
-  const starts = Math.max(1, Math.min(slots, Math.floor(limit / 5) || 1)), per = Math.ceil(limit / starts), gap = span * 60 / starts;
-  const every = gap <= 10 ? 'every 10 minutes' : `about every ${gap >= 60 ? `${Math.floor(gap / 60)}h${Math.round(gap % 60) ? ` ${Math.round(gap % 60)}m` : ''}` : `${Math.round(gap)} min`}`;
-  return `${head}With ${A.fmt(limit)} a day from ${hourLbl(startH)} to ${hourLbl(endH)}: about ${A.fmt(starts)} start${starts === 1 ? '' : 's'} of ~${A.fmt(per)} forms, ${every} (when leads are ready). Fast: all of them go out at the first start.`;
+  const runs = Math.max(1, Math.round(span * 60 / 40)), per = Math.ceil(limit / runs);
+  return `${head}With ${A.fmt(limit)} ready from ${hourLbl(startH)} to ${hourLbl(endH)}: about ${A.fmt(runs)} runs of ~${A.fmt(per)} forms${per > 15 ? ' (runs come every 20 minutes or so to keep them small)' : ''}. Fewer leads than the limit: the leads are spread instead. Fast: all of them go out at once.`;
 }
 const paceTip = c => { const t = spreadPlan(+c.daily_limit > 0 ? +c.daily_limit : autoCap(campSenderIds(c)), c.window_start, c.window_end); return `<span class="finfo" id="pace-tip" tabindex="0" role="img" aria-label="${A.esc(t)}" title="${A.esc(t)}">?</span>`; };
 function paceOpts(cur) {
@@ -529,7 +528,7 @@ function limitsInfoModal() {
       <div><b>1. Each sender profile</b><span>Sends up to its own daily limit, 40 by default, counted across every campaign it’s in. Change it on Sender profiles.</span></div>
       <div><b>2. The campaign</b><span>Automatic by default: the total of its profiles’ limits, so adding a profile raises it. Set your own number in the campaign’s Settings.</span></div>
       <div><b>3. All campaigns together</b><span>A safety net for the whole tool. Change it on the Campaigns page.</span></div>
-      <div><b>Timing</b><span>Spread (the default): today’s forms go out evenly through the sending hours, one at a time at uneven gaps, so the traffic looks natural. Fast: everything today's limits allow goes out right away, several robots at once (about 400 forms in 10 minutes), which spam filters are more likely to block. Change it in the campaign’s Settings.</span></div>
+      <div><b>Timing</b><span>Spread (the default): today’s forms go out in small runs at irregular times (every 20 to 60 minutes), busier in business hours in the leads’ time zone, with the sender profiles taking turns, and they finish before the window closes. Fast: everything today's limits allow goes out right away, several robots at once (about 400 forms in 10 minutes), which spam filters are more likely to block. Change it in the campaign’s Settings.</span></div>
     </div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn primary" data-act="close">Got it</button></div></div></div>`;
 }

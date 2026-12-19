@@ -161,7 +161,7 @@ export async function runOutreach({ api, JOB, log, isCancelled }) {
   // Spread pace: the forms start one by one over the next few minutes, at uneven gaps, the way people fill forms, not in a
   // burst. Each start takes the next slot before it waits, so lanes working at once never share one.
   const gap = !dryRun && +data.spread_ms > 0 ? +data.spread_ms / items.length : 0;
-  let nextAt = Date.now();
+  let nextAt = Date.now() + (gap ? gap * Math.random() : 0);   // the first form too starts at a random moment, not on the minute
   const gate = async () => {
     if (!gap) return;
     const at = nextAt; nextAt = Math.max(nextAt, Date.now()) + gap * (0.4 + Math.random() * 1.2);
