@@ -1963,9 +1963,9 @@ function spBulk() {
   return `<div class="sp-bulkbar"><b class="num">${A.fmt(n)} selected</b><span class="sp-bulk-lim"><span>Daily limit</span><input class="input" id="sp-blim" type="number" min="1" max="1000" placeholder="40"><button class="btn sm" data-o="spbulklim">Set</button></span><button class="btn sm ghost danger-out" data-o="spbulkdel">${A.ic('trash', 13)}Remove</button><button class="linkbtn muted" data-o="spbulknone">Clear</button></div>`;
 }
 const SP_PAGE = 20;
-// Avatar colours: picked from the name, so an avatar keeps its colour everywhere.
+// Avatar colours: by the avatar's place in its business, so neighbouring cards never share one.
 const AV_HUES = ['#EE6420', '#2F66D8', '#1C8F58', '#7A4FE0', '#0E7490', '#B4236B', '#B57A00', '#4F5B6E'];
-const avHue = name => { let h = 0; for (const ch of String(name || '').toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return AV_HUES[h % AV_HUES.length]; };
+const CHEV = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 /** Today's sends and limits, campaigns and placeholder phones, for a set of profiles. */
 function spStats(list, used) {
   const L = new Map((OS.limits?.senders || []).map(x => [x.id, x]));
@@ -1996,22 +1996,22 @@ function spList() {
     if (q && !shown.length) return '';
     const avs = g.id != null ? avatarsOf(g.id) : [], allSel = shown.length && shown.every(s => SP.sel.has(s.id)), st = spStats(g.items, used);
     // Avatar cards, then the profiles in no avatar as one more card. Opening a card shows its emails under its row.
-    const cards = [...avs.map(a => ({ key: `a${a.id}`, a, name: avName(a), all: g.items.filter(s => s.avatar_id === a.id) })),
-      { key: `n${k}`, a: null, name: avs.length ? 'Not in an avatar' : 'Profiles', all: g.items.filter(s => !avs.some(a => a.id === s.avatar_id)) }]
+    const cards = [...avs.map((a, i) => ({ key: `a${a.id}`, a, hue: AV_HUES[i % AV_HUES.length], name: avName(a), all: g.items.filter(s => s.avatar_id === a.id) })),
+      { key: `n${k}`, a: null, hue: 'var(--idle)', name: avs.length ? 'Not in an avatar' : 'Profiles', all: g.items.filter(s => !avs.some(a => a.id === s.avatar_id)) }]
       .map(c => ({ ...c, list: shown.filter(s => c.all.includes(s)) })).filter(c => (c.a && !q) || c.list.length);
     const card = c => {
       const open = SP.av.has(c.key), S = spStats(c.all, used), pct = S.cap ? Math.min(100, Math.round(S.today / S.cap * 100)) : 0;
       const sel = c.list.length && c.list.every(s => SP.sel.has(s.id));
       const acts = c.a ? `<div class="avc-acts"><button class="iconbtn sm" data-o="avemails" data-aid="${c.a.id}" title="Add emails" aria-label="Add emails to ${A.esc(c.name)}">${A.ic('plus', 14)}</button><button class="iconbtn sm" data-o="editav" data-aid="${c.a.id}" title="Rename" aria-label="Rename ${A.esc(c.name)}">${A.ic('edit', 13)}</button><button class="iconbtn sm avc-del" data-o="delav" data-aid="${c.a.id}" title="Delete avatar" aria-label="Delete ${A.esc(c.name)}">${A.ic('trash', 13)}</button></div>` : '';
-      return `<article class="avc ${open ? 'open' : ''} ${c.a ? '' : 'loose'}" style="--avc:${c.a ? avHue(c.name) : 'var(--idle)'}">
+      return `<article class="avc ${open ? 'open' : ''} ${c.a ? '' : 'loose'}" style="--avc:${c.hue}">
         <button class="avc-main" data-avtoggle="${c.key}" aria-expanded="${open}">
           <span class="avc-pic">${c.a ? A.esc(initials(c.a)) : A.ic('senders', 18)}</span>
           <span class="avc-id"><b>${A.esc(c.name)}</b><small>${c.all.length ? `${f(c.all.length)} email${c.all.length === 1 ? '' : 's'}${q ? ` · ${f(c.list.length)} match${c.list.length === 1 ? '' : 'es'}` : ''}` : 'No emails yet'}</small></span>
-          <span class="avc-chev">${A.ic('arrow', 13)}</span></button>
+          <span class="avc-chev">${CHEV}</span></button>
         ${c.all.length ? `<div class="avc-meter" title="${A.esc(`${f(S.today)} of ${f(S.cap)} forms sent today`)}"><div class="avc-bar"><i style="width:${pct}%"></i></div><span><b class="num">${f(S.today)}</b> of ${f(S.cap)} today</span></div>
         <div class="avc-tags"><span class="avc-tag ${S.camps ? 'on' : ''}">${S.camps ? `${S.camps} campaign${S.camps === 1 ? '' : 's'}` : 'Not in a campaign'}</span>${S.fake ? `<span class="avc-tag warn" title="Placeholder (555-01xx) or unusable phones to replace">${A.ic('phone', 11)}${f(S.fake)} to replace</span>` : ''}</div>` : `<button class="avc-empty" data-o="avemails" data-aid="${c.a.id}">${A.ic('plus', 13)}Add ${A.esc(c.a.first_name)}’s emails</button>`}
         <div class="avc-foot">${c.list.length > 1 ? `<button class="linkbtn muted" data-spselgrp="${c.key}" data-bk="${k}">${sel ? 'Clear selection' : `Select ${c.list.length === c.all.length ? 'all' : 'shown'}`}</button>` : '<span></span>'}${acts}</div>
-      </article>${open && c.list.length ? `<div class="avc-panel" style="--avc:${c.a ? avHue(c.name) : 'var(--idle)'}"><div class="avc-ph"><b>${A.esc(c.name)}</b><span>${f(c.list.length)} ${c.a ? 'email' : 'profile'}${c.list.length === 1 ? '' : 's'}</span><button class="iconbtn sm" data-avtoggle="${c.key}" aria-label="Close">${A.ic('x', 13)}</button></div>${rowsCard(c.list, `${k}:${c.key}`, c.a ? 'emails' : 'profiles', !!c.a)}</div>` : ''}`;
+      </article>${open && c.list.length ? `<div class="avc-panel" style="--avc:${c.hue}"><div class="avc-ph"><b>${A.esc(c.name)}</b><span>${f(c.list.length)} ${c.a ? 'email' : 'profile'}${c.list.length === 1 ? '' : 's'}</span><button class="iconbtn sm" data-avtoggle="${c.key}" aria-label="Close">${A.ic('x', 13)}</button></div>${rowsCard(c.list, `${k}:${c.key}`, c.a ? 'emails' : 'profiles', !!c.a)}</div>` : ''}`;
     };
     const menuOpen = SP.menu === k;
     const menu = g.id != null ? `<div class="kebab spk"><button class="iconbtn" data-spmenu="${k}" aria-label="More for ${A.esc(g.name)}" aria-haspopup="menu" aria-expanded="${menuOpen}">${A.ic('dots', 16)}</button>${menuOpen ? `<div class="menu" role="menu">
@@ -2020,11 +2020,12 @@ function spList() {
         ${g.items.length > 1 ? `<button role="menuitem" data-o="editallbiz" data-bid="${g.id}">${A.ic('edit', 14)}Edit all profiles</button>` : ''}
         <button role="menuitem" data-o="renamebiz" data-bid="${g.id}">${A.ic('edit', 14)}Rename business</button>
         <button role="menuitem" class="danger" data-o="delbiz" data-bid="${g.id}">${A.ic('trash', 14)}Delete business</button></div>` : ''}</div>` : '';
-    const meta = g.items.length ? [avs.length && `${f(avs.length)} avatar${avs.length === 1 ? '' : 's'}`, `${f(g.items.length)} email${g.items.length === 1 ? '' : 's'}`, `${f(st.today)} of ${f(st.cap)} sent today`].filter(Boolean).join(' · ') : 'No profiles yet';
+    const pctB = st.cap ? Math.min(100, st.today / st.cap * 100).toFixed(1) : 0;
     return `<section class="bizsec ${folded ? 'folded' : ''}">
-    <div class="bizsec-h"><button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}"><span class="bizsec-chev">${A.ic('arrow', 13)}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><span><h2>${A.esc(g.name)}</h2><span>${meta}${q ? ` · ${f(shown.length)} match${shown.length === 1 ? '' : 'es'}` : ''}</span></span></button>
-      ${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}
-      <div class="bizsec-a">${g.id != null ? `<button class="btn sm primary" data-o="newav" data-bid="${g.id}" title="A person who sends for this business, with as many emails as you like">${A.ic('plus', 13)}Add avatar</button>${menu}` : ''}</div></div>
+    <div class="bizsec-h">
+      <button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}" title="${folded ? 'Show' : 'Hide'} ${A.esc(g.name)}"><span class="bizsec-chev">${CHEV}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><h2>${A.esc(g.name)}</h2></button>
+      ${g.items.length ? `<div class="bizsec-stats">${avs.length ? `<span class="bzs"><b class="num">${f(avs.length)}</b> avatar${avs.length === 1 ? '' : 's'}</span>` : ''}<span class="bzs"><b class="num">${f(g.items.length)}</b> email${g.items.length === 1 ? '' : 's'}</span><span class="bzs bzs-day" title="${A.esc(`${f(st.today)} of ${f(st.cap)} forms sent today`)}"><b class="num">${f(st.today)}</b> of ${f(st.cap)} today<i class="bzs-bar"><u style="width:${pctB}%"></u></i></span>${q ? `<span class="bzs"><b class="num">${f(shown.length)}</b> match${shown.length === 1 ? '' : 'es'}</span>` : ''}</div>` : '<div class="bizsec-stats"><span class="bzs">No profiles yet</span></div>'}
+      <div class="bizsec-a">${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}${g.id != null ? `<button class="btn sm primary" data-o="newav" data-bid="${g.id}" title="A person who sends for this business, with as many emails as you like">${A.ic('plus', 13)}Add avatar</button>${menu}` : ''}</div></div>
     ${folded ? '' : cards.length ? `<div class="avgrid">${cards.map(card).join('')}</div>` : `<button class="sp-empty" data-o="newav" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} avatar</button>`}</section>`;
   }).join('');
   return out || `<div class="card"><div class="empty"><b>No profiles match these filters</b><button class="linkbtn" data-o="spclear">Clear filters</button></div></div>`;
