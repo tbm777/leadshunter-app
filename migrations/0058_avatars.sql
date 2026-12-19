@@ -11,3 +11,5 @@ CREATE TABLE IF NOT EXISTS avatars (
   created_at INTEGER NOT NULL
 );
 ALTER TABLE senders ADD COLUMN avatar_id INTEGER;   -- NULL = no avatar. No index: senders is a small table, read whole.
+-- One avatar of a name per business (the app checks first; this stops a double click from making two).
+CREATE UNIQUE INDEX IF NOT EXISTS avatars_name ON avatars (business_id, lower(first_name), lower(last_name));
