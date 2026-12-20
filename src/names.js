@@ -59,10 +59,16 @@ export async function cleanNames(env, leads) {
   for (let s = 0; s < leads.length; s += NAME_BATCH) {
     const part = leads.slice(s, s + NAME_BATCH);
     let ai = null;
-    if (env.AI) { try { ai = await aiNames(env, part); } catch (e) { console.error('Name cleaning: model call failed', e && e.message); } }   // never log names
+    if (env.AI) { try { ai = await aiNames(env, part); } catch (e) { res.error = whyFailed(e); console.error('Name cleaning: model call failed', res.error); } }   // never log names
     for (const [k, l] of part.entries()) res.push(pickName(ai ? ai[k] : undefined, l, !!ai));
   }
   return res;
+}
+
+/** Why the model call failed, for the Usage page: Cloudflare's own error (code and wording), first line only, short.
+ *  Our prompt holds lead names, so anything after a newline or a quote is dropped in case an error repeats the input. */
+export function whyFailed(e) {
+  return String((e && e.message) || e || 'Unknown error').split('\n')[0].split(/["“]/)[0].trim().slice(0, 140) || 'Unknown error';
 }
 
 /** The final name for one lead from the model's answer (undefined when the model wasn't reached). */

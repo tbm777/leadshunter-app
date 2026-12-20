@@ -22,13 +22,20 @@ test('the name cleaner keeps one tally row per day: AI, rules and tries when the
   // 4 answered well, 0 rejected
   assert.equal(await fillNames({ ...env, AI: fakeAI(n => n.split(',')[0]) }, rows().slice(0, 4)), 4);
   const day = new Date().toISOString().slice(0, 10);
-  assert.deepEqual({ ...tally(db), wait_at: undefined }, { day, ai: 4, rules: 0, wait: 0, wait_at: undefined });
+  assert.deepEqual({ ...tally(db), wait_at: undefined }, { day, ai: 4, rules: 0, wait: 0, wait_at: undefined, err: null });
   // the model makes a name up: the rules' version is saved and counted as rules
   assert.equal(await fillNames({ ...env, AI: fakeAI(() => 'Invented Name') }, rows().slice(0, 1)), 1);
   assert.equal(tally(db).rules, 1); assert.equal(tally(db).ai, 4);
   // the model is down (allowance used up): nothing saved, the try is counted
   assert.equal(await fillNames({ ...env, AI: { run: async () => { throw new Error('limit'); } } }, rows()), 0);
   assert.equal(tally(db).wait, 1); assert.ok(tally(db).wait_at > 0);
+  assert.equal(tally(db).err, 'limit', 'the reason is kept so the Usage page can show it');
+  // an error that repeats our input keeps only its first part, never a lead name
+  const { whyFailed } = await import('../src/names.js');
+  assert.equal(whyFailed(new Error('5007: No such model @cf/x')), '5007: No such model @cf/x');
+  assert.equal(whyFailed(new Error('Bad input: "Biz 1 Plumbing" is too long')), 'Bad input:');
+  assert.equal(whyFailed(new Error('AiError: 3010\n[{"name":"Biz 1"}]')), 'AiError: 3010');
+  assert.equal(whyFailed(null), 'Unknown error');
   // a new UTC day starts the tally over
   db.prepare("UPDATE meta SET v = json_set(v, '$.day', '2000-01-01') WHERE k = 'names:today'").run();
   assert.equal(await fillNames({ ...env, AI: fakeAI(n => n.split(',')[0]) }, rows()), 1);

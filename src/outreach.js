@@ -1713,11 +1713,12 @@ export async function fillNames(env, rows) {
     const ai = r.filter(x => x.src === 'ai').length, rules = r.filter(x => x.src === 'rules').length, wait = r.length - ai - rules;
     if (!r.length) return null;
     const day = new Date().toISOString().slice(0, 10), at = Date.now();
-    return env.DB.prepare(`INSERT INTO meta (k, v) VALUES ('names:today', json_object('day', ?1, 'ai', ?2, 'rules', ?3, 'wait', ?4, 'wait_at', ?5))
+    return env.DB.prepare(`INSERT INTO meta (k, v) VALUES ('names:today', json_object('day', ?1, 'ai', ?2, 'rules', ?3, 'wait', ?4, 'wait_at', ?5, 'err', ?6))
       ON CONFLICT(k) DO UPDATE SET v = CASE WHEN json_extract(meta.v, '$.day') = ?1
         THEN json_object('day', ?1, 'ai', json_extract(meta.v, '$.ai') + ?2, 'rules', json_extract(meta.v, '$.rules') + ?3, 'wait', json_extract(meta.v, '$.wait') + ?4,
-          'wait_at', CASE WHEN ?4 > 0 THEN ?5 ELSE json_extract(meta.v, '$.wait_at') END)
-        ELSE excluded.v END`).bind(day, ai, rules, wait, wait ? at : null);
+          'wait_at', CASE WHEN ?4 > 0 THEN ?5 ELSE json_extract(meta.v, '$.wait_at') END,
+          'err', CASE WHEN ?4 > 0 THEN ?6 ELSE json_extract(meta.v, '$.err') END)
+        ELSE excluded.v END`).bind(day, ai, rules, wait, wait ? at : null, wait ? (r.error || null) : null);
   }
 }
 /** Every 10 minutes: clean the names of leads that don't have one yet, leads in campaigns first.
