@@ -8,6 +8,8 @@ import { defaultExportName, exportFileName } from './shared/filename.js';
 import { installSelects } from './nselect.js';
 import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto, outreachState } from './outreach.js';
 import { install as installOverview, refreshOverview } from './overview.js';
+import { compact } from './shared/overview.js';
+import { arcPath } from './shared/deck.js';
 
 /* ================================================================ basics */
 const $ = s => document.querySelector(s);
@@ -1328,22 +1330,7 @@ async function loadUsage() {
   await sc;
   const e2 = $('#usage'); if (e2) e2.innerHTML = usageHTML();
 }
-/** One free-plan figure as a card: today's count against Cloudflare's daily limit, a bar, and how much is used.
- *  shown = [value, limit] when the figure needs its own wording (the database size). */
-function meter(label, used, limit, note, shown, extra = '') {
-  const pct = limit ? Math.min(100, used / limit * 100) : 0;
-  const tone = pct >= 85 ? 'bad' : pct >= 60 ? 'warn' : 'ok';
-  const [v, of] = shown || [fmt(Math.round(used)), fmt(limit)];
-  return `<div class="um um-${tone}"><span class="um-l">${label}</span>
-    <div class="um-v"><b class="num">${v}</b><span class="num">of ${of}</span></div>
-    <div class="um-bar"><i style="width:${Math.max(pct, used ? 1.5 : 0)}%"></i></div>
-    <div class="um-sub"><span class="num">${pct < 1 && used ? '<1' : Math.round(pct)}% used</span>${note ? `<span>${note}</span>` : ''}</div>${extra}</div>`;
-}
 const mb = b => b == null ? '—' : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`;
-/** A Usage section: a header bar with its icon, title and figures as chips (as on Sender profiles), then its content. */
-const usec = (icon, title, chips, body) => `<section class="usec"><div class="usec-h"><span class="usec-ic">${ic(icon, 17)}</span><h2>${title}</h2>
-  <div class="usec-chips">${chips.filter(Boolean).map(c => typeof c === 'string' ? `<span class="bzs">${c}</span>` : `<span class="bzs ${c[1]}">${c[0]}</span>`).join('')}</div></div>${body}</section>`;
-const utile = (v, l) => `<div class="sps-t"><b class="num">${v}</b><span>${l}</span></div>`;
 /** Engine scorecard: each production target, pass or fail, over the last 7 days. */
 function scoreCard() {
   if (!SCORE) return '';
@@ -1352,31 +1339,47 @@ function scoreCard() {
   const st = Object.entries(d.stages).filter(([, v]) => v.p50 != null);
   const label = { open: 'Open page', settle: 'Page settles', find: 'Find form', fill: 'Fill fields', submit: 'Submit and confirm' };
   const measured = SCORE.lines.filter(l => l.pass != null), passed = measured.filter(l => l.pass).length;
-  return usec('play', 'Engine scorecard', [
-    SCORE.from ? `Since the reset on ${new Date(SCORE.from).toLocaleDateString()}` : 'Last 7 days',
-    `<b class="num">${fmt(d.forms)}</b> forms in <b class="num">${fmt(d.outreach_jobs)}</b> runs`,
-    `<b class="num">${fmt(d.runner_minutes)}</b> runner minutes`,
-    measured.length ? [`<b class="num">${passed}</b> of ${measured.length} measured targets pass`, passed === measured.length ? 'ok' : 'bad'] : ''],
-    `<div class="card sc"><div class="sc-rows">${SCORE.lines.map(l => `<div class="sc-row">${dot(l.pass)}<div class="sc-what"><span>${esc(l.label)}</span><small>${esc(l.note)}</small></div><b class="num">${l.value == null ? '—' : esc(String(l.value)) + (l.unit ? ' ' + esc(l.unit) : '')}</b>${tag(l.pass)}</div>`).join('')}</div>
-    ${st.length ? `<div class="sc-stages"><h6>Where the time goes · typical and slowest 5%</h6>${st.map(([k, v]) => `<div><span>${label[k] || k}</span><b class="num">${v.p50} s</b><small class="num">${v.p95} s slowest 5%</small></div>`).join('')}</div>` : ''}</div>`);
+  const sum = [measured.length ? `<b class="num ${passed === measured.length ? 'u-pass' : 'u-fail'}">${passed} of ${measured.length}</b> measured targets pass` : 'Nothing measured yet',
+    `<b class="num">${fmt(d.forms)}</b> forms in <b class="num">${fmt(d.outreach_jobs)}</b> runs`, `<b class="num">${fmt(d.runner_minutes)}</b> runner minutes`];
+  return `<details class="dk-panel u-score"><summary class="dk-h"><span class="dk-k">Engine scorecard</span><span class="dk-sub">${SCORE.from ? `Since the reset on ${new Date(SCORE.from).toLocaleDateString()}` : 'Last 7 days'} · ${sum.join(' · ')}</span>${ic('arrow', 13)}</summary>
+    <div class="sc"><div class="sc-rows">${SCORE.lines.map(l => `<div class="sc-row">${dot(l.pass)}<div class="sc-what"><span>${esc(l.label)}</span><small>${esc(l.note)}</small></div><b class="num">${l.value == null ? '—' : esc(String(l.value)) + (l.unit ? ' ' + esc(l.unit) : '')}</b>${tag(l.pass)}</div>`).join('')}</div>
+    ${st.length ? `<div class="sc-stages"><h6>Where the time goes · typical and slowest 5%</h6>${st.map(([k, v]) => `<div><span>${label[k] || k}</span><b class="num">${v.p50} s</b><small class="num">${v.p95} s slowest 5%</small></div>`).join('')}</div>` : ''}</div></details>`;
+}
+/** Share of a limit as text: "<1%" for a little, never more than 100%. */
+const usedPct = (used, limit) => { const p = limit ? used / limit * 100 : 0; return p > 0 && p < 1 ? '<1%' : `${Math.min(100, Math.round(p))}%`; };
+const toneOf = (used, limit) => { const p = limit ? used / limit : 0; return p >= 0.85 ? 'bad' : p >= 0.6 ? 'warn' : 'ok'; };
+/** The two figures that matter most on the free plan, as gauges: database rows written and read today. */
+function dbGauge(title, used, limit, cf) {
+  if (used == null) return `<div class="dk-panel u-db"><div class="dk-h"><span class="dk-k">${title}</span></div>
+    <p class="cov-note">${cf.connected ? 'Not reported yet.' : 'Needs the read-only analytics token (steps below).'}</p></div>`;
+  const p = limit ? Math.min(1, used / limit) : 0, tone = toneOf(used, limit);
+  return `<div class="dk-panel u-db u-${tone}"><div class="dk-h"><span class="dk-k">${title}</span><span class="dk-sub num">${usedPct(used, limit)} used</span></div>
+    <div class="dk-gaugewrap" title="${fmt(used)} of ${fmt(limit)}"><svg class="dk-gauge" viewBox="0 0 160 160" aria-hidden="true"><path class="dk-gt" d="${arcPath(80, 80, 64, -135, 135)}"/><path class="dk-gticks" d="${arcPath(80, 80, 74, -135, 135)}"/>${p > 0.004 ? `<path class="dk-gv" d="${arcPath(80, 80, 64, -135, -135 + 270 * p)}"/>` : ''}</svg>
+      <div class="dk-gmid"><b class="num">${compact(Math.round(used))}</b><span>of ${compact(limit)} today</span></div></div>
+    <p class="cov-note num">${fmt(Math.round(used))} of ${fmt(limit)} · ${fmt(Math.max(0, limit - Math.round(used)))} left</p></div>`;
+}
+/** One line of the Cloudflare list: name, a thin bar, the count against the limit and the share used. */
+function urow(label, used, limit, note = '', shown) {
+  if (used == null) return `<div class="u-row"><span class="u-rl">${label}</span><span class="u-na">${note || 'Not reported yet'}</span></div>`;
+  const pct = limit ? Math.min(100, used / limit * 100) : 0, [v, of] = shown || [compact(Math.round(used)), compact(limit)];
+  return `<div class="u-row u-${toneOf(used, limit)}" title="${shown ? '' : `${fmt(Math.round(used))} of ${fmt(limit)}`}"><span class="u-rl">${label}${note ? `<small>${note}</small>` : ''}</span>
+    <div class="u-bar"><i style="width:${Math.max(pct, used ? 1.5 : 0)}%"></i></div><b class="num">${v}<span> of ${of}</span></b><em class="num">${usedPct(used, limit)}</em></div>`;
 }
 /** Workers AI today: Neurons against the free daily allowance (Cloudflare's own count), and what the name cleaning did with them
  *  (one tally row the cleaner updates per batch). Both follow Cloudflare's day, which starts at midnight UTC. */
-function aiCard(u, lim) {
+function aiRow(u, lim) {
   const cf = u.cloudflare || {}, n = u.names || { ai: 0, rules: 0, wait: 0 }, cap = lim.aiNeurons || 10000;
   const err = (cf.errors || []).find(e => /^ai:/.test(e)), has = cf.aiNeurons != null;
   const named = (n.ai || 0) + (n.rules || 0), per = has && named && cf.aiNeurons ? cf.aiNeurons / named : 0;
   const left = has ? Math.max(0, cap - cf.aiNeurons) : null, fits = per ? Math.floor(left / per) : null;
   const out = has && cf.aiNeurons >= cap || (n.wait && n.wait_at && Date.now() - n.wait_at < 20 * 6e4);
-  const tags = `<div class="um-tags">
-      <span class="avc-tag"><b class="num">${fmt(n.ai || 0)}</b> names cleaned by AI</span>
-      <span class="avc-tag"><b class="num">${fmt(n.rules || 0)}</b> cleaned by the rules</span>
-      ${n.wait ? `<span class="avc-tag warn"><b class="num">${fmt(n.wait)}</b> tries when the model couldn't be reached</span>` : ''}
-      ${fits != null ? `<span class="avc-tag on"><b class="num">≈ ${fmt(fits)}</b> more names fit today</span>` : ''}</div>`;
-  const card = has ? meter('Workers AI Neurons · business-name cleaning', cf.aiNeurons, cap, `${fmt(cf.aiCalls || 0)} model call${cf.aiCalls === 1 ? '' : 's'}${cf.aiFailed ? ` · ${fmt(cf.aiFailed)} failed` : ''}`, null, tags)
-    : `<div class="um"><span class="um-l">Workers AI Neurons · business-name cleaning</span><div class="help"${err ? ' style="color:var(--warn)"' : ''}>${err ? `Neurons aren't available: ${esc(err.replace(/^ai:\s*/, ''))}` : cf.connected ? 'Neurons not reported yet.' : 'Neurons need the read-only analytics token (see the steps above).'}</div>${tags}</div>`;
-  return card + (out ? `<div class="um-note wide">${ic('alert', 15)}<span>The model isn't answering, most likely because today's allowance is used up. Names wait until midnight UTC (4 PM PT); messages use the rules' version until then.</span></div>` : '');
+  const row = urow('Workers AI Neurons', has ? cf.aiNeurons : null, cap, has ? 'Business-name cleaning' : err ? `Not available: ${esc(err.replace(/^ai:\s*/, ''))}` : cf.connected ? '' : 'Needs the analytics token');
+  const facts = [`<b class="num">${fmt(n.ai || 0)}</b> names cleaned by AI`, `<b class="num">${fmt(n.rules || 0)}</b> by the rules`,
+    n.wait ? `<b class="num">${fmt(n.wait)}</b> tries when the model couldn't be reached` : '', fits != null ? `about <b class="num">${fmt(fits)}</b> more fit today` : ''].filter(Boolean);
+  return row + `<div class="u-facts">${facts.join(' · ')}</div>`
+    + (out ? `<div class="um-note">${ic('alert', 15)}<span>The model isn't answering, most likely because today's allowance is used up. Names wait until midnight UTC (4 PM PT); messages use the rules' version until then.</span></div>` : '');
 }
+const ustat = (v, l) => `<div class="u-stat"><b class="num" title="${fmt(v || 0)}">${compact(v || 0)}</b><span>${l}</span></div>`;
 /** Lead totals for the Usage page, counted from the leads this browser already holds (no Cloudflare reads). */
 function ptMidnight(at = new Date()) {
   const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(at).split('-').map(Number);
@@ -1401,29 +1404,30 @@ function usageHTML() {
   if (!USAGE) return `<div class="card card-b"><span class="spin"></span>&nbsp; Loading usage…</div>`;
   const u = USAGE, cf = u.cloudflare || {}, gh = u.github || {}, L = leadStats(), T = u.today || {}, lim = u.limits;
   const cfErr = (cf.errors || []).filter(e => !/^ai:/.test(e));
-  const setup = cf.connected ? '' : `<div class="um wide usetup"><span class="um-l">Live Cloudflare usage needs a read-only analytics token</span>
-      <ol><li>Open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">Cloudflare API tokens</a> → <b>Create Token</b> → <b>Create Custom Token</b>.</li>
+  const setup = cf.connected ? '' : `<div class="dk-panel usetup"><div class="dk-h"><span class="dk-k">Connect live Cloudflare usage</span></div><ol><li>Open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">Cloudflare API tokens</a> → <b>Create Token</b> → <b>Create Custom Token</b>.</li>
       <li>Add the permission <b>Account → Account Analytics → Read</b>, choose your account, then create it and copy the token.</li>
       <li>Add it to GitHub as a secret named <code>CF_ANALYTICS_TOKEN</code>, then run <b>Deploy</b> again.</li></ol></div>`;
-  const cfMeters = cf.connected ? [
-    cf.workerRequests != null ? meter('Worker requests', cf.workerRequests, lim.workerRequests, cf.workerErrors ? `${fmt(cf.workerErrors)} errors` : '') : '',
-    cf.d1RowsWritten != null ? meter('Database rows written', cf.d1RowsWritten, lim.d1RowsWritten) : '',
-    cf.d1RowsRead != null ? meter('Database rows read', cf.d1RowsRead, lim.d1RowsRead) : '',
-    cf.kvWrites != null ? meter('KV writes', cf.kvWrites, lim.kvWrites) : '',
-    cf.kvReads != null ? meter('KV reads', cf.kvReads, lim.kvReads) : ''].join('') : '';
-  const storage = u.storage.bytes != null ? meter('Database size · Cloudflare D1', u.storage.bytes / 1048576, u.storage.limit / 1048576, '', [mb(u.storage.bytes), '500 MB'])
-    : `<div class="um"><span class="um-l">Database size · Cloudflare D1</span><div class="help">Size not reported yet.</div></div>`;
-  const browser = `<div class="um"><span class="um-l">Leads in this browser</span><div class="um-v"><b class="num">${fmt(ST.leads.length)}</b></div><div class="um-sub"><span>Filtering and export run here, using no Cloudflare quota.</span></div></div>`;
+  const size = u.storage.bytes != null ? urow('Database size', u.storage.bytes / 1048576, u.storage.limit / 1048576, '', [mb(u.storage.bytes), '500 MB']) : urow('Database size', null, 0);
+  const na = cf.connected ? '' : 'Needs the analytics token';
   return `<div class="ulayout">
-    ${usec('leads', 'Activity', ['Today means since midnight PT'], `<div class="u-tiles">
-      ${utile(fmt(L.total), 'leads in total')}${utile(fmt(L.today), 'added today')}${utile(fmt(L.d7), 'added in 7 days')}${utile(fmt(L.d30), 'added in 30 days')}
-      ${utile(fmt(T.searches), 'searches today')}${utile(fmt(T.checked), 'websites checked today')}${utile(fmt(L.openForm), 'leads with an open form')}${utile(fmt(L.captcha), 'leads with a CAPTCHA form')}</div>`)}
+    <div class="u-top">${dbGauge('Database rows written', cf.d1RowsWritten, lim.d1RowsWritten, cf)}${dbGauge('Database rows read', cf.d1RowsRead, lim.d1RowsRead, cf)}</div>
+    ${setup}
+    <section class="dk-panel"><div class="dk-h"><span class="dk-k">Cloudflare today</span><span class="dk-sub">Free plan${cf.day ? ` · day <b class="num">${esc(cf.day)}</b> (UTC)` : ''}</span></div>
+      <div class="u-rows">
+        ${urow('Worker requests', cf.workerRequests, lim.workerRequests, cf.workerErrors ? `${fmt(cf.workerErrors)} errors` : na)}
+        ${urow('KV writes', cf.kvWrites, lim.kvWrites, na)}
+        ${urow('KV reads', cf.kvReads, lim.kvReads, na)}
+        ${size}
+        ${aiRow(u, lim)}
+      </div>
+      ${cfErr.length ? `<div class="um-note">${ic('alert', 15)}<span>Some numbers aren't available: ${esc(cfErr.join('; '))}</span></div>` : ''}</section>
+    <section class="dk-panel"><div class="dk-h"><span class="dk-k">Activity</span><span class="dk-sub">Today means since midnight PT</span></div>
+      <div class="u-stats">${ustat(L.total, 'Leads in total')}${ustat(L.today, 'Added today')}${ustat(L.d7, 'Added in 7 days')}${ustat(L.d30, 'Added in 30 days')}
+        ${ustat(T.searches, 'Searches today')}${ustat(T.checked, 'Websites checked today')}${ustat(L.openForm, 'With an open form')}${ustat(L.captcha, 'With a CAPTCHA form')}</div>
+      <p class="cov-note">${fmt(ST.leads.length)} leads are stored in this browser, so filtering and export use no Cloudflare quota.</p></section>
+    ${gh.connected ? `<section class="dk-panel"><div class="dk-h"><span class="dk-k">GitHub Actions this month</span><span class="dk-sub">Free and unlimited on a public repository</span></div>
+      ${gh.error ? `<div class="um-note">${ic('alert', 15)}<span>${esc(gh.error)}</span></div>` : `<div class="u-stats">${ustat(gh.runner.runs, 'Search and check jobs')}${ustat(gh.runner.minutes, 'Minutes of scraping')}${ustat(gh.runner.today, 'Jobs today')}${ustat(gh.deploy.runs, `Deploys (${fmt(gh.deploy.minutes)} min)`)}</div>`}</section>` : ''}
     ${scoreCard()}
-    ${usec('chart', 'Cloudflare today', ['Free plan', cf.day ? `Day <b>${esc(cf.day)}</b> (UTC)` : ''], `<div class="ugrid">
-      ${setup}${cfMeters}${aiCard(u, lim)}${storage}${browser}
-      ${cfErr.length ? `<div class="um-note wide">${ic('alert', 15)}<span>Some numbers aren't available: ${esc(cfErr.join('; '))}</span></div>` : ''}</div>`)}
-    ${gh.connected ? usec('clock', 'GitHub Actions this month', ['Free and unlimited on a public repository'], gh.error ? `<div class="um-note">${ic('alert', 15)}<span>${esc(gh.error)}</span></div>` : `<div class="u-tiles">
-      ${utile(fmt(gh.runner.runs), 'search and check jobs')}${utile(fmt(gh.runner.minutes), 'minutes of scraping')}${utile(fmt(gh.runner.today), 'jobs today')}${utile(fmt(gh.deploy.runs), `deploys (${fmt(gh.deploy.minutes)} min)`)}</div>`) : ''}
     <p class="help">Updated ${whenPT(u.at)}.</p></div>`;
 }
 

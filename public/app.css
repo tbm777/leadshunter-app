@@ -834,7 +834,40 @@ select.fx-mini{min-width:120px;cursor:pointer}
 
 /* ---------- usage ---------- */
 /* Usage: sections with a header bar like Sender profiles; counts as tiles, free-plan limits as meter cards. */
-.ulayout{display:flex;flex-direction:column;gap:26px;margin-top:6px}
+.ulayout{display:flex;flex-direction:column;gap:16px;margin-top:6px}
+.u-top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.u-db{align-items:center}
+.u-db .dk-h{align-self:stretch}
+.u-db .dk-gaugewrap{margin:-4px 0 -24px}
+.u-db .cov-note{text-align:center;font-size:12.5px}
+.u-db.u-warn .dk-gv{stroke:var(--warn)}.u-db.u-bad .dk-gv{stroke:var(--bad)}
+.u-db.u-warn .dk-sub{color:var(--warn);font-weight:600}.u-db.u-bad .dk-sub{color:var(--bad);font-weight:600}
+.u-score summary{cursor:pointer;list-style:none;align-items:center;flex-wrap:nowrap}
+.u-score summary::-webkit-details-marker{display:none}
+.u-score summary .dk-sub{flex:1;text-align:right}
+.u-score summary svg{transition:transform .15s;color:var(--faint)}
+.u-score[open] summary svg{transform:rotate(90deg)}
+.u-score .sc{padding:0}
+.u-pass{color:var(--ok)}.u-fail{color:var(--bad)}
+.u-rows{display:flex;flex-direction:column}
+.u-row{--ut:var(--ok);display:grid;grid-template-columns:minmax(150px,1.2fr) minmax(80px,2fr) 128px 44px;align-items:center;gap:14px;padding:11px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+.u-row.u-warn{--ut:var(--warn)}.u-row.u-bad{--ut:var(--bad)}
+.u-rl{display:flex;flex-direction:column;gap:1px;min-width:0}
+.u-rl small{font-size:12px;color:var(--faint)}
+.u-bar{height:6px;border-radius:99px;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden}
+.u-bar i{display:block;height:100%;border-radius:inherit;background:var(--ut)}
+.u-row>b{font-weight:650;text-align:right;white-space:nowrap}
+.u-row>b span{font-weight:400;color:var(--faint);font-size:12.5px}
+.u-row>em{font-style:normal;font-size:12.5px;color:var(--muted);text-align:right}
+.u-row.u-warn>em,.u-row.u-bad>em{color:var(--ut);font-weight:600}
+.u-na{grid-column:2/-1;font-size:12.5px;color:var(--faint)}
+.u-facts{padding:8px 0 0;font-size:12.5px;color:var(--muted)}
+.u-facts b{color:var(--ink);font-weight:600}
+.u-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.u-stat{display:flex;flex-direction:column;gap:2px;padding:13px 16px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);margin:0 -1px -1px 0}
+.u-stat b{font-size:20px;font-weight:700;letter-spacing:-.02em}
+.u-stat span{font-size:12.5px;color:var(--muted)}
+@media (max-width:760px){.u-top{grid-template-columns:1fr}.u-score summary{flex-wrap:wrap}.u-score summary .dk-sub{flex-basis:100%;order:3;text-align:left}.u-score summary svg{margin-left:auto}.u-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.u-row{grid-template-columns:minmax(0,1fr) 110px 40px;row-gap:6px}.u-bar{grid-column:1/-1;grid-row:2}.u-na{grid-column:2/-1}}
 .ulayout>.help{margin:0}
 .usec-h{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;margin:0 0 12px;padding:10px 14px 10px 10px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:var(--shadow)}
 .usec-h h2{margin:0;font-size:16.5px;font-weight:700;letter-spacing:-.015em;white-space:nowrap}
