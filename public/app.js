@@ -1372,13 +1372,14 @@ function aiRow(u, lim) {
   const err = (cf.errors || []).find(e => /^ai:/.test(e)), has = cf.aiNeurons != null;
   const named = (n.ai || 0) + (n.rules || 0), per = has && named && cf.aiNeurons ? cf.aiNeurons / named : 0;
   const left = has ? Math.max(0, cap - cf.aiNeurons) : null, fits = per ? Math.floor(left / per) : null;
-  const used = has && cf.aiNeurons >= cap, failing = n.wait && n.wait_at && Date.now() - n.wait_at < 20 * 6e4;
+  // Cloudflare's own refusal (4006) is the surest sign: its Neuron count here can lag behind.
+  const used = has && cf.aiNeurons >= cap || /\b4006\b|daily free allocation/i.test(n.err || ''), failing = n.wait && n.wait_at && Date.now() - n.wait_at < 20 * 6e4;
   const calls = has ? `Business-name cleaning · ${fmt(cf.aiCalls || 0)} model call${cf.aiCalls === 1 ? '' : 's'}${cf.aiFailed ? ` · ${fmt(cf.aiFailed)} failed` : ''}` : '';
   const row = urow('Workers AI Neurons', has ? cf.aiNeurons : null, cap, has ? calls : err ? `Not available: ${esc(err.replace(/^ai:\s*/, ''))}` : cf.connected ? '' : 'Needs the analytics token');
   const facts = [`<b class="num">${fmt(n.ai || 0)}</b> names cleaned by AI`, `<b class="num">${fmt(n.rules || 0)}</b> by the rules`,
     n.wait ? `<b class="num">${fmt(n.wait)}</b> tries when the model couldn't be reached` : '', fits != null ? `about <b class="num">${fmt(fits)}</b> more fit today` : ''].filter(Boolean);
   return row + `<div class="u-facts">${facts.join(' · ')}</div>`
-    + (used ? `<div class="um-note">${ic('alert', 15)}<span>Today's free allowance is used up. Names wait until midnight UTC (4 PM PT); messages use the rules' version until then.</span></div>`
+    + (used && (failing || !n.err) ? `<div class="um-note">${ic('alert', 15)}<span>Today's free allowance of ${fmt(cap)} Neurons is used up${n.err ? ' (Cloudflare error 4006; its count shown here can lag)' : ''}. Names wait until midnight UTC (4 PM PT); messages use the rules' version until then.</span></div>`
       : failing ? `<div class="um-note">${ic('alert', 15)}<span>The model isn't answering${has ? `, and it isn't the daily allowance: only ${fmt(cf.aiNeurons)} of ${fmt(cap)} Neurons are used` : ''}. ${n.err ? `Cloudflare's error: <b>${esc(n.err)}</b>.` : 'The reason shows here after the next try, within 10 minutes.'} Names are tried again every 10 minutes; messages use the rules' version until then.</span></div>` : '');
 }
 const ustat = (v, l) => `<div class="u-stat"><b class="num" title="${fmt(v || 0)}">${compact(v || 0)}</b><span>${l}</span></div>`;
