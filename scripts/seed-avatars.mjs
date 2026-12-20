@@ -83,11 +83,24 @@ ${parts.join('\n\n')}
 // each, all named Dustin Webflow, with placeholder 555-01xx phones paired line by line. Written to
 // migrations/0061_webflow_avatars.sql. The business is made if there is none of that name; running it twice adds nothing twice.
 export const WEBFLOW = [{ first: 'Hello', emails: list('hello'), position: 1 }, { first: 'Growth', emails: list('growth'), position: 2 }, { first: 'Contact', emails: list('contact'), position: 3 }];
-export function webflowSql() {
+export const webflowSql = () => businessSql({ name: 'Webflow', website: 'webflowmigrationexpert.com', avatars: WEBFLOW, copy: 'senders_before_webflow',
+  about: `-- The Webflow business (written by scripts/seed-avatars.mjs): avatars Hello, Growth and Contact, each email its own
+-- profile named Dustin Webflow, with a placeholder phone (555-01xx, reserved for fiction) to replace later.` });
+
+// The Homepros10 business (Dec 20): avatars Ben, Jake and Julia, 17 emails each, each email with its own name
+// (Benjamin Carter, Jacob Mitchell, Julia Adams...) and its own placeholder 555-01xx phone, paired line by line.
+// Written to migrations/0064_homepros10_avatars.sql.
+export const HOMEPROS = [{ first: 'Ben', emails: list('hp-ben'), position: 1 }, { first: 'Jake', emails: list('hp-jake'), position: 2 }, { first: 'Julia', emails: list('hp-julia'), position: 3 }];
+export const homeprosSql = () => businessSql({ name: 'Homepros10', website: 'homepros10.com', avatars: HOMEPROS, copy: 'senders_before_homepros10',
+  about: `-- The Homepros10 business (written by scripts/seed-avatars.mjs): avatars Ben, Jake and Julia, each email its own
+-- profile with its own name, and a placeholder phone (555-01xx, reserved for fiction) to replace later.` });
+
+/** A new business with its avatars, each email its own profile. The business is made if there is none of that name. */
+function businessSql({ name, website, avatars, copy, about }) {
   const NOW = "CAST(strftime('%s','now') AS INTEGER) * 1000";
-  const BIZ = "(SELECT id FROM businesses WHERE lower(trim(name)) = 'webflow' ORDER BY id LIMIT 1)";
+  const BIZ = `(SELECT id FROM businesses WHERE lower(trim(name)) = ${q(name.toLowerCase())} ORDER BY id LIMIT 1)`;
   const seen = new Set();
-  const parts = WEBFLOW.map(a => {
+  const parts = avatars.map(a => {
     for (const e of a.emails) { if (seen.has(e.email)) throw new Error(`${e.email} is in two lists.`); seen.add(e.email); }
     const rows = q(JSON.stringify(a.emails.map(e => [e.email, e.phone, e.first_name, e.last_name])));
     const A = `(SELECT id FROM avatars WHERE business_id = ${BIZ} AND lower(first_name) = ${q(a.first.toLowerCase())} ORDER BY id LIMIT 1)`, col = k => `json_extract(e.value, '$[${k}]')`;
@@ -95,20 +108,19 @@ export function webflowSql() {
 INSERT INTO avatars (business_id, first_name, last_name, position, created_at)
   SELECT ${BIZ}, ${q(a.first)}, '', ${a.position}, ${NOW} WHERE ${A} IS NULL;
 INSERT INTO senders (label, first_name, last_name, email, phone, company, website, country, business_id, daily_max, avatar_id, created_at)
-  SELECT ${col(2)} || ' ' || ${col(3)}, ${col(2)}, ${col(3)}, ${col(0)}, ${col(1)}, 'Webflow', 'webflowmigrationexpert.com', 'United States', ${BIZ}, 40, ${A}, ${NOW}
+  SELECT ${col(2)} || ' ' || ${col(3)}, ${col(2)}, ${col(3)}, ${col(0)}, ${col(1)}, ${q(name)}, ${q(website)}, 'United States', ${BIZ}, 40, ${A}, ${NOW}
   FROM json_each(${rows}) e
   WHERE NOT EXISTS (SELECT 1 FROM senders x WHERE x.archived = 0 AND x.business_id = ${BIZ} AND lower(x.email) = ${col(0)})
   ORDER BY e.key;`;
   });
-  return `-- The Webflow business (written by scripts/seed-avatars.mjs): avatars Hello, Growth and Contact, each email its own
--- profile named Dustin Webflow, with a placeholder phone (555-01xx, reserved for fiction) to replace later.
+  return `${about}
 -- Running it twice adds nothing twice.
 
 -- A copy of every sender profile as it was before this, in case anything needs putting back.
-CREATE TABLE IF NOT EXISTS senders_before_webflow AS SELECT * FROM senders;
+CREATE TABLE IF NOT EXISTS ${copy} AS SELECT * FROM senders;
 
 INSERT INTO businesses (name, position, created_at)
-  SELECT 'Webflow', (SELECT COALESCE(MAX(position), 0) + 1 FROM businesses), ${NOW} WHERE ${BIZ} IS NULL;
+  SELECT ${q(name)}, (SELECT COALESCE(MAX(position), 0) + 1 FROM businesses), ${NOW} WHERE ${BIZ} IS NULL;
 
 ${parts.join('\n\n')}
 `;
@@ -121,4 +133,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const out2 = new URL('../migrations/0061_webflow_avatars.sql', import.meta.url);
   writeFileSync(out2, webflowSql());
   console.log(`Wrote ${fileURLToPath(out2)} (${WEBFLOW.map(x => `${x.first}: ${x.emails.length} emails`).join(', ')}).`);
+  const out3 = new URL('../migrations/0064_homepros10_avatars.sql', import.meta.url);
+  writeFileSync(out3, homeprosSql());
+  console.log(`Wrote ${fileURLToPath(out3)} (${HOMEPROS.map(x => `${x.first}: ${x.emails.length} emails`).join(', ')}).`);
 }

@@ -309,3 +309,37 @@ test('the Webflow migration adds the business and Hello, Growth and Contact with
   const o = await body(outreachOverview(env));
   assert.equal(o.avatars.filter(a => a.business_id === biz[0].id).length, 3);
 });
+
+test('the Homepros10 migration adds the business and Ben, Jake and Julia with 17 named emails each, once', async () => {
+  const { homeprosSql, HOMEPROS } = await import('../scripts/seed-avatars.mjs');
+  assert.equal(homeprosSql(), readFileSync(new URL('../migrations/0064_homepros10_avatars.sql', import.meta.url), 'utf8'), 'the migration is the script’s output');
+  const lists = ['hp-ben', 'hp-jake', 'hp-julia'].map(n => [list(n), phones(n)]);
+  const first = { 'hp-ben': 'Benjamin', 'hp-jake': 'Jacob', 'hp-julia': 'Julia' };
+  ['hp-ben', 'hp-jake', 'hp-julia'].forEach((n, i) => {
+    const [L, P] = lists[i];
+    assert.equal(L.entries.length, 17); assert.equal(P.length, 17); assert.equal(L.errors.length + L.repeats, 0);
+    assert.ok(L.entries.every(e => e.first_name === first[n] && e.last_name && e.email.endsWith('@homepros10.com')));
+  });
+  assert.deepEqual(lists[0][0].entries.slice(0, 2).map(e => [e.email, e.first_name + ' ' + e.last_name]), [['ben@homepros10.com', 'Benjamin Carter'], ['benjamin@homepros10.com', 'Benjamin Clark']]);
+  assert.deepEqual([lists[0][1][0], lists[1][1][0], lists[2][1][15]], ['(202) 555-0148', '(347) 555-0129', '(267) 555-0137']);
+  assert.equal(new Set(lists.flatMap(([L]) => L.entries.map(e => e.email))).size, 51);
+  const { db, env } = setup();
+  db.exec("DELETE FROM senders WHERE business_id = (SELECT id FROM businesses WHERE name = 'Homepros10'); DELETE FROM avatars WHERE business_id = (SELECT id FROM businesses WHERE name = 'Homepros10'); DELETE FROM businesses WHERE name = 'Homepros10'; DROP TABLE IF EXISTS senders_before_homepros10");
+  const before = rows(db).length;
+  const sql = homeprosSql();
+  db.exec(sql); db.exec(sql);   // twice: nothing is added twice
+  const biz = db.prepare("SELECT id FROM businesses WHERE name = 'Homepros10'").all();
+  assert.equal(biz.length, 1);
+  const avs = db.prepare('SELECT id, first_name, position FROM avatars WHERE business_id = ? ORDER BY position').all(biz[0].id).map(a => ({ ...a }));
+  assert.deepEqual(avs.map(a => [a.first_name, a.position]), [['Ben', 1], ['Jake', 2], ['Julia', 3]]);
+  HOMEPROS.forEach((h, i) => {
+    const ps = rows(db).filter(s => s.avatar_id === avs[i].id);
+    assert.deepEqual(ps.map(s => s.email), h.emails.map(e => e.email));
+    assert.deepEqual(ps.map(s => s.phone), lists[i][1]);
+    assert.deepEqual(ps.map(s => s.label), h.emails.map(e => `${e.first_name} ${e.last_name}`));
+    assert.ok(ps.every(s => s.company === 'Homepros10' && s.website === 'homepros10.com' && s.business_id === biz[0].id && s.daily_max === 40));
+  });
+  assert.equal(rows(db).length, before + 51);   // nothing else touched
+  const o = await body(outreachOverview(env));
+  assert.equal(o.avatars.filter(a => a.business_id === biz[0].id).length, 3);
+});
