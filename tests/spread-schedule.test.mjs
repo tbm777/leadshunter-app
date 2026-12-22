@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { addLeads, tickCampaign, setCampaignStatus, getCampaign, runnerItems, checkRun, listItems, saveCampaign, campaignToday } from '../src/outreach.js';
+import { addLeads, tickCampaign, setCampaignStatus, getCampaign, cleanPendingNames, runnerItems, checkRun, listItems, saveCampaign, campaignToday } from '../src/outreach.js';
 import { ptMidnight } from '../src/worker.js';
 
 const DAY = ptMidnight();
@@ -272,4 +272,14 @@ test('a refresh of an A/B campaign does not read every lead again', async () => 
   assert.equal(lite.counts.queued, 30);
   const full = (await (await getCampaign(env, 1, true)).json()).campaign;
   assert.equal(Object.values(full.vstats).reduce((n, v) => n + v.leads, 0), 30);
+});
+
+test('name cleaning stops retrying for a while when the AI allowance is used up', async () => {
+  const { db, env } = setup({ leads: 5 });
+  db.exec('UPDATE leads SET short_name = NULL');
+  let calls = 0; env.AI = { run: async () => { calls++; throw new Error('4006: you have used up your daily free allocation of 10,000 neurons'); } };
+  await cleanPendingNames(env); const first = calls; assert.ok(first > 0);
+  await cleanPendingNames(env); assert.equal(calls, first, 'no second try right away');
+  db.prepare("UPDATE meta SET v = json_set(v, '$.wait_at', ?) WHERE k = 'names:today'").run(Date.now() - 121 * 6e4);
+  await cleanPendingNames(env); assert.ok(calls > first, 'tries again after two hours');
 });

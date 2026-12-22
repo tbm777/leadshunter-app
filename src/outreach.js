@@ -1761,6 +1761,10 @@ export async function fillNames(env, rows) {
  *  Reads through the leads_unnamed index (migration 0047), so it only touches leads still waiting for a name.
  *  Keep this WHERE clause exactly as the index's, or SQLite falls back to reading every lead. */
 export async function cleanPendingNames(env, limit = 120) {
+  // The model just failed: don't read the waiting leads again every 10 minutes for the same answer. Allowance used up: try again
+  // after 2 hours (or the next UTC day, when it resets); anything else: after 30 minutes.
+  let last = null; try { last = JSON.parse((await env.DB.prepare("SELECT v FROM meta WHERE k = 'names:today'").first())?.v || 'null'); } catch { /* start over */ }
+  if (last?.err && last.wait_at && last.day === new Date().toISOString().slice(0, 10) && Date.now() - last.wait_at < (/4006|neuron|allowance/i.test(last.err) ? 120 : 30) * 6e4) return 0;
   const r = await env.DB.prepare('SELECT id, name, city, region, website FROM leads WHERE short_name IS NULL AND deleted = 0 ORDER BY (status = 1) DESC, id DESC LIMIT ?').bind(limit).all();
   return fillNames(env, r.results);
 }
