@@ -59,6 +59,16 @@ if (cids.length) {
     const nf = {}; for (const r of rs) if (['no-form', 'site-too-slow'].includes(r.r)) { const k = `${r.r} | ${r.u ? 'form page known' : 'form page not known'} | ${r.p || '?'} | ${Math.round(r.took / 5000) * 5}s | ${mask(r.e)}`; nf[k] = (nf[k] || 0) + 1; }
     table(`Run ${j}: no form and too slow (reason | form page | builder | time taken | note | count)`, Object.entries(nf).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ k, n })));
   }
+  // "No form" at sites whose form was seen when they were scraped: open those pages again (one visit each) and count what comes back.
+  if (process.env.REVISIT !== 'off') {
+    const pages = await q(`SELECT COALESCE(l.form_url, l.website) u, o.job_id j FROM outreach o JOIN leads l ON l.id = o.lead_id WHERE o.campaign_id IN (${IN}) AND o.attempt_at >= ${SINCE} AND o.reason = 'no-form' LIMIT 80`), seen = {};
+    await Promise.all(Array.from({ length: 10 }, async () => { for (let x; (x = pages.pop());) {
+      let k; try { const r = await fetch(x.u, { signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36', accept: 'text/html' } }), h = await r.text();
+        k = `HTTP ${r.status} | ${/<textarea|type=["']?email/i.test(h) ? 'form in the page' : 'no form in the page'} | ${h.length < 3000 ? 'tiny page' : 'full page'} | ${/sgcaptcha/i.test(h) ? 'SiteGround check' : /cf-chl|just a moment|challenge-platform/i.test(h) && r.status !== 200 ? 'Cloudflare check' : /wordfence/i.test(h) && r.status !== 200 ? 'Wordfence' : 'server ' + (r.headers.get('server') || '-').replace(/[^a-z ]/gi, '').slice(0, 14)}`;
+      } catch (e) { k = `did not load (${e.name})`; }
+      seen[k] = (seen[k] || 0) + 1; } }));
+    table('No-form sites opened again (answer | form | size | who | sites)', Object.entries(seen).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ k, n })));
+  }
   const ev = {};
   for (const r of await q(`SELECT campaign_id, reason, evidence FROM outreach WHERE campaign_id IN (${IN}) AND updated_at >= ${SINCE} AND sent_at IS NULL AND evidence IS NOT NULL`)) { const k = `${r.campaign_id} | ${r.reason} | ${mask(r.evidence)}`; ev[k] = (ev[k] || 0) + 1; }
   table('What the sites said (campaign | reason | message | count, 3+ only)', Object.entries(ev).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, n]) => ({ k, n })));
