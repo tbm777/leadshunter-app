@@ -296,6 +296,10 @@ export async function scopedErrors(frame) {
     for (const e of document.querySelectorAll(sel)) {
       const t = (e.innerText || '').replace(/\s+/g, ' ').trim(); if (!t || !vis(e) || t.length > 220 || !mine(e)) continue;
       if (e.querySelector('input,textarea,select')) continue;   // a whole field group marked "error", its message is matched on its own
+      // The send button's own label ("Send"), when the button or the box around it is marked "error": not a message. Read as one,
+      // a form the site had accepted was pressed again and then called a failure.
+      const B = 'button,input[type=submit],[role=button]', b = e.closest(B) || e.querySelector(B);
+      if (b && t === (b.innerText || '').replace(/\s+/g, ' ').trim() && !/error|fail|try again|invalid|required|wrong|problem/i.test(t)) continue;
       let fieldId = null;
       const ref = e.getAttribute('id') && document.querySelector(`[aria-describedby~="${CSS.escape(e.id)}"]`);
       const one = (box) => { if (!box) return null; const fs = box.querySelectorAll('[data-lh]'); const names = new Set([...fs].map(x => x.name || x.getAttribute('data-lh'))); return fs.length && names.size === 1 ? fs[0] : null; };

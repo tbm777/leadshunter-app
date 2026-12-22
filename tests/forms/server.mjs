@@ -83,6 +83,7 @@ export function startServer(port = 8899) {
         if (fx.mode === 'refuse') return send(403, '{}', 'application/json');
         if (fx.mode === 'stream') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: 1\n\n'); return; }
         if (fx.mode === 'json') return send(200, JSON.stringify(errs.length ? { ok: false, error: msg } : { ok: true }), 'application/json');
+        if (fx.mode === 'quiet') return send(errs.length ? 422 : 200, '{}', 'application/json');   // accepts and says nothing
         if (fx.mode === 'text') return send(200, errs.length ? '0' : '1', 'text/plain');
         if (fx.mode === 'cf7' && fx.mailFailed && !errs.length) { r.valid--; r.errors.push('mail failed'); return send(200, JSON.stringify({ status: 'mail_failed', message: 'There was an error trying to send your message. Please try again later.' }), 'application/json'); }
         if (fx.mode === 'cf7') return send(200, JSON.stringify(errs.length

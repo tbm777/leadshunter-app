@@ -453,6 +453,13 @@ export const FIXTURES = [
       <script>var f=document.getElementById('f');f.addEventListener('submit',function(e){e.preventDefault();fetch('/submit/silent-reset',{method:'POST',body:new FormData(f)}).then(function(r){if(r.ok)f.reset();});});</script>`),
   },
   {
+    id: 'button-marked-error', industry: 'Law firm', note: 'After an accepted send the box around the button is marked "error" and says nothing else: never press again', mode: 'quiet', expect: 'submitted',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Harbor Law', `<form id="f"><label for="a">Name</label><input id="a" name="name" required><label for="b">Email</label><input id="b" type="email" name="email" required>
+      <label for="m">Message</label><textarea id="m" name="message" required></textarea><div id="w"><button>SEND</button></div></form>
+      <script>var f=document.getElementById('f');f.addEventListener('submit',function(e){e.preventDefault();fetch('/submit/button-marked-error',{method:'POST',body:new FormData(f)}).then(function(r){if(r.ok)document.getElementById('w').className='error';});});</script>`),
+  },
+  {
     id: 'masked-phone', industry: 'Remodeling', note: 'Phone input mask that only accepts real typing (ignores values set by script)', mode: 'json',
     req: ['name', 'email', 'phone', 'message'],
     check: (b) => (!/^\(\d{3}\) \d{3}-\d{4}$/.test(b.phone) ? 'Enter a full phone number.' : null),
