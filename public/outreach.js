@@ -1967,7 +1967,7 @@ function spBulk() {
 }
 const SP_PAGE = 20;
 // Avatar colours: by the avatar's place in its business, so neighbouring cards never share one.
-const AV_HUES = ['#1D5B42', '#2C62B8', '#C2440B', '#7A4FE0', '#0E7490', '#B4236B', '#B57A00', '#4F5B6E'];
+const AV_HUES = ['#0B7A53', '#2563D4', '#C8460A', '#7A4FE0', '#0E7490', '#B4236B', '#B57A00', '#4F5B6E'];
 const CHEV = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 /** Today's sends and limits, campaigns and placeholder phones, for a set of profiles. */
 function spStats(list, used) {
