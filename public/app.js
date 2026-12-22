@@ -304,7 +304,7 @@ window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').addEventL
 function showLogin(msg) {
   stopPolling();
   $('#root').innerHTML = `<div class="login"><form id="loginform">
-    <div class="brand" style="padding:0"><div class="brand-mark"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></svg></div></div>
+    <div class="brand" style="padding:0"><div class="brand-mark"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></svg></div></div>
     <div><h1>Sign in to LeadsHunter</h1><p>Use the app password you set in GitHub.</p></div>
     <div class="field"><label class="flabel" for="pw">Password</label><input class="input big" id="pw" type="password" autocomplete="current-password" required></div>
     <div class="help" id="loginerr" style="color:var(--bad)">${esc(msg || '')}</div>
