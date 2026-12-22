@@ -608,6 +608,14 @@ async function setLeadStatus(env, ids, status, onlyFrom = null) {
   for (const part of chunk(stmts, 400)) await env.DB.batch(part);
 }
 
+// The robot tried this form and couldn't send it, for a reason that will still be there next time. Passing trouble (a slow
+// or broken page, a stopped run) and your own choices don't count: those leads get a fresh try in the next campaign.
+const PASSING = ['interrupted', 'site-too-slow', 'page-error', 'site-error', 'site did not load', 'skipped by you', 'do not contact', 'replied', 'already contacted', 'manual', 'call', 'email', 'sms', 'voicedrop'];
+const ROBOT_FAILED = `attempt_at IS NOT NULL AND sent_at IS NULL AND status IN ('manual','failed','skipped') AND reason IS NOT NULL AND reason NOT IN (${PASSING.map(r => `'${r}'`).join(',')})`;
+const robotFailed = o => !!o.attempt_at && !o.sent_at && ['manual', 'failed', 'skipped'].includes(o.status) && !!o.reason && !PASSING.includes(o.reason);
+/** Before rows leave a campaign: note on each lead why the robot couldn't send it (one write per failed lead, none for the rest). */
+const rememberFails = (env, cid, where = '', ...args) => env.DB.prepare(`UPDATE leads SET robot_fail = f.reason FROM (SELECT lead_id, reason FROM outreach WHERE campaign_id = ? AND ${ROBOT_FAILED} ${where}) AS f WHERE leads.id = f.lead_id`).bind(cid, ...args).run();
+
 /** Add leads. With dry: true, only report what would happen (the confirm step in the app). */
 export async function addLeads(env, id, b) {
   const c = await env.DB.prepare('SELECT id, status, mode, sender_id, extra_senders FROM campaigns WHERE id = ?').bind(id).first();
@@ -616,16 +624,20 @@ export async function addLeads(env, id, b) {
   const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Number.isInteger))].slice(0, 20000);
   if (!ids.length) throw new HttpError(400, 'Select at least one lead.');
   const leads = [];
-  for (const part of chunk(ids, 90)) leads.push(...(await env.DB.prepare(`SELECT id, status, website, site_status, form_status, form_url, deleted FROM leads WHERE id IN (${inList(part.length)})`).bind(...part).all()).results);
+  for (const part of chunk(ids, 90)) leads.push(...(await env.DB.prepare(`SELECT id, status, website, site_status, form_status, form_url, deleted, robot_fail FROM leads WHERE id IN (${inList(part.length)})`).bind(...part).all()).results);
+  const failed = new Map(), worked = new Set();   // failed: the robot couldn't send it in another campaign; worked: it could in one
   const inThis = new Set(), contacted = new Set(), byOther = new Set();   // contacted: by this business; byOther: only by another of yours
   for (const part of chunk(ids, 90)) {
-    for (const r of (await env.DB.prepare(`SELECT o.lead_id, o.campaign_id, o.status, COALESCE(o.sender_id, c.sender_id) AS sender_id FROM outreach o LEFT JOIN campaigns c ON c.id = o.campaign_id WHERE o.lead_id IN (${inList(part.length)})`).bind(...part).all()).results) {
+    for (const r of (await env.DB.prepare(`SELECT o.lead_id, o.campaign_id, o.status, o.reason, o.attempt_at, o.sent_at, COALESCE(o.sender_id, c.sender_id) AS sender_id FROM outreach o LEFT JOIN campaigns c ON c.id = o.campaign_id WHERE o.lead_id IN (${inList(part.length)})`).bind(...part).all()).results) {
       if (r.campaign_id === id) inThis.add(r.lead_id);
+      if (robotFailed(r)) failed.set(r.lead_id, r.reason);
+      if (r.attempt_at && ['sent', 'submitted'].includes(r.status)) worked.add(r.lead_id);
       if (SENT.includes(r.status)) (r.sender_id == null || peers.has(r.sender_id) ? contacted : byOther).add(r.lead_id);
     }
   }
   // Sites the robot can't send to go to the Manual queue with their reason, so your team can reach them by hand.
-  const out = { add: [], manual: [], skipped: { already: 0, dnc: 0, contacted: 0, noWebsite: 0 }, why: { captcha: 0, profile: 0, noForm: 0 } };
+  const out = { add: [], manual: [], skipped: { already: 0, dnc: 0, contacted: 0, noWebsite: 0 }, why: { captcha: 0, profile: 0, noForm: 0, tried: 0 } };
+  const triedBefore = l => (c.mode === 'manual' || worked.has(l.id) ? null : failed.get(l.id) || l.robot_fail);
   for (const l of leads) {
     if (l.deleted) continue;
     if (inThis.has(l.id)) out.skipped.already++;
@@ -635,6 +647,7 @@ export async function addLeads(env, id, b) {
     else if (l.site_status === 7 || (() => { try { return isSocialHost(new URL(l.website).hostname); } catch { return false; } })()) { out.why.profile++; out.manual.push([l, 'directory-page']); }
     else if (l.form_status === 2) { out.why.noForm++; out.manual.push([l, 'no-contact-form']); }
     else if (l.form_status === 1) { out.why.captcha++; out.manual.push([l, 'captcha']); }   // CAPTCHA known from the website check
+    else if (triedBefore(l)) { out.why.tried++; out.manual.push([l, triedBefore(l)]); }   // the robot already tried this form and couldn't send it
     else out.add.push(l);
   }
   // "Only the first N": robot-ready leads (an open contact form found) first, so a capped batch sends the most forms.
@@ -645,8 +658,8 @@ export async function addLeads(env, id, b) {
     const pick = [...ready, ...other, ...out.manual.map(([l]) => l)].slice(0, limit), keep = new Set(pick.map(l => l.id));
     out.add = out.add.filter(l => keep.has(l.id));
     out.manual = out.manual.filter(([l]) => keep.has(l.id));
-    out.why = { captcha: 0, profile: 0, noForm: 0 };
-    for (const [, why] of out.manual) out.why[why === 'captcha' ? 'captcha' : why === 'no-contact-form' ? 'noForm' : 'profile']++;
+    out.why = { captcha: 0, profile: 0, noForm: 0, tried: 0 };
+    for (const [, why] of out.manual) out.why[{ captcha: 'captcha', 'no-contact-form': 'noForm', 'directory-page': 'profile' }[why] || 'tried']++;
   }
   const summary = { add: c.mode === 'manual' ? 0 : out.add.length, manual: out.manual.length + (c.mode === 'manual' ? out.add.length : 0), captcha: out.why.captcha, why: out.why, mode: c.mode || 'auto', skipped: out.skipped, available, limited: available - out.add.length - out.manual.length };
   if (b.dry) return json(summary);
@@ -727,6 +740,7 @@ export async function saveBatch(env, id, bid, b) {
 export async function removeBatch(env, id, bid) {
   const bt = await env.DB.prepare('SELECT * FROM campaign_batches WHERE id = ? AND campaign_id = ?').bind(bid, id).first();
   if (!bt) throw new HttpError(404, 'Batch not found.');
+  await rememberFails(env, id, 'AND id BETWEEN ? AND ? AND batch_id = ?', bt.first_id ?? 0, bt.last_id ?? 0, bid);
   const r = await env.DB.prepare("DELETE FROM outreach WHERE campaign_id = ? AND id BETWEEN ? AND ? AND batch_id = ? AND sent_at IS NULL AND step = 1 AND status IN ('queued','manual','failed','skipped') RETURNING lead_id").bind(id, bt.first_id ?? 0, bt.last_id ?? 0, bid).all();
   const leadIds = r.results.map(x => x.lead_id);
   await setLeadStatus(env, leadIds, 0, [1]);
@@ -756,6 +770,7 @@ export async function removeItems(env, id, b) {
   const oids = [...new Set((b.ids || []).map(Number).filter(Number.isInteger))].slice(0, 5000);
   const leadIds = [];
   for (const part of chunk(oids, 90)) {
+    await rememberFails(env, id, `AND id IN (${inList(part.length)})`, ...part);
     const r = await env.DB.prepare(`DELETE FROM outreach WHERE campaign_id = ? AND id IN (${inList(part.length)}) AND status IN ('queued','manual','failed','skipped') RETURNING lead_id`).bind(id, ...part).all();
     leadIds.push(...r.results.map(x => x.lead_id));
   }
@@ -780,6 +795,7 @@ export async function deleteCampaign(env, id, b) {
     WHERE o.campaign_id = ? AND l.status = 1 AND o.status NOT IN ('sent','submitted','sent_manual')
     AND NOT EXISTS (SELECT 1 FROM outreach x WHERE x.lead_id = o.lead_id AND x.campaign_id != ? AND x.status IN ('queued','sending','manual','failed'))`).bind(id, id).all()).results.map(r => r.id);
   await setLeadStatus(env, free, 0, [1]);
+  await rememberFails(env, id);
   await env.DB.batch([
     env.DB.prepare('DELETE FROM outreach_counts WHERE campaign_id = ?').bind(id),   // first: the delete trigger then has no count to update
     env.DB.prepare('DELETE FROM outreach WHERE campaign_id = ?').bind(id),
@@ -788,7 +804,7 @@ export async function deleteCampaign(env, id, b) {
     env.DB.prepare('DELETE FROM campaign_messages WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM campaign_variants WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM variant_messages WHERE campaign_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM meta WHERE k = ?').bind('autopause:' + id),
+    env.DB.prepare('DELETE FROM meta WHERE k IN (?, ?)').bind('autopause:' + id, 'recent:' + id),   // a new campaign can get this number: it must start clean
     env.DB.prepare('UPDATE searches SET campaign_id = NULL WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM campaign_batches WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM campaigns WHERE id = ?').bind(id),
@@ -1555,7 +1571,8 @@ export async function runnerResult(env, s, params, b) {
   // The robot saw the form in a real browser: its finding replaces the quicker website check's label.
   const fixLabel = async () => {
     const o = await env.DB.prepare('SELECT lead_id FROM outreach WHERE id = ?').bind(oid).first(); if (!o) return;
-    const L = await env.DB.prepare('SELECT form_status, captcha FROM leads WHERE id = ?').bind(o.lead_id).first(); if (!L) return;
+    const L = await env.DB.prepare('SELECT form_status, captcha, robot_fail FROM leads WHERE id = ?').bind(o.lead_id).first(); if (!L) return;
+    if (L.robot_fail && ['sent', 'submitted'].includes(st)) await env.DB.prepare('UPDATE leads SET robot_fail = NULL WHERE id = ?').bind(o.lead_id).run();   // it works now
     let form = null, cap = L.captcha;
     if (st === 'manual' && b.reason === 'captcha') { form = 1; cap = str(b.captcha, 40) || 'reCAPTCHA'; }
     else if (['sent', 'submitted', 'ready'].includes(st)) { form = 0; cap = null; }

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { addLeads, runCampaign, listBatches, saveBatch, removeBatch, duplicateCampaign, claimPlan, batchStart, saveSteps, saveVariants, getCampaign, deleteCampaign } from '../src/outreach.js';
+import { addLeads, runCampaign, listBatches, saveBatch, removeBatch, duplicateCampaign, claimPlan, batchStart, saveSteps, saveVariants, getCampaign, deleteCampaign, removeItems, runnerResult } from '../src/outreach.js';
 
 const body = async r => (r instanceof Response ? r.json() : r);
 function setup({ leads = 10, mode = 'auto' } = {}) {
@@ -146,4 +146,41 @@ test('deleting a campaign removes its batches', async () => {
   await deleteCampaign(env, 1, { confirm: 'DELETE' });
   assert.equal(rows(db, 'SELECT COUNT(*) n FROM campaign_batches')[0].n, 0);
   void getCampaign;
+});
+
+// A campaign's failures used to go back to New when it was deleted, so the next campaign opened with nothing but failures.
+const fail = (db, lead, reason, status = 'manual') => db.prepare('UPDATE outreach SET status = ?, reason = ?, attempt_at = 1000 WHERE lead_id = ? AND campaign_id = 1').run(status, reason, lead);
+const second = db => db.prepare("INSERT INTO campaigns (id, name, sender_id, subject, message, mode, daily_limit, status, created_at, updated_at) VALUES (2, 'Again', 99, 'Hello', 'Hi there, a quick idea for your website and calls.', 'auto', 500, 'draft', 1, 1)").run();
+const took = async (db, env) => { const r = await body(await addLeads(env, 2, { ids: ids(10) })); return { r, rows: Object.fromEntries(rows(db, 'SELECT lead_id, status, reason FROM outreach WHERE campaign_id = 2').map(o => [o.lead_id, o.reason || o.status])) }; };
+function firstRun(db) {
+  fail(db, 1, 'gave-up-after-retries'); fail(db, 2, 'blocked-by-spam-check');
+  fail(db, 3, 'site-too-slow'); fail(db, 4, 'interrupted');   // passing trouble: worth a fresh try
+  db.prepare("UPDATE outreach SET status = 'sent', attempt_at = 1000, sent_at = 1001 WHERE lead_id = 5").run(); db.prepare('UPDATE leads SET status = 2 WHERE id = 5').run();
+}
+const expected = { 1: 'gave-up-after-retries', 2: 'blocked-by-spam-check', 3: 'queued', 4: 'queued', 6: 'queued', 7: 'queued', 8: 'queued', 9: 'queued', 10: 'queued' };
+
+for (const [how, leave] of Object.entries({
+  'its campaign was deleted': async env => { await env.DB.prepare("INSERT INTO meta (k, v) VALUES ('recent:1', '[]')").run(); await deleteCampaign(env, 1, { confirm: 'DELETE' }); },
+  'its batch was removed': async env => removeBatch(env, 1, 1),
+  'it was removed by hand': async env => removeItems(env, 1, { ids: ids(10) }),
+  'its campaign is still there': async () => {},
+})) test(`a form the robot couldn't send isn't tried again by the next campaign: ${how}`, async () => {
+  const { db, env } = setup();
+  await addLeads(env, 1, { ids: ids(10) });
+  firstRun(db); await leave(env); second(db);
+  const { r, rows: got } = await took(db, env);
+  assert.deepEqual(got, expected);
+  assert.equal(r.why.tried, 2); assert.equal(r.add, 7); assert.equal(r.manual, 2);
+  if (how.includes('deleted')) assert.equal(rows(db, "SELECT COUNT(*) n FROM meta WHERE k = 'recent:1'")[0].n, 0);
+});
+test('a lead that never failed costs no extra write when its campaign is deleted, and a form that works again is trusted again', async () => {
+  const { db, env } = setup();
+  await addLeads(env, 1, { ids: ids(10) });
+  await deleteCampaign(env, 1, { confirm: 'DELETE' });
+  assert.equal(rows(db, 'SELECT COUNT(*) n FROM leads WHERE robot_fail IS NOT NULL')[0].n, 0);
+  db.exec("UPDATE leads SET robot_fail = 'no-response' WHERE id = 1"); second(db);
+  await addLeads(env, 2, { ids: [1] });
+  db.exec("INSERT INTO searches (id, name, params, kind, campaign_id, status, created_at) VALUES (900, 'x', '{}', 'outreach', 2, 'running', 1); UPDATE outreach SET status = 'sending', reason = NULL, job_id = 900, attempt_at = 1 WHERE lead_id = 1");
+  await runnerResult(env, { id: 900 }, { mode: 'send', campaign_id: 2 }, { oid: rows(db, 'SELECT id FROM outreach')[0].id, status: 'confirmed' });
+  assert.equal(rows(db, 'SELECT robot_fail FROM leads WHERE id = 1')[0].robot_fail, null);
 });
