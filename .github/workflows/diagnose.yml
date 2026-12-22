@@ -29,7 +29,7 @@ jobs:
             node_modules
             ~/.cache/ms-playwright
           key: playwright-1.48.2-v1
-      - run: node scripts/${{ inputs.report == 'runs' && 'campaign-runs' || inputs.report == 'noform' && 'noform-probe' || 'diagnose' }}.mjs
+      - run: node scripts/${{ inputs.report == 'runs' && 'campaign-runs' || inputs.report == 'noform' && 'noform-probe' || inputs.report == 'detail' && 'run-detail' || 'diagnose' }}.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
