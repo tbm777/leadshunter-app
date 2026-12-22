@@ -91,7 +91,7 @@ async function route(req, env, url, ctx) {
   if ((mm = p.match(/^\/api\/businesses\/(\d+)$/))) { if (m === 'PUT') return O.saveBusiness(env, await body(req), +mm[1]); if (m === 'DELETE') return O.deleteBusiness(env, +mm[1], { notes: url.searchParams.get('notes'), profiles: url.searchParams.get('profiles') }); }
   if ((mm = p.match(/^\/api\/senders\/(\d+)$/))) { if (m === 'PUT') return O.saveSender(env, await body(req), +mm[1]); if (m === 'DELETE') return O.archiveSender(env, +mm[1]); }
   if (p === '/api/campaigns' && m === 'POST') return O.saveCampaign(env, await body(req));
-  if ((mm = p.match(/^\/api\/campaigns\/(\d+)$/))) { if (m === 'GET') return O.getCampaign(env, +mm[1]); if (m === 'PUT') return O.saveCampaign(env, await body(req), +mm[1]); if (m === 'DELETE') return O.deleteCampaign(env, +mm[1], await body(req)); }
+  if ((mm = p.match(/^\/api\/campaigns\/(\d+)$/))) { if (m === 'GET') return O.getCampaign(env, +mm[1], !url.searchParams.has('lite')); if (m === 'PUT') return O.saveCampaign(env, await body(req), +mm[1]); if (m === 'DELETE') return O.deleteCampaign(env, +mm[1], await body(req)); }
   if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/steps$/)) && m === 'PUT') return O.saveSteps(env, +mm[1], await body(req));
   if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/today$/)) && m === 'GET') return O.campaignToday(env, +mm[1]);
   if ((mm = p.match(/^\/api\/campaigns\/(\d+)\/variants$/)) && m === 'PUT') return O.saveVariants(env, +mm[1], await body(req));

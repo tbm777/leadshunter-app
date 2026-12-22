@@ -117,7 +117,7 @@ export async function loadOutreach() {
     A.onOutreach?.();
   } catch (e) { if (e.status !== 401) console.warn('Outreach unavailable', e); }
 }
-function upsertCampaign(c) { const i = OS.campaigns.findIndex(x => x.id === c.id); if (i >= 0) OS.campaigns[i] = c; else OS.campaigns.unshift(c); }
+function upsertCampaign(c) { const i = OS.campaigns.findIndex(x => x.id === c.id); if (i >= 0 && !Object.keys(c.vstats || {}).length) c.vstats = OS.campaigns[i].vstats; if (i >= 0) OS.campaigns[i] = c; else OS.campaigns.unshift(c); }
 
 /* ------------------------------------------------------------------ campaigns list */
 /** Tool-wide sending limit: the daily cap across all campaigns. */
@@ -372,7 +372,7 @@ const CMENU = { open: false };
 async function loadToday(id) {
   try { cp(id).today = await A.api('GET', `/api/campaigns/${id}/today`); } catch { return; }
   const c = OS.campaigns.find(x => x.id === id), el = A.$('#c-over');
-  if (c && el && +A.currentArg() === id) el.innerHTML = overviewHTML(c);
+  if (c && el && +A.currentArg() === id) { el.innerHTML = overviewHTML(c); const bn = A.$('#c-banner'); if (bn) bn.innerHTML = bannerHTML(c); }
 }
 /** The campaign at a glance, as a dashboard: the status of every lead around a core ring, today's sending on
  *  the right, and below them today's pace, each profile's load and how each variant does. Everything comes from what the
@@ -545,11 +545,26 @@ function readyHTML(c) {
   return `<div class="card rdy2"><div class="rdy2-h"><div><b>${done === 3 ? 'Ready to go' : 'Set up your campaign'}</b><span>${done === 3 ? 'Try a test run first: it fills real forms without sending.' : `${done} of 3 done`}</span></div><div class="rdy2-bar"><i style="width:${done / 3 * 100}%"></i></div></div>
     <div class="rdy2-steps">${steps.map(([ok, t, sub, act, lbl], i) => `<button class="rdy2-s ${ok ? 'ok' : ''} ${i === next ? 'next' : ''}" ${act}><i>${ok ? A.ic('check', 13) : i + 1}</i><span><b>${t}</b><small>${A.esc(sub)}</small></span>${ok ? '' : `<em>${lbl} ${A.ic('arrow', 12)}</em>`}</button>`).join('')}</div></div>`;
 }
+/** A running campaign with no form going out: why, and when the next ones go. Empty while it's sending. */
+function idleHTML(c) {
+  if (c.status !== 'active' || (c.mode || 'auto') === 'manual' || finished(c) || scheduled(c) || jobActive(c.job) || senderGone(c)) return '';
+  const T = cp(c.id).today, f = A.fmt; if (!T) return '';
+  const say = (t, d, btn = '') => `<div class="jbanner idle">${A.ic('clock', 16)}<div><b>${t}</b><span>${d}</span></div>${btn}</div>`;
+  if (!c.counts.queued) return '';   // only follow-ups are left: the dashboard shows when they're due
+  if (T.can_today === 0) return say('Not sending: today’s limit is reached', T.limit_by === 'campaign' ? `${f(T.campaign_sent)} went out today and the daily limit is ${f(T.daily_limit)}. It starts again ${nextWindowLbl(c, true)}.` : T.limit_by === 'tool' ? `All campaigns together have sent ${f(T.tool.sent)} of ${f(T.tool.cap)} forms today. It starts again ${nextWindowLbl(c, true)}.` : `Its sender profiles have sent all they may today. It starts again ${nextWindowLbl(c, true)}.`);
+  if (!inWindowNow(c)) return say(`Not sending: outside its sending hours`, `It sends ${schedLbl(c)}. The next forms go out ${nextWindowLbl(c)}.`, '<button class="btn sm" data-o="sendnow">Send now anyway</button>');
+  if (T.ready === 0) return say('Not sending: its waiting leads are in a batch on hold', 'Start that batch in the Leads tab, or add more leads.');
+  if (T.next_at > Date.now()) return say(`Next forms go out around ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' }).format(new Date(T.next_at + 5 * 6e4))} PT`, 'Forms go out in small runs through the day, so short waits are normal.');
+  return say('Starting soon', 'The app checks for forms to send every 10 minutes.');
+}
+/** Settings can't change under a campaign that's sending: pause it first. */
+const locked = c => c.status === 'active' && !finished(c) && !scheduled(c);
 function bannerHTML(c) {
-  const j = c.job; if (!j) return '';
+  const j = c.job; if (!j) return idleHTML(c);
   const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
   if (jobActive(j)) return `<div class="jbanner live"><span class="spin"></span><div><b>${j.mode === 'test' ? 'Test run' : 'Sending'}: ${A.fmt(j.done)} of ${A.fmt(j.total)}${j.runners > 1 ? ` · ${j.runners} robots at once` : ''}</b><span>${j.status === 'queued' ? 'Starting on GitHub, usually within a minute.' : j.mode === 'test' ? 'Filling forms without sending.' : 'Results appear below as each form is sent.'}</span><div class="bar"><i style="width:${pct}%"></i></div></div>${j.run_url ? `<a class="btn ghost sm" href="${A.esc(j.run_url)}" target="_blank" rel="noopener">Run log ${A.ic('ext', 12)}</a>` : ''}</div>`;
-  if (Date.now() - (j.finished_at || 0) > 6 * 3600e3) return '';
+  if (idleHTML(c) && j.status !== 'failed' && j.mode !== 'test') return idleHTML(c);
+  if (Date.now() - (j.finished_at || 0) > 6 * 3600e3) return idleHTML(c);
   if (j.status === 'failed') return `<div class="jbanner bad">${A.ic('alert', 16)}<div><b>The last run stopped early</b><span>${/stopped responding|did not start|crashed/i.test(j.error || '') ? "Nothing is lost: leads it hadn't reached went back to the queue, and a form that was mid-send is in the Manual queue so you can check it. The rest go out on the next check, within 10 minutes." : A.esc(j.error || 'Unknown error')}</span></div><button class="btn ghost sm" data-o="dismissbanner">Dismiss</button></div>`;
   if (j.mode === 'test' && j.status === 'done') {
     const its = (cp(c.id).items || []).filter(i => i.test_status);
@@ -866,8 +881,10 @@ function settingsTab(c) {
   const secs = [['basics', 'Basics'], ['senders', 'Sender profiles'], ['sending', 'Sending'], ...(auto ? [['schedule', 'Schedule']] : []), ['file', 'Attachment'], ['manage', 'Manage']];
   return `<div class="sset2">
     <nav class="snav" aria-label="Settings sections">${secs.map(([k, l], i) => `<button type="button" class="${i ? '' : 'on'}" data-sjump="${k}">${l}</button>`).join('')}
-      <div class="snav-save"><span class="help">Changes save automatically</span><span class="help" id="s-save"></span></div></nav>
+      <div class="snav-save"><span class="help">${locked(c) ? 'Pause to make changes' : 'Changes save automatically'}</span><span class="help" id="s-save"></span></div></nav>
     <div class="sstack">
+    ${locked(c) ? `<div class="jbanner idle">${A.ic('shield', 16)}<div><b>This campaign is running, so its settings are locked</b><span>Pause it, make your changes, then resume. New settings apply as soon as you resume.</span></div><button class="btn sm primary" data-o="pause">Pause to edit</button></div>` : ''}
+    <div class="sset-lock ${locked(c) ? 'on' : ''}" ${locked(c) ? 'inert' : ''}>
     ${card('basics', 'edit', 'Basics', 'What you call this campaign. Only you see the name.', `
       <div class="field"><label for="s-name">Campaign name</label><input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80"></div>`)}
     ${card('senders', 'senders', 'Sender profiles', `Who the forms come from. ${nProf > 1 ? `Leads are split evenly between the ${nProf} profiles you pick.` : 'Pick more than one to share the leads between them.'}`, `
@@ -882,6 +899,7 @@ function settingsTab(c) {
         <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
       </div>`) : ''}
     ${card('file', 'folder', 'Attachment', 'Only for forms that require a file. Forms that don’t ask for one never get it.', fileOpts(c.file_template))}
+    </div>
     ${card('manage', 'dots', 'Manage', 'Copy or remove this campaign.', `
       <div class="srow"><div><b>Duplicate campaign</b><span>A new draft with the same message, follow-ups, variants, sender profiles and schedule.</span></div><button class="btn" data-o="dupcamp">${A.ic('copy', 14)}Duplicate</button></div>
       <div class="srow sset-danger"><div><b>Delete campaign</b><span>Removes the campaign and its results. This can’t be undone.</span></div><button class="btn danger-out" data-o="delcamp">${A.ic('trash', 14)}Delete</button></div>`)}
@@ -889,7 +907,7 @@ function settingsTab(c) {
 }
 async function saveSetting(c, patch) {
   const sv = A.$('#s-save'); if (sv) sv.textContent = 'Saving…';
-  try { const r = await A.api('PUT', `/api/campaigns/${c.id}`, patch); upsertCampaign(r.campaign); refreshCampaignChrome(r.campaign); const pt = A.$('#pace-tip'); if (pt) pt.outerHTML = paceTip(r.campaign); if ('daily_limit' in patch || 'senders' in patch || 'mode' in patch) loadToday(c.id); const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; }
+  try { const r = await A.api('PUT', `/api/campaigns/${c.id}`, patch); upsertCampaign(r.campaign); refreshCampaignChrome(r.campaign); const pt = A.$('#pace-tip'); if (pt) pt.outerHTML = paceTip(r.campaign); loadToday(c.id); const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; }
   catch (e) { const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span style="color:var(--bad)">${A.esc(e.message)}</span>`; }
 }
 function refreshCampaignChrome(c) {
@@ -904,15 +922,17 @@ function refreshCampaignChrome(c) {
 
 /* polling while a run is active */
 async function refreshCampaign(id, { items = true } = {}) {
-  const r = await A.api('GET', `/api/campaigns/${id}`); const c = r.campaign; upsertCampaign(c);
-  const P = cp(id), was = P.prevJob;
+  // Results per variant read every lead of the campaign: at most every 10 minutes and after a run, never on each refresh.
+  const P = cp(id), full = !(P.vsAt > Date.now() - 6e5);
+  const r = await A.api('GET', `/api/campaigns/${id}${full ? '' : '?lite=1'}`); const c = r.campaign; upsertCampaign(c); if (full) P.vsAt = Date.now();
+  const was = P.prevJob;
   P.prevJob = c.job ? { id: c.job.id, status: c.job.status, done: c.job.done } : null;
   if (A.currentView() !== 'campaign' || +A.currentArg() !== id) return c;
   refreshCampaignChrome(c);
   const changed = !was || !P.prevJob || was.done !== P.prevJob.done || was.status !== P.prevJob.status;
   if (items && changed && P.tab === 'leads') loadItems(id);
   if (was && jobActive(was) && c.job && !jobActive(c.job)) {
-    stopPoll(); loadItems(id); loadBatches(id); A.sync(); loadOutreach(); loadToday(id);
+    P.vsAt = 0; stopPoll(); loadItems(id); loadBatches(id); A.sync(); loadOutreach(); loadToday(id);
     A.toast(c.job.status === 'failed' ? 'The run failed. See the banner for details.' : c.job.mode === 'test' ? 'Test run finished. Nothing was sent.' : `Run finished: ${contacted(c)} sent in total`, c.job.status === 'failed' ? 'alert' : 'check');
   }
   // Today's numbers follow the sends: read them again when the count moves (at most once a minute).
@@ -2729,10 +2749,10 @@ function inWindowNow(c) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23', weekday: 'short' }).formatToParts(new Date()).map(x => [x.type, x.value]));
   return c.weekdays.includes(String(DAYS.indexOf(p.weekday))) && +p.hour >= c.window_start && +p.hour < c.window_end;
 }
-function nextWindowLbl(c) {
+function nextWindowLbl(c, notToday = false) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23', weekday: 'short' }).formatToParts(new Date()).map(x => [x.type, x.value]));
   let d = DAYS.indexOf(p.weekday);
-  if (c.weekdays.includes(String(d)) && +p.hour < c.window_start) return `today at ${hourLbl(c.window_start)} PT`;
+  if (!notToday && c.weekdays.includes(String(d)) && +p.hour < c.window_start) return `today at ${hourLbl(c.window_start)} PT`;
   for (let i = 1; i <= 7; i++) { const dd = (d + i) % 7; if (c.weekdays.includes(String(dd))) return `${i === 1 ? 'tomorrow' : DAYS[dd]} at ${hourLbl(c.window_start)} PT`; }
   return 'at the next sending window';
 }
@@ -2986,7 +3006,8 @@ export function install(ctx) {
   Object.assign(ctx.MOUNT, {
     campaign: mountCampaign,
     campaigns: () => { if (!pollT && OS.loaded && OS.campaigns.some(c => jobActive(c.job))) pollT = setInterval(() => { if (!document.hidden) loadOutreach().then(() => A.currentView() === 'campaigns' && A.render()); }, 6000); },
-    manual: () => { if (MQ.loaded && !MQ.fresh && !MQ.quiet) { MQ.fresh = true; loadManual().then(() => { MQ.fresh = false; }); } },   // coming to the page, not a redraw
+    // Back on the queue with nothing changed since: keep what's loaded and only ask for new forms (after 5 minutes).
+    manual: () => { if (MQ.loaded && MQ.loadedAt > Date.now() - 10 * 60e3 && !(A.api.wroteAt > MQ.loadedAt)) mqBack(); else if (MQ.loaded && !MQ.fresh && !MQ.quiet) { MQ.fresh = true; loadManual().then(() => { MQ.fresh = false; }); } },   // coming to the page, not a redraw
     playbook: () => { if (NT.loaded && !NT.fresh && !document.querySelector('.sheet')) { NT.fresh = true; loadNotes().then(() => { NT.fresh = false; }); } },
   });
   Object.assign(ctx.TITLES, { campaigns: 'Campaigns', campaign: 'Campaign', manual: 'Manual queue', playbook: 'Playbook', messages: 'Playbook', senders: 'Sender profiles' });

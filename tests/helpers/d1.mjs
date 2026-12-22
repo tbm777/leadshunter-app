@@ -13,6 +13,7 @@ export function d1() {
   const db = new DatabaseSync(':memory:');
   for (const f of readdirSync(MIG).filter(f => f.endsWith('.sql')).sort()) db.exec(readFileSync(join(MIG, f), 'utf8'));
   const exec = (q, args) => {
+    if (args.length > 100) throw new Error(`D1_ERROR: too many SQL variables (${args.length}): SQLITE_ERROR`);   // Cloudflare's own limit
     const st = db.prepare(q);
     if (returnsRows(q)) { const results = st.all(...clean(args)); return { results, meta: { changes: results.length } }; }
     const r = st.run(...clean(args)); return { results: [], meta: { changes: Number(r.changes) } };

@@ -193,7 +193,8 @@ const VSTATS = "SELECT o.campaign_id, COALESCE(o.variant, 'A') AS v, COUNT(*) AS
 const SEQ_SQL = (w) => `SELECT campaign_id, SUM(k = 'r') AS replied, SUM(k = 'v') AS to_review FROM (
     SELECT o.campaign_id, 'r' AS k FROM leads l CROSS JOIN outreach o ON o.lead_id = l.id WHERE l.status = 4${w.replace('campaign_id', 'o.campaign_id')}
     UNION ALL SELECT campaign_id, 'v' FROM outreach WHERE shot_at IS NOT NULL AND review IS NULL${w}) GROUP BY campaign_id`;
-async function campaignById(env, id) {
+/** full: with the results per variant, which read every lead of an A/B campaign. Only the page's first load asks for them. */
+async function campaignById(env, id, full) {
   const today = ptMidnight();
   const [c, st, td, jb, stp, lv, sq, vr, vs] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id),
@@ -205,15 +206,15 @@ async function campaignById(env, id) {
     env.DB.prepare(SEQ_SQL(' AND campaign_id = ?')).bind(id, id),
     env.DB.prepare('SELECT * FROM campaign_variants WHERE campaign_id = ? ORDER BY variant').bind(id),
     // Only A/B campaigns: without variants the subquery is NULL and no outreach row matches, so none is read.
-    env.DB.prepare(`${VSTATS} AND o.campaign_id = (SELECT campaign_id FROM campaign_variants WHERE campaign_id = ? LIMIT 1) GROUP BY v`).bind(id),
+    ...(full ? [env.DB.prepare(`${VSTATS} AND o.campaign_id = (SELECT campaign_id FROM campaign_variants WHERE campaign_id = ? LIMIT 1) GROUP BY v`).bind(id)] : []),
   ]);
   const row = c.results[0];
   if (!row) throw new HttpError(404, 'Campaign not found.');
   const seq = { [id]: sq.results[0] || {} }, counts = countsBy(st.results, seq)[id] || {};
-  const out = campaignOut(row, counts, td.results[0].n, liveJob(jb.results[0] ? jobOut(jb.results[0]) : null, lv.results[0]), stp.results, seq[id], vr.results, vs.results);
+  const out = campaignOut(row, counts, td.results[0].n, liveJob(jb.results[0] ? jobOut(jb.results[0]) : null, lv.results[0]), stp.results, seq[id], vr.results, vs?.results || []);
   return out;
 }
-export async function getCampaign(env, id) { return json({ campaign: await campaignById(env, id) }); }
+export async function getCampaign(env, id, full = false) { return json({ campaign: await campaignById(env, id, full) }); }
 
 /* ------------------------------------------------------------------ businesses: the brands you do outreach for */
 /** A business id from a request: an existing business, or null for none. */
@@ -493,8 +494,10 @@ export async function saveCampaign(env, b, id) {
   if (v.sender_id && !(await env.DB.prepare('SELECT id FROM senders WHERE id = ? AND archived = 0').bind(v.sender_id).first())) throw new HttpError(400, 'That sender profile no longer exists.');
   if (cur?.status === 'active') checkReady(v, await variantsOf(env, id));
   if (cur && (v.subject !== cur.subject || v.message !== cur.message)) v.msg_version = (cur.msg_version || 1) + 1;
+  // New sending settings: forget when the old ones had planned the next run (a run being started right now keeps its lock).
+  const replan = cur && ['pace', 'daily_limit', 'window_start', 'window_end', 'weekdays', 'sender_id', 'extra_senders'].some(k => (v[k] ?? null) !== (cur[k] ?? null));
   const cols = Object.keys(v);
-  if (id) await env.DB.prepare(`UPDATE campaigns SET ${cols.map(c => c + ' = ?').join(', ')}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), now(), id).run();
+  if (id) await env.DB.prepare(`UPDATE campaigns SET ${cols.map(c => c + ' = ?').join(', ')}${replan ? `, next_send_at = CASE WHEN next_send_at > ${now() + LEASE_MS} THEN NULL ELSE next_send_at END` : ''}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), now(), id).run();
   else id = (await env.DB.prepare(`INSERT INTO campaigns (${cols.join(', ')}, created_at, updated_at) VALUES (${inList(cols.length)}, ?, ?) RETURNING id`).bind(...Object.values(v), now(), now()).first()).id;
   // Only a new campaign or a new sender profile changes who its leads go out as (message and settings edits don't).
   if (!cur || v.sender_id !== cur.sender_id || v.extra_senders !== (cur.extra_senders ?? null)) await assignVariants(env, id);
@@ -587,6 +590,8 @@ export async function setCampaignStatus(env, id, b) {
   if (status === 'active' && b.start_at) { startAt = Math.floor(+b.start_at); if (!(startAt > now() - 60e3) || startAt > now() + 366 * 864e5) throw new HttpError(400, 'Pick a start time in the future.'); }
   await env.DB.prepare('UPDATE campaigns SET status = ?, start_at = ?, updated_at = ? WHERE id = ?').bind(status, status === 'active' ? startAt : c.start_at, now(), id).run();
   if (status !== 'paused') await env.DB.prepare('DELETE FROM meta WHERE k = ?').bind('autopause:' + id).run();
+  // As fast as possible never waits for a slot planned while it was spread out (a run being started right now keeps its lock).
+  if (status === 'active' && c.pace === 'fast' && c.next_send_at > now() + LEASE_MS) await env.DB.prepare('UPDATE campaigns SET next_send_at = NULL WHERE id = ? AND next_send_at > ?').bind(id, now() + LEASE_MS).run();
   c.start_at = startAt;
   if (status !== 'active') await env.DB.prepare("UPDATE searches SET status = 'cancelled', finished_at = ? WHERE kind = 'outreach' AND campaign_id = ? AND status IN ('queued','running')").bind(now(), id).run();
   if (status === 'active') { const e = await tickCampaign(env, { ...(await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first()), status }); if (e) throw new HttpError(502, e); }
@@ -970,7 +975,7 @@ export async function listItems(env, url) {
   // A lead keeps the profile its first message went out as, even if that profile was removed later: send its details along
   // (the app only lists active profiles), so follow-ups you send by hand come from the same name and email.
   const gone = [...new Set(items.map(it => it.sender_id).filter(Boolean))];
-  if (gone.length) { const old = (await env.DB.prepare(`SELECT * FROM senders WHERE archived = 1 AND id IN (${inList(gone.length)})`).bind(...gone).all()).results; const by = Object.fromEntries(old.map(x => [x.id, senderOut(x)])); for (const it of items) if (by[it.sender_id]) it.sender = by[it.sender_id]; }
+  if (gone.length) { const old = (await env.DB.prepare(`SELECT * FROM senders WHERE archived = 1 AND id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(gone)).all()).results; const by = Object.fromEntries(old.map(x => [x.id, senderOut(x)])); for (const it of items) if (by[it.sender_id]) it.sender = by[it.sender_id]; }
   if (q.get('tokens')) { const key = await extKey(env), exp = now() + 14 * 864e5; for (const it of items) if (it.status === 'manual') it.fill_token = await extToken(key, it.id, exp); }
   return json({ items, more: r.results.length > limit, at });
 }
@@ -1383,7 +1388,7 @@ export async function campaignToday(env, id) {
     d++;
   }
   return json({ mode: c.mode || 'auto', status: c.status, daily_limit: L.campaignCap, auto: L.campaignAuto, campaign_sent: L.campSent, can_today: canToday, limit_by: limitBy, queued,
-    tool: { cap: L.toolCap, sent: L.toolSent }, senders: L.detail, in_window: inWindow(c), window_end: c.window_end, finish, send_days: sendDays });
+    tool: { cap: L.toolCap, sent: L.toolSent }, senders: L.detail, in_window: inWindow(c), window_end: c.window_end, next_at: c.pace !== 'fast' && c.next_send_at > now() ? c.next_send_at : null, ready: c.status === 'active' && canToday && queued ? await readyToday(env, c, now()) : null, finish, send_days: sendDays });
 }
 export async function limitsSummary(env) {
   const day = ptMidnight(), set = await outreachSettings(env);

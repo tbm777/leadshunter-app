@@ -2831,3 +2831,8 @@ button.sps-t.warn:hover{border-color:var(--warn)}
   .ov-camp{grid-template-columns:minmax(0,1fr) auto;gap:8px 12px}.ov-prog{grid-row:2;grid-column:1/-1}
   .ov-bars{gap:4px}.ov-bar,.ov-bar small{font-size:11px}
 }
+
+/* A running campaign: why nothing is going out right now, and its locked settings. */
+.jbanner.idle{align-items:center;border-color:color-mix(in srgb,var(--info) 32%,var(--line));background:color-mix(in srgb,var(--info) 5%,var(--surface))}.jbanner.idle>svg{color:var(--info);flex:none}
+.sset-lock{display:contents}
+.sset-lock.on>*{opacity:.55}

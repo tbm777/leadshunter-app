@@ -73,6 +73,7 @@ const closeOverlay = () => { $('#overlay').innerHTML = ''; };
 /* ================================================================ API */
 class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 async function api(method, path, body) {
+  if (method !== 'GET' && !/^\/api\/outreach\/\d+$/.test(path)) api.wroteAt = Date.now();   // something changed: the Manual queue reads itself again on the next visit
   let res;
   try {
     res = await fetch(path, { method, credentials: 'same-origin', headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -879,7 +880,7 @@ function jobsHeadHTML() {
   return `${done ? `<button class="btn ghost sm" data-act="${all ? 'jselnone' : 'jselall'}">${all ? 'Deselect all' : 'Select all'}</button>` : ''}<button class="btn ghost sm" data-act="refreshjobs" id="jrefresh">${ic('retry', 13)}Refresh</button>`;
 }
 function renderJobsHead() { const el = $('#jobs-head'); if (el) el.innerHTML = jobsHeadHTML(); }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#root .app')) { sync(); if (ST.searches.some(ACTIVE)) startPolling(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#root .app')) { if (Date.now() - (ST.lastSync || 0) > 60e3) sync(); if (ST.searches.some(ACTIVE)) startPolling(); } });
 
 /* ================================================================ find leads */
 const RAD = { mi: [[0, 'City only'], [10, '+ 10 mi'], [25, '+ 25 mi'], [50, '+ 50 mi']], km: [[0, 'City only'], [15, '+ 15 km'], [40, '+ 40 km'], [80, '+ 80 km']] };

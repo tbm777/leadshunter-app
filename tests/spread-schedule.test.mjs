@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { addLeads, tickCampaign, setCampaignStatus, runnerItems, checkRun } from '../src/outreach.js';
+import { addLeads, tickCampaign, setCampaignStatus, getCampaign, runnerItems, checkRun, listItems, saveCampaign, campaignToday } from '../src/outreach.js';
 import { ptMidnight } from '../src/worker.js';
 
 const DAY = ptMidnight();
@@ -227,4 +227,49 @@ test('two of your businesses can both write to the same lead, the same day', asy
   const other = await add(3), same = await add(2);
   assert.equal(other.add, 4, 'not the one that replied, asked not to be contacted, or that you marked by hand');
   assert.equal(same.add, 0);
+});
+
+test('the Manual queue loads with forms from more than 100 sender profiles', async () => {
+  const { db, env } = setup({ leads: 240, senders: 240 });
+  await addLeads(env, 1, { ids: ids(240) }); await activate(db, env);
+  db.exec("UPDATE outreach SET status = 'manual', sender_id = lead_id; UPDATE senders SET archived = 1 WHERE id > 200");
+  const r = await (await listItems(env, new URL('http://x/?status=manual&order=recent&limit=500'))).json();
+  assert.equal(r.items.length, 240);
+  assert.equal(r.items.filter(i => i.sender).length, 40, 'removed profiles come along');
+});
+test('as fast as possible with 240 profiles and a limit of 70: 70 go out at the next check', async () => {
+  const { db, env } = setup({ leads: 300, senders: 240, pace: 'fast', limit: 70 });
+  await addLeads(env, 1, { ids: ids(300) }); await activate(db, env);
+  await tickCampaign(env, camp(db), at(10));
+  assert.equal(one(db, "SELECT COUNT(*) n FROM outreach WHERE status = 'sending'").n, 70);
+});
+test('new sending settings drop the wait the old ones had planned; other edits and a run being started keep it', async () => {
+  const { db, env } = setup({ leads: 30, limit: 1000 });
+  await addLeads(env, 1, { ids: ids(30) });
+  const later = Date.now() + 50 * 6e4, lock = Date.now() + 4 * 6e4, set = v => db.prepare('UPDATE campaigns SET next_send_at = ?').run(v);
+  set(later); await saveCampaign(env, { name: 'Renamed' }, 1); assert.equal(camp(db).next_send_at, later);
+  await saveCampaign(env, { pace: 'fast' }, 1); assert.equal(camp(db).next_send_at, null);
+  set(lock); await saveCampaign(env, { daily_limit: 70 }, 1); assert.equal(camp(db).next_send_at, lock);
+  await activate(db, env);
+  assert.equal((await (await campaignToday(env, 1)).json()).can_today, 70);
+});
+
+test('resuming at full speed drops an old spread wait', async () => {
+  const { db, env } = setup({ leads: 30, pace: 'fast', limit: 70 });
+  await addLeads(env, 1, { ids: ids(30) });
+  db.prepare("UPDATE campaigns SET status = 'paused', next_send_at = ?, window_start = 0, window_end = 24, weekdays = '0123456'").run(Date.now() + 50 * 6e4);
+  await setCampaignStatus(env, 1, { status: 'active' });
+  assert.equal(one(db, "SELECT COUNT(*) n FROM outreach WHERE status = 'sending'").n, 30);
+});
+
+test('a refresh of an A/B campaign does not read every lead again', async () => {
+  const { db, env } = setup({ leads: 30, limit: 1000 });
+  await addLeads(env, 1, { ids: ids(30) });
+  db.exec("INSERT INTO campaign_variants (campaign_id, variant, subject, message) VALUES (1, 'B', 's', 'm')");
+  const seen = [], p = env.DB.prepare; env.DB.prepare = q => { seen.push(q); return p(q); };
+  const lite = (await (await getCampaign(env, 1)).json()).campaign;
+  assert.equal(seen.filter(q => /AS replied FROM outreach/.test(q)).length, 0);
+  assert.equal(lite.counts.queued, 30);
+  const full = (await (await getCampaign(env, 1, true)).json()).campaign;
+  assert.equal(Object.values(full.vstats).reduce((n, v) => n + v.leads, 0), 30);
 });
