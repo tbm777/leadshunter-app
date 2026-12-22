@@ -136,6 +136,7 @@ export async function runOutreach({ api, JOB, log, isCancelled }) {
       const st = await api('POST', `/api/runner/jobs/${JOB}/outreach-start`, { oid: item.oid }).catch(() => null);
       if (!st || st.stop) { items.unshift(item); stop = true; return; }
       unattempted.delete(item.oid);
+      if (st.skip) return;   // marked do not contact since this run started
     }
     const ctx = await newContext();
     let r; const stat = {}, t0 = Date.now();

@@ -41,6 +41,7 @@ export default {
     ctx.waitUntil((async () => {
       await reclaimStale(env);
       await O.settleJobs(env);
+      ctx.waitUntil(resumeStopped(env).catch(e => console.error('Resume', e && e.message)));
       await O.recountDaily(env);
       // Scheduled runs have no request, so use the address saved when someone last used the app.
       const origin = (await env.DB.prepare("SELECT v FROM meta WHERE k = 'origin'").first())?.v || '';
@@ -382,6 +383,24 @@ export const lastSign = (r) => r.status === 'queued' ? r.created_at : (r.heartbe
 /** Resume or retry a stopped search where it left off. The run before it is stopped first: GitHub runs one job's runs one
  *  after another, so a run that is still winding down would otherwise hold the new one at "Starting", and leads it was still
  *  saving would show up under a search that says it hasn't started. */
+/**
+ * A search whose machine stopped part way carries on by itself, so nobody has to notice and press Retry: at most twice,
+ * within 3 hours. When Google limits requests it waits the hour first. Searches you cancelled are left alone.
+ */
+export async function resumeStopped(env, t = now()) {
+  const rows = (await env.DB.prepare("SELECT id, status, error, params, finished_at FROM searches WHERE kind != 'outreach' ORDER BY id DESC LIMIT 5").all()).results;
+  for (const r of rows) {
+    if (r.status !== 'failed' || !r.finished_at || r.finished_at < t - 3 * 36e5) continue;
+    const p = parse(r.params, {}), tries = +p.auto_resumed || 0, limited = /limiting requests/.test(r.error || '');
+    if (tries >= 2 || (limited && r.finished_at > t - 36e5)) continue;
+    if (!limited && !/stopped responding|did not start|runner crashed|Could not save/.test(r.error || '')) continue;   // a setting to fix: yours
+    // The count is written first, so two checks at once can't both start it.
+    const won = await env.DB.prepare("UPDATE searches SET params = json_set(params, '$.auto_resumed', ?) WHERE id = ? AND status = 'failed' AND COALESCE(json_extract(params, '$.auto_resumed'), 0) = ? RETURNING id").bind(tries + 1, r.id, tries).first();
+    if (!won) continue;
+    const origin = env.ORIGIN || (await env.DB.prepare("SELECT v FROM meta WHERE k = 'origin'").first())?.v || '';
+    await retrySearch({ ...env, ORIGIN: origin }, r.id);
+  }
+}
 export async function retrySearch(env, id) {
   const row = await env.DB.prepare(`SELECT ${SEARCH_COLS} FROM searches WHERE id = ?`).bind(id).first();
   if (!row) throw new HttpError(404, 'Search not found.');
@@ -586,6 +605,7 @@ export async function deleteLeads(env, b) {
     stmts.push(env.DB.prepare(`DELETE FROM leads WHERE id IN (${inList(part.length)})`).bind(...part));
   }
   for (const part of chunk(keep, 90)) {
+    stmts.push(O.keepSends(env, `o.lead_id IN (${inList(part.length)}) AND o.status IN ('queued','manual','failed','skipped')`, ...part));
     stmts.push(env.DB.prepare(`DELETE FROM outreach WHERE lead_id IN (${inList(part.length)}) AND status IN ('queued','manual','failed','skipped')`).bind(...part));
     stmts.push(env.DB.prepare(`UPDATE outreach SET next_at = NULL WHERE lead_id IN (${inList(part.length)}) AND next_at IS NOT NULL`).bind(...part));
     stmts.push(env.DB.prepare(`DELETE FROM list_leads WHERE lead_id IN (${inList(part.length)})`).bind(...part));

@@ -12,6 +12,8 @@ const mask = s => String(s || '-').replace(/\S+@\S+/g, '[email]').replace(/https
 
 const runs = await q(`SELECT s.id, s.campaign_id, s.status, s.to_check, s.checked, s.created_at, s.started_at, s.finished_at, s.error, json_extract(s.params, '$.spread_ms') AS spread, m.data
   FROM searches s LEFT JOIN job_metrics m ON m.job_id = s.id WHERE s.kind = 'outreach' AND s.created_at >= ${SINCE} ORDER BY s.id`);
+table('Searches, last 14 days (search | kind | status | areas done/all | new leads | minutes | error)', (await q(`SELECT id, kind, status, done_tasks, total_tasks, new_count, started_at, finished_at, error FROM searches WHERE kind != 'outreach' AND created_at >= ${Date.now() - 14 * 864e5} ORDER BY id DESC LIMIT 40`))
+  .map(r => ({ a: r.id, b: r.kind, c: r.status, d: `${r.done_tasks}/${r.total_tasks}`, e: r.new_count, f: r.finished_at && r.started_at ? Math.round((r.finished_at - r.started_at) / 6e4) : '-', g: r.error ? mask(r.error) : '' })));
 const cids = [...new Set(runs.map(r => r.campaign_id))].map(Number).filter(Boolean);
 table('Runs (run | campaign | status | forms given/tried | created | started | finished | spread min | outcome | reasons | error)', runs.map(r => {
   const d = JSON.parse(r.data || '{}'), c = d.counts || {}, f = o => Object.entries(o || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');

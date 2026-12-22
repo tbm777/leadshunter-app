@@ -56,9 +56,10 @@ export function weightBetween(a, b, off = 0) {
 /**
  * Plan the next run of a "spread" campaign. left: forms that may still go out today (ready leads and every limit);
  * nowH and endH: Pacific hours (with a fraction); off: hours the leads' clock is ahead of Pacific.
+ * want: forms to try today so that left of them go out, as some fail (left when every waiting lead is tried anyway).
  * Returns { n: forms to send now, gapMin: minutes until the next run, spreadMin: minutes to spread this run's forms over }.
  */
-export function planRun({ left, nowH, endH, off = 0, rand = Math.random }) {
+export function planRun({ left, want = left, nowH, endH, off = 0, rand = Math.random }) {
   const minsLeft = (endH - nowH) * 60;
   left = Math.max(0, Math.floor(left || 0));
   if (!left || minsLeft < LAST_MINUTES) return { n: 0, gapMin: 0, spreadMin: 0 };
@@ -66,14 +67,14 @@ export function planRun({ left, nowH, endH, off = 0, rand = Math.random }) {
   const share = g => weightBetween(nowH, Math.min(endH, nowH + g / 60), off) / total;
   let gap = GAP_MIN + rand() * (GAP_MAX - GAP_MIN);
   // A big day: shorter gaps first, so runs stay small.
-  while (gap > GAP_MIN && left * share(gap) > BATCH_MAX) gap = Math.max(GAP_MIN, gap - 5);
+  while (gap > GAP_MIN && want * share(gap) > BATCH_MAX) gap = Math.max(GAP_MIN, gap - 5);
   // A small day: longer gaps, so a run still has a few forms (10 leads a day go out as a few small runs, not 10 runs of 1).
-  while (left * share(gap) < BATCH_MIN && minsLeft - gap >= GAP_MIN) gap += 10;
+  while (want * share(gap) < BATCH_MIN && minsLeft - gap >= GAP_MIN) gap += 10;
   let n;
   if (minsLeft - gap < GAP_MIN) {   // no room for another run after this one: everything left for today goes now
     n = left; gap = minsLeft;
   } else {
-    n = Math.round(left * share(gap) * (0.75 + rand() * 0.5));   // uneven sizes
+    n = Math.round(want * share(gap) * (0.75 + rand() * 0.5));   // uneven sizes
     n = Math.max(Math.min(BATCH_MIN, left), Math.min(n, left));
   }
   // Spread this run's forms over most of the gap, ending at least 2 minutes before the window closes (an hour at most).

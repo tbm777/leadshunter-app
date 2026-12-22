@@ -154,10 +154,11 @@ const second = db => db.prepare("INSERT INTO campaigns (id, name, sender_id, sub
 const took = async (db, env) => { const r = await body(await addLeads(env, 2, { ids: ids(10) })); return { r, rows: Object.fromEntries(rows(db, 'SELECT lead_id, status, reason FROM outreach WHERE campaign_id = 2').map(o => [o.lead_id, o.reason || o.status])) }; };
 function firstRun(db) {
   fail(db, 1, 'gave-up-after-retries'); fail(db, 2, 'blocked-by-spam-check');
-  fail(db, 3, 'site-too-slow'); fail(db, 4, 'interrupted');   // passing trouble: worth a fresh try
+  fail(db, 3, 'site-too-slow');   // passing trouble: worth a fresh try
+  fail(db, 4, 'interrupted');     // may have gone out: the same business never risks writing twice
   db.prepare("UPDATE outreach SET status = 'sent', attempt_at = 1000, sent_at = 1001 WHERE lead_id = 5").run(); db.prepare('UPDATE leads SET status = 2 WHERE id = 5').run();
 }
-const expected = { 1: 'gave-up-after-retries', 2: 'blocked-by-spam-check', 3: 'queued', 4: 'queued', 6: 'queued', 7: 'queued', 8: 'queued', 9: 'queued', 10: 'queued' };
+const expected = { 1: 'gave-up-after-retries', 2: 'blocked-by-spam-check', 3: 'queued', 6: 'queued', 7: 'queued', 8: 'queued', 9: 'queued', 10: 'queued' };
 
 for (const [how, leave] of Object.entries({
   'its campaign was deleted': async env => { await env.DB.prepare("INSERT INTO meta (k, v) VALUES ('recent:1', '[]')").run(); await deleteCampaign(env, 1, { confirm: 'DELETE' }); },
@@ -170,7 +171,7 @@ for (const [how, leave] of Object.entries({
   firstRun(db); await leave(env); second(db);
   const { r, rows: got } = await took(db, env);
   assert.deepEqual(got, expected);
-  assert.equal(r.why.tried, 2); assert.equal(r.add, 7); assert.equal(r.manual, 2);
+  assert.equal(r.why.tried, 2); assert.equal(r.add, 6); assert.equal(r.manual, 2); assert.equal(r.skipped.contacted, 2);
   if (how.includes('deleted')) assert.equal(rows(db, "SELECT COUNT(*) n FROM meta WHERE k = 'recent:1'")[0].n, 0);
 });
 test('a lead that never failed costs no extra write when its campaign is deleted, and a form that works again is trusted again', async () => {

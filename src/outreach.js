@@ -613,6 +613,12 @@ async function setLeadStatus(env, ids, status, onlyFrom = null) {
 const PASSING = ['interrupted', 'site-blocked', 'site-unreachable', 'browser-crashed', 'site-too-slow', 'page-error', 'site-error', 'site did not load', 'skipped by you', 'do not contact', 'replied', 'already contacted', 'manual', 'call', 'email', 'sms', 'voicedrop'];
 const ROBOT_FAILED = `attempt_at IS NOT NULL AND sent_at IS NULL AND status IN ('manual','failed','skipped') AND reason IS NOT NULL AND reason NOT IN (${PASSING.map(r => `'${r}'`).join(',')})`;
 const robotFailed = o => !!o.attempt_at && !o.sent_at && ['manual', 'failed', 'skipped'].includes(o.status) && !!o.reason && !PASSING.includes(o.reason);
+/** Before rows leave a campaign: keep who was written to, by which profile and when, so nobody is written to twice and the
+ *  profiles' daily counts stay right. A form that was on its way when the run stopped counts too: it may have gone out. */
+export const keepSends = (env, where, ...args) => env.DB.prepare(`INSERT INTO past_sends (lead_id, sender_id, sent_at)
+  SELECT o.lead_id, COALESCE(o.sender_id, c.sender_id), MAX(CASE WHEN o.status = 'sending' OR o.reason = 'interrupted' THEN MAX(COALESCE(o.sent_at, 0), COALESCE(o.attempt_at, 0)) ELSE o.sent_at END) FROM outreach o JOIN campaigns c ON c.id = o.campaign_id
+  WHERE ${where} AND COALESCE(o.sender_id, c.sender_id) IS NOT NULL AND (o.sent_at IS NOT NULL OR (o.attempt_at IS NOT NULL AND (o.status = 'sending' OR o.reason = 'interrupted')))
+  GROUP BY 1, 2 ON CONFLICT (lead_id, sender_id) DO UPDATE SET sent_at = MAX(sent_at, excluded.sent_at)`).bind(...args);
 /** Before rows leave a campaign: note on each lead why the robot couldn't send it (one write per failed lead, none for the rest). */
 const rememberFails = (env, cid, where = '', ...args) => env.DB.prepare(`UPDATE leads SET robot_fail = f.reason FROM (SELECT lead_id, reason FROM outreach WHERE campaign_id = ? AND ${ROBOT_FAILED} ${where}) AS f WHERE leads.id = f.lead_id`).bind(cid, ...args).run();
 
@@ -632,8 +638,9 @@ export async function addLeads(env, id, b) {
       if (r.campaign_id === id) inThis.add(r.lead_id);
       if (robotFailed(r)) failed.set(r.lead_id, r.reason);
       if (r.attempt_at && ['sent', 'submitted'].includes(r.status)) worked.add(r.lead_id);
-      if (SENT.includes(r.status)) (r.sender_id == null || peers.has(r.sender_id) ? contacted : byOther).add(r.lead_id);
+      if (SENT.includes(r.status) || r.reason === 'interrupted') (r.sender_id == null || peers.has(r.sender_id) ? contacted : byOther).add(r.lead_id);
     }
+    for (const r of (await env.DB.prepare(`SELECT lead_id, sender_id FROM past_sends WHERE lead_id IN (${inList(part.length)})`).bind(...part).all()).results) (peers.has(r.sender_id) ? contacted : byOther).add(r.lead_id);
   }
   // Sites the robot can't send to go to the Manual queue with their reason, so your team can reach them by hand.
   const out = { add: [], manual: [], skipped: { already: 0, dnc: 0, contacted: 0, noWebsite: 0 }, why: { captcha: 0, profile: 0, noForm: 0, tried: 0 } };
@@ -741,6 +748,7 @@ export async function removeBatch(env, id, bid) {
   const bt = await env.DB.prepare('SELECT * FROM campaign_batches WHERE id = ? AND campaign_id = ?').bind(bid, id).first();
   if (!bt) throw new HttpError(404, 'Batch not found.');
   await rememberFails(env, id, 'AND id BETWEEN ? AND ? AND batch_id = ?', bt.first_id ?? 0, bt.last_id ?? 0, bid);
+  await keepSends(env, "o.campaign_id = ? AND o.id BETWEEN ? AND ? AND o.batch_id = ? AND o.sent_at IS NULL AND o.step = 1 AND o.status = 'manual'", id, bt.first_id ?? 0, bt.last_id ?? 0, bid).run();
   const r = await env.DB.prepare("DELETE FROM outreach WHERE campaign_id = ? AND id BETWEEN ? AND ? AND batch_id = ? AND sent_at IS NULL AND step = 1 AND status IN ('queued','manual','failed','skipped') RETURNING lead_id").bind(id, bt.first_id ?? 0, bt.last_id ?? 0, bid).all();
   const leadIds = r.results.map(x => x.lead_id);
   await setLeadStatus(env, leadIds, 0, [1]);
@@ -771,6 +779,7 @@ export async function removeItems(env, id, b) {
   const leadIds = [];
   for (const part of chunk(oids, 90)) {
     await rememberFails(env, id, `AND id IN (${inList(part.length)})`, ...part);
+    await keepSends(env, `o.campaign_id = ? AND o.id IN (${inList(part.length)}) AND o.status IN ('queued','manual','failed','skipped')`, id, ...part).run();
     const r = await env.DB.prepare(`DELETE FROM outreach WHERE campaign_id = ? AND id IN (${inList(part.length)}) AND status IN ('queued','manual','failed','skipped') RETURNING lead_id`).bind(id, ...part).all();
     leadIds.push(...r.results.map(x => x.lead_id));
   }
@@ -797,6 +806,7 @@ export async function deleteCampaign(env, id, b) {
   await setLeadStatus(env, free, 0, [1]);
   await rememberFails(env, id);
   await env.DB.batch([
+    keepSends(env, 'o.campaign_id = ?', id),
     env.DB.prepare('DELETE FROM outreach_counts WHERE campaign_id = ?').bind(id),   // first: the delete trigger then has no count to update
     env.DB.prepare('DELETE FROM outreach WHERE campaign_id = ?').bind(id),
     env.DB.prepare('DELETE FROM outreach_events WHERE campaign_id = ?').bind(id),
@@ -929,6 +939,7 @@ export async function coordinateLeadStatus(env, ids, status) {
   const out = { requeued: new Set(), removed: 0, marked: 0 };
   if (status === 0) {
     out.requeued = await undoManualSends(env, ids);
+    for (const part of chunk(ids, 90)) await env.DB.prepare(`DELETE FROM past_sends WHERE lead_id IN (${inList(part.length)})`).bind(...part).run();   // you say it wasn't contacted
     const rest = ids.filter(id => !out.requeued.has(id));
     for (const part of chunk(rest, 90)) out.removed += (await env.DB.prepare(`DELETE FROM outreach WHERE lead_id IN (${inList(part.length)}) AND step = 1 AND sent_at IS NULL AND status IN ('queued','manual','failed','skipped') RETURNING id`).bind(...part).all()).results.length;   // counted from RETURNING: meta.changes also counts the outreach_counts trigger writes
   } else if (status === 2) {
@@ -1240,7 +1251,7 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
   if (!parallel && await activeJob(env, c.id)) return { error: 'A run is already in progress for this campaign.' };
   const t = now();
   const job = await env.DB.prepare("INSERT INTO searches (kind, name, params, status, to_check, created_at, campaign_id) VALUES ('outreach', ?, ?, 'queued', 0, ?, ?) RETURNING id")
-    .bind(`${mode === 'test' ? 'Test' : 'Send'}: ${c.name}`.slice(0, 80), JSON.stringify({ mode, campaign_id: c.id, ...(spreadMs != null ? { spread_ms: Math.round(spreadMs) } : {}) }), t, c.id).first();
+    .bind(`${mode === 'test' ? 'Test' : 'Send'}: ${c.name}`.slice(0, 80), JSON.stringify({ mode, campaign_id: c.id, ...(spreadMs != null ? { spread_ms: Math.round(spreadMs) } : {}), ...(prep?.until ? { until: prep.until } : {}) }), t, c.id).first();
   let n;
   if (mode === 'test') {
     n = (await env.DB.prepare("UPDATE outreach SET test_job = ?, test_status = NULL, test_reason = NULL WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND status = 'queued' ORDER BY test_at IS NOT NULL, id LIMIT ?) RETURNING id").bind(job.id, c.id, count).all()).results.length;
@@ -1248,7 +1259,17 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
     const P = prep || await sendPrep(env, c);
     // Follow-ups that are due go first, so they're never stuck behind new leads.
     let fu = 0;
-    if (P.formSteps.length) fu = (await env.DB.prepare(`UPDATE outreach SET prev_status = status, status = 'sending', job_id = ?, next_at = NULL, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND next_at IS NOT NULL AND next_at <= ? AND status IN ('sent','submitted','sent_manual') AND step IN (${P.formSteps.join(',')}) AND lead_id NOT IN ${STOP} ORDER BY next_at LIMIT ?) RETURNING id`).bind(job.id, t, c.id, t, count).all()).results.length;   // RETURNING, not meta.changes: that also counts trigger writes
+    if (P.formSteps.length) {
+      // Each goes out as the profile that wrote first, and only while that profile has room left today.
+      const due = (await env.DB.prepare(`SELECT id, sender_id FROM outreach WHERE campaign_id = ? AND next_at IS NOT NULL AND next_at <= ? AND status IN ('sent','submitted','sent_manual') AND step IN (${P.formSteps.join(',')}) AND lead_id NOT IN ${STOP} ORDER BY next_at LIMIT ?`).bind(c.id, t, Math.max(count * 3, 200)).all()).results, take = [];
+      for (const r of due) {
+        if (take.length >= count) break;
+        const sid = r.sender_id ?? c.sender_id;
+        if (perSender && sid in perSender) { if (perSender[sid] <= 0) continue; perSender[sid]--; }
+        take.push(r.id);
+      }
+      if (take.length) fu = (await env.DB.prepare(`UPDATE outreach SET prev_status = status, status = 'sending', job_id = ?, next_at = NULL, attempt_at = NULL, attempts = attempts + 1, updated_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND next_at IS NOT NULL AND status IN ('sent','submitted','sent_manual') RETURNING id`).bind(job.id, t, JSON.stringify(take)).all()).results.length;
+    }
     n = fu;
     const want = count - fu;
     if (want > 0) {
@@ -1265,8 +1286,9 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
           WHERE o.campaign_id = ? AND o.status = 'queued' AND o.id BETWEEN ? AND ? AND ${where}
             AND NOT EXISTS (SELECT 1 FROM outreach x INDEXED BY outreach_lead WHERE x.lead_id = o.lead_id AND x.campaign_id != o.campaign_id AND (x.status = 'sending' OR x.sent_at >= ?)
               AND COALESCE(x.sender_id, (SELECT sender_id FROM campaigns WHERE id = x.campaign_id)) IN (${P.peers.map(Number).join(',') || 'NULL'}))
+            AND NOT EXISTS (SELECT 1 FROM past_sends p WHERE p.lead_id = o.lead_id AND p.sent_at >= ? AND p.sender_id IN (${P.peers.map(Number).join(',') || 'NULL'}))
           ORDER BY o.id LIMIT ?`)
-          .bind(c.id, seg.lo, seg.hi, ...(seg.batch == null ? [] : [seg.batch]), t - COOL_MS, pool - rows.length).all()).results);
+          .bind(c.id, seg.lo, seg.hi, ...(seg.batch == null ? [] : [seg.batch]), t - COOL_MS, t - COOL_MS, pool - rows.length).all()).results);
       }
       if (localH != null) rows = byLocalTime(rows, localH, commonOffset(rows));
       const picks = pickClaims(rows, groups, want, room ? { ...room } : null);
@@ -1295,10 +1317,10 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
   return { error: null, id: job.id, n };
 }
 /** Start sending n forms now, split across GitHub runners that work at the same time (about 100 forms, 7 minutes, each). */
-async function startRunners(env, c, n, perSender, spreadMs = null, localH = null) {
+async function startRunners(env, c, n, perSender, spreadMs = null, localH = null, until = null) {
   const busy = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM searches WHERE status IN ('queued','running') AND kind = 'outreach' AND ${REAL_JOB}`).first()).n;
   const room = { ...(perSender || {}) }, out = { error: null, empty: false, runners: 0, n: 0 };
-  const prep = await sendPrep(env, c);
+  const prep = { ...(await sendPrep(env, c)), until };
   for (const k of runnerSplit(n, Math.max(1, MAX_RUNNERS - busy))) {
     const r = await startJob(env, c, 'send', k, perSender ? room : null, true, prep, spreadMs, localH);
     if (r.error) { out.error = r.error; break; }
@@ -1344,11 +1366,12 @@ function ptNow(at = now()) {
 /** Forms each sender profile has sent today, plus any being sent right now: one pass over today's sends (the sent-time
  *  index), not one query per profile, so it costs the same with 3 profiles or 300. */
 async function sentTodayBySender(env, day) {
-  const [a, b] = await env.DB.batch([
+  const [a, b, p] = await env.DB.batch([
     env.DB.prepare("SELECT sender_id AS id, COUNT(*) AS n FROM outreach INDEXED BY outreach_sent WHERE sent_at >= ? AND status IN ('sent','submitted','sent_manual') GROUP BY sender_id").bind(day),
     env.DB.prepare("SELECT sender_id AS id, COUNT(*) AS n FROM outreach WHERE status = 'sending' GROUP BY sender_id"),
+    env.DB.prepare('SELECT sender_id AS id, COUNT(*) AS n FROM past_sends WHERE sent_at >= ? GROUP BY sender_id').bind(day),   // from campaigns deleted since
   ]);
-  const by = {}; for (const r of [...a.results, ...b.results]) if (r.id != null) by[r.id] = (by[r.id] || 0) + r.n;
+  const by = {}; for (const r of [...a.results, ...b.results, ...p.results]) if (r.id != null) by[r.id] = (by[r.id] || 0) + r.n;
   return by;
 }
 const sentSince = (filter = '') => `((SELECT COUNT(*) FROM outreach o WHERE o.sent_at >= ? AND o.status IN ('sent','submitted','sent_manual')${filter}) + (SELECT COUNT(*) FROM outreach o WHERE o.status = 'sending'${filter}))`;
@@ -1369,7 +1392,7 @@ async function limitsFor(env, c, at = now()) {
   const sids = [...new Set(variantGroups(c, await variantsOf(env, c.id)).map(g => g.sender_id).filter(Boolean))];
   const [camp, tool, prof] = await env.DB.batch([
     env.DB.prepare(`SELECT ${sentSince(' AND o.campaign_id = ?')} AS n`).bind(day, c.id, c.id),
-    env.DB.prepare(`SELECT ${sentSince()} AS n`).bind(day),
+    env.DB.prepare(`SELECT ${sentSince()} + (SELECT COUNT(*) FROM past_sends WHERE sent_at >= ?) AS n`).bind(day, day),
     env.DB.prepare('SELECT id, label, first_name, last_name, daily_max FROM senders WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(sids)),
   ]);
   const today = sids.length ? await sentTodayBySender(env, day) : {};
@@ -1408,11 +1431,16 @@ export async function campaignToday(env, id) {
 }
 export async function limitsSummary(env) {
   const day = ptMidnight(), set = await outreachSettings(env);
-  const [tool, sd] = await env.DB.batch([env.DB.prepare(`SELECT ${sentSince()} AS n`).bind(day), env.DB.prepare('SELECT id, daily_max FROM senders WHERE archived = 0')]);
+  const [tool, sd] = await env.DB.batch([env.DB.prepare(`SELECT ${sentSince()} + (SELECT COUNT(*) FROM past_sends WHERE sent_at >= ?) AS n`).bind(day, day), env.DB.prepare('SELECT id, daily_max FROM senders WHERE archived = 0')]);
   const today = sd.results.length ? await sentTodayBySender(env, day) : {};
   return { tool: { cap: set.daily_cap, today: tool.results[0].n }, senders: sd.results.map(x => ({ id: x.id, today: today[x.id] || 0, cap: profileCap(x.daily_max) })) };
 }
 export function inWindow(c, at = now()) { const { hour, day } = ptNow(at); return c.weekdays.includes(String(day)) && hour >= c.window_start && hour < c.window_end; }
+/** The part of today's tries that went out (some forms have a CAPTCHA or refuse), so the plan can allow for the rest. */
+async function sendRate(env, cid, sent, day) {
+  const tried = (await env.DB.prepare("SELECT COALESCE(SUM(checked), 0) AS n FROM (SELECT checked, created_at FROM searches WHERE campaign_id = ? AND kind = 'outreach' ORDER BY id DESC LIMIT 60) WHERE created_at >= ?").bind(cid, day).first()).n;
+  return tried < 10 ? 1 : Math.max(0.3, Math.min(1, sent / tried));
+}
 /** Leads ready to go out today: queued leads in open batches, plus follow-up forms due before the window closes. */
 async function readyToday(env, c, at) {
   const queued = (await env.DB.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM outreach_counts WHERE campaign_id = ? AND k = 'queued'").bind(c.id).first()).n;
@@ -1447,7 +1475,7 @@ export async function tickCampaign(env, c, at = now()) {
   if (!(await env.DB.prepare('SELECT 1 FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) return null;   // its profile was removed: pick another in Settings
   const t = ptNow(at), nowH = t.hour + t.minute / 60, fast = c.pace === 'fast';
   // Spread: the day's first run starts at a random time in the window's first 25 minutes, not on the hour.
-  const open = ptMidnight(new Date(at)) + c.window_start * 36e5;
+  const open = ptMidnight(new Date(at)) + c.window_start * 36e5, close = at + Math.round((c.window_end - nowH) * 36e5);
   const firstAt = !fast && (c.next_send_at || 0) < open && nowH < c.window_start + 0.5 ? open + Math.random() * 25 * 6e4 : 0;
   const hold = firstAt > at ? Math.round(firstAt) : at + LEASE_MS;
   const won = await env.DB.prepare('UPDATE campaigns SET next_send_at = ? WHERE id = ? AND COALESCE(next_send_at, 0) <= ? RETURNING id').bind(hold, c.id, at).first();
@@ -1457,17 +1485,17 @@ export async function tickCampaign(env, c, at = now()) {
     const L = await limitsFor(env, c, at);
     const room = Math.max(0, Math.min(L.campaignLeft, L.senderLeft, L.toolLeft));
     if (fast) {
-      const r = room > 0 ? await startRunners(env, c, room, L.perSender) : null;
+      const r = room > 0 ? await startRunners(env, c, room, L.perSender, null, null, close) : null;
       await setNext(at);
       return r && r.error && !r.error.startsWith('A run') ? r.error : null;
     }
-    const left = room > 0 ? Math.min(room, await readyToday(env, c, at)) : 0;
-    const p = planRun({ left, nowH, endH: c.window_end, off: left ? await leadsOffset(env, c) : 0 });
+    const ready = room > 0 ? await readyToday(env, c, at) : 0, left = Math.min(room, ready);
+    const p = planRun({ left, want: left < ready ? Math.min(ready, left / await sendRate(env, c.id, L.campSent, ptMidnight(new Date(at)))) : left, nowH, endH: c.window_end, off: left ? await leadsOffset(env, c) : 0 });
     if (p.n <= 0) { await setNext(at); return null; }   // nothing to send now: look again at the next check
     // Sender profiles take turns: each sends only its share of this run (a few forms), so none sends back to back for long.
     const nS = Object.keys(L.perSender).length || 1, cap = Math.max(2, Math.ceil(p.n / nS) + 1);
     const per = Object.fromEntries(Object.entries(L.perSender).map(([id, v]) => [id, Math.min(v, cap)]));
-    const r = await startRunners(env, c, p.n, per, p.spreadMin * 6e4, nowH);
+    const r = await startRunners(env, c, p.n, per, p.spreadMin * 6e4, nowH, close);
     // The next run: a minute early, so the 10-minute check that falls just after it isn't missed.
     // Leads are waiting but none may go yet (another campaign reached them this week): look again in half an hour.
     await setNext(r.n ? at + (p.gapMin - 1) * 6e4 : r.empty ? at + 29 * 6e4 : at);
@@ -1505,6 +1533,7 @@ export async function settleJobs(env) {
   const ended = "EXISTS (SELECT 1 FROM searches s WHERE s.id = outreach.job_id AND s.kind = 'outreach' AND s.status IN ('failed','cancelled','done'))";
   if (!(await env.DB.prepare(`SELECT 1 FROM outreach INDEXED BY outreach_sender_sending WHERE status = 'sending' AND ${ended} LIMIT 1`).first())) return;   // the usual case: nothing to settle
   await env.DB.batch([
+    keepSends(env, `o.status = 'sending' AND o.attempt_at IS NOT NULL AND ${ended.replace('outreach.job_id', 'o.job_id')}`),   // may have gone out
     env.DB.prepare(`UPDATE outreach INDEXED BY outreach_sender_sending SET status = CASE WHEN step > 1 THEN COALESCE(prev_status, 'sent') ELSE 'queued' END, next_at = CASE WHEN step > 1 THEN ? ELSE next_at END, job_id = NULL WHERE status = 'sending' AND attempt_at IS NULL AND ${ended}`).bind(now()),
     env.DB.prepare(`UPDATE outreach INDEXED BY outreach_sender_sending SET status = 'manual', reason = 'interrupted', updated_at = ? WHERE status = 'sending' AND ${ended}`).bind(now()),
   ]);
@@ -1591,7 +1620,9 @@ export async function runnerResult(env, s, params, b) {
       env.DB.prepare('UPDATE searches SET checked = checked + 1, heartbeat_at = ? WHERE id = ?').bind(t, s.id),
     ]);
   } else {
-    const o = await env.DB.prepare("SELECT lead_id, step, prev_status, reason FROM outreach WHERE id = ? AND job_id = ? AND status = 'sending'").bind(oid, s.id).first();
+    // Also a form that was on its way when you paused, or when the run was thought to have stopped: its real result counts.
+    const o = await env.DB.prepare("SELECT lead_id, sender_id, step, prev_status, reason, status FROM outreach WHERE id = ? AND job_id = ? AND (status = 'sending' OR (status = 'manual' AND reason = 'interrupted'))").bind(oid, s.id).first();
+    if (o && o.status === 'manual') await env.DB.prepare('DELETE FROM past_sends WHERE lead_id = ? AND sender_id = COALESCE(?, (SELECT sender_id FROM campaigns WHERE id = ?)) AND sent_at = (SELECT attempt_at FROM outreach WHERE id = ?)').bind(o.lead_id, o.sender_id, params.campaign_id, oid).run();
     if (o && o.step > 1 && !SENT.includes(st)) {
       // A follow-up that didn't go out: to the Manual queue (CAPTCHA, a failure, a skip), unless the site asks not to be pitched.
       const toManual = st === 'manual' || toYou(st, b.reason);
@@ -1663,11 +1694,23 @@ export async function checkRun(env, s, b) {
 export async function runnerFinishOutreach(env, s, b = {}) {
   await checkRun(env, s, b).catch(e => console.error('auto-pause check', e));
   await env.DB.batch([
+    keepSends(env, "o.job_id = ? AND o.status = 'sending' AND o.attempt_at IS NOT NULL", s.id),   // no result came: may have gone out
     env.DB.prepare("UPDATE outreach SET status = CASE WHEN step > 1 THEN COALESCE(prev_status, 'sent') ELSE 'queued' END, next_at = CASE WHEN step > 1 THEN ? ELSE next_at END, job_id = NULL WHERE job_id = ? AND status = 'sending' AND attempt_at IS NULL").bind(now(), s.id),
     env.DB.prepare("UPDATE outreach SET status = 'manual', reason = 'interrupted', updated_at = ? WHERE job_id = ? AND status = 'sending'").bind(now(), s.id),
   ]);
 }
 export async function runnerStartItem(env, s, params, b) {
+  if (params.until && now() >= params.until) return json({ ok: true, stop: true });   // your sending hours are over: the rest go back in the queue
+  // Marked do not contact (or replied) after this run took the lead: a spread run can hold it for an hour. Never write to it.
+  const L = params.mode === 'test' ? null : await env.DB.prepare("SELECT o.lead_id, o.step, l.status FROM outreach o JOIN leads l ON l.id = o.lead_id WHERE o.id = ? AND o.job_id = ? AND o.status = 'sending' AND l.status IN (3,4)").bind(+b.oid, s.id).first();
+  if (L) {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE outreach SET status = CASE WHEN step > 1 THEN COALESCE(prev_status, 'sent') ELSE 'skipped' END, reason = CASE WHEN step > 1 THEN NULL ELSE ? END, next_at = NULL, updated_at = ? WHERE id = ?").bind(L.status === 3 ? 'do not contact' : 'replied', now(), +b.oid),
+      env.DB.prepare('UPDATE searches SET checked = checked + 1 WHERE id = ?').bind(s.id),
+    ]);
+    const cur = await env.DB.prepare('SELECT status FROM searches WHERE id = ?').bind(s.id).first();
+    return json({ ok: true, skip: true, stop: cur.status === 'cancelled' });
+  }
   if (params.mode !== 'test') await env.DB.prepare("UPDATE outreach SET attempt_at = ? WHERE id = ? AND job_id = ? AND status = 'sending'").bind(now(), +b.oid, s.id).run();
   const cur = await env.DB.prepare('SELECT status FROM searches WHERE id = ?').bind(s.id).first();
   return json({ ok: true, stop: cur.status === 'cancelled' });
