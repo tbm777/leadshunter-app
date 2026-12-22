@@ -182,7 +182,7 @@ function emptyCampaigns() {
     <div class="row" style="justify-content:center;padding:0 0 28px">${OS.senders.length ? `<button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button>` : `<button class="btn primary" data-o="newsender">${A.ic('plus')}Create sender profile</button>`}</div></div>`;
 }
 /** Spread (the default): small runs at irregular times through the sending hours. Fast: everything at once. */
-const PACE_HELP = { spread: 'Recommended. Forms go out in small runs at irregular times, every 20 to 60 minutes, businesses that are open right now first (East before West), and the sender profiles take turns. A business another campaign reached in the last 7 days waits. What’s ready today finishes before the window closes, so the traffic looks like people filling forms.', fast: 'The day’s forms go out right away, many robots at once. Bursts like this are more likely to be blocked by spam filters.' };
+const PACE_HELP = { spread: 'Recommended. Forms go out in small runs at irregular times, every 20 to 60 minutes, businesses that are open right now first (East before West), and the sender profiles take turns. A lead that another campaign of the same business reached in the last 7 days waits; your businesses don’t hold each other up. What’s ready today finishes before the window closes, so the traffic looks like people filling forms.', fast: 'The day’s forms go out right away, many robots at once. Bursts like this are more likely to be blocked by spam filters.' };
 /** Plain-English plan for "Spread through the day", from the same rules as src/pacing.js (planRun). */
 function spreadPlan(limit, startH, endH) {
   const span = endH - startH;
@@ -951,13 +951,14 @@ function leadSources() {
     ...[...n.keys()].filter(k => typeof k === 'number').sort((a, z) => z - a).map(id => ({ v: id, name: A.ST.searches.find(x => x.id === id)?.name || A.ST.hiddenNames?.[id] || `Search #${id}`, n: n.get(id), kind: 'Search' })),
   ];
 }
-/** The leads of a source, minus the ones a campaign can't take anyway (counted here, so the server reads fewer rows). */
+/** The leads of a source, minus the ones a campaign can't take anyway (counted here, so the server reads fewer rows).
+ *  Contacted leads go to the server: it knows whether this business or another of yours contacted them. */
 function sourceLeads(v) {
   const all = v === 'sel' ? A.selection().map(id => A.ST.byId.get(id)).filter(Boolean)
     : typeof v === 'string' && v[0] === 'l' ? A.ST.leads.filter(L => A.ST.leadLists.get(L.id)?.has(+v.slice(1)))
     : A.ST.leads.filter(L => L.search_id === v);
   const pre = { dnc: 0, noWebsite: 0, contacted: 0 }, ids = [];
-  for (const L of all) { if (L.status === 3) pre.dnc++; else if (!AC.includeContacted && (L.status === 2 || L.status === 4)) pre.contacted++; else if (!L.website) pre.noWebsite++; else ids.push(L.id); }
+  for (const L of all) { if (L.status === 3) pre.dnc++; else if (!AC.includeContacted && L.status === 4) pre.contacted++; else if (!L.website) pre.noWebsite++; else ids.push(L.id); }
   return { ids, pre };
 }
 function pickSource(v) {
@@ -987,12 +988,12 @@ function acSumHTML() {
   if (!s) return `<span class="spin"></span> Checking these leads…`;
   s = capped(s);
   const skipped = { ...s.skipped }; if (AC.pre) for (const k in AC.pre) skipped[k] += AC.pre[k];
-  const sk = Object.entries({ already: 'already in this campaign', contacted: 'already contacted', dnc: 'do not contact', noWebsite: 'no website' }).filter(([k]) => skipped[k]).map(([k, l]) => `${A.fmt(skipped[k])} ${l}`);
+  const sk = Object.entries({ already: 'already in this campaign', contacted: 'already contacted by this business', dnc: 'do not contact', noWebsite: 'no website' }).filter(([k]) => skipped[k]).map(([k, l]) => `${A.fmt(skipped[k])} ${l}`);
   return `${s.mode === 'manual' ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to your Manual queue for you to send (manual campaign)</div>` : `${s.add ? `<div class="acline ok"><b class="num">${A.fmt(s.add)}</b> sent by the robot through their contact form</div>` : ''}
     ${s.manual ? `<div class="acline man"><b class="num">${A.fmt(s.manual)}</b> go to the Manual queue for your team: ${Object.entries({ captcha: 'CAPTCHA', noForm: 'no contact form found', profile: 'directory or social page instead of a website' }).filter(([k]) => s.why?.[k]).map(([k, l]) => `${A.fmt(s.why[k])} ${l}`).join(', ') || 'their form has a CAPTCHA'}</div>` : ''}`}
     ${s.limited ? `<div class="acline skip"><b class="num">${A.fmt(s.limited)}</b> more aren’t added. Leads with a contact form the robot can fill come first.</div>` : ''}
     ${sk.length ? `<div class="acline skip"><b class="num">${A.fmt(Object.values(skipped).reduce((a, b) => a + b, 0))}</b> skipped: ${sk.join(', ')}</div>` : ''}
-    ${skipped.contacted || AC.includeContacted ? `<label class="ck"><input type="checkbox" id="ac-inc" ${AC.includeContacted ? 'checked' : ''}> Include leads I've already contacted</label>` : ''}`;
+    ${skipped.contacted || AC.includeContacted ? `<label class="ck"><input type="checkbox" id="ac-inc" ${AC.includeContacted ? 'checked' : ''}> Include leads this business already contacted</label>` : ''}`;
 }
 /** The dry run is asked once per set of leads; "Only N" is applied here the way the server applies it (open forms first). */
 function capped(s) {

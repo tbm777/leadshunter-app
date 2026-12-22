@@ -50,6 +50,14 @@ function variantList(c, vs) {
 function variantGroups(c, vs) {
   return variantList(c, vs).flatMap(({ senders, ...v }) => senders.map(sender_id => ({ ...v, sender_id })));
 }
+/** Every sender profile of the businesses this campaign writes as (its own profiles, and their colleagues at the same
+ *  business). Your businesses are separate: one having contacted a lead never stops another. */
+async function businessSenders(env, c, vs) {
+  const own = [...new Set(variantGroups(c, vs).map(g => g.sender_id).filter(Boolean))];
+  const rows = (await env.DB.prepare('SELECT id, business_id FROM senders').all()).results, of = r => r.business_id ?? 0;   // profiles without a business count as one
+  const biz = new Set(rows.filter(r => own.includes(r.id)).map(of));
+  return [...new Set([...own, ...rows.filter(r => biz.has(of(r))).map(r => r.id)])];
+}
 const UNSENT = "campaign_id = ? AND sent_at IS NULL AND step = 1 AND status IN ('queued','manual','failed','skipped')";
 /**
  * Spread unsent leads across the variants (by row id, so it's even and stable) and set the sender each will go out as.
@@ -599,15 +607,16 @@ async function setLeadStatus(env, ids, status, onlyFrom = null) {
 export async function addLeads(env, id, b) {
   const c = await env.DB.prepare('SELECT id, status, mode, sender_id, extra_senders FROM campaigns WHERE id = ?').bind(id).first();
   if (!c || c.status === 'archived') throw new HttpError(404, 'Campaign not found.');
+  const peers = new Set(await businessSenders(env, c, await variantsOf(env, id)));
   const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Number.isInteger))].slice(0, 20000);
   if (!ids.length) throw new HttpError(400, 'Select at least one lead.');
   const leads = [];
   for (const part of chunk(ids, 90)) leads.push(...(await env.DB.prepare(`SELECT id, status, website, site_status, form_status, form_url, deleted FROM leads WHERE id IN (${inList(part.length)})`).bind(...part).all()).results);
-  const inThis = new Set(), contacted = new Set();
+  const inThis = new Set(), contacted = new Set(), byOther = new Set();   // contacted: by this business; byOther: only by another of yours
   for (const part of chunk(ids, 90)) {
-    for (const r of (await env.DB.prepare(`SELECT lead_id, campaign_id, status FROM outreach WHERE lead_id IN (${inList(part.length)})`).bind(...part).all()).results) {
+    for (const r of (await env.DB.prepare(`SELECT o.lead_id, o.campaign_id, o.status, COALESCE(o.sender_id, c.sender_id) AS sender_id FROM outreach o LEFT JOIN campaigns c ON c.id = o.campaign_id WHERE o.lead_id IN (${inList(part.length)})`).bind(...part).all()).results) {
       if (r.campaign_id === id) inThis.add(r.lead_id);
-      if (SENT.includes(r.status)) contacted.add(r.lead_id);
+      if (SENT.includes(r.status)) (r.sender_id == null || peers.has(r.sender_id) ? contacted : byOther).add(r.lead_id);
     }
   }
   // Sites the robot can't send to go to the Manual queue with their reason, so your team can reach them by hand.
@@ -616,7 +625,7 @@ export async function addLeads(env, id, b) {
     if (l.deleted) continue;
     if (inThis.has(l.id)) out.skipped.already++;
     else if (l.status === 3) out.skipped.dnc++;
-    else if (!b.includeContacted && (l.status === 2 || l.status === 4 || contacted.has(l.id))) out.skipped.contacted++;
+    else if (!b.includeContacted && (l.status === 4 || contacted.has(l.id) || (l.status === 2 && !byOther.has(l.id)))) out.skipped.contacted++;
     else if (!l.website) out.skipped.noWebsite++;
     else if (l.site_status === 7 || (() => { try { return isSocialHost(new URL(l.website).hostname); } catch { return false; } })()) { out.why.profile++; out.manual.push([l, 'directory-page']); }
     else if (l.form_status === 2) { out.why.noForm++; out.manual.push([l, 'no-contact-form']); }
@@ -1176,7 +1185,7 @@ async function sendPrep(env, c) {
     env.DB.prepare('INSERT OR IGNORE INTO campaign_messages (campaign_id, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?)').bind(c.id, c.msg_version || 1, c.subject, c.message, t),
     ...vs.map(v => env.DB.prepare('INSERT OR IGNORE INTO variant_messages (campaign_id, variant, version, subject, message, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(c.id, v.variant, v.msg_version || 1, v.subject || c.subject, v.message, t)),
   ]);
-  return { vs, formSteps: (await stepsOf(env, c.id)).filter(x => x.channel === 'form').map(x => x.step), plan: claimPlan(await batchesOf(env, c.id), t) };
+  return { vs, peers: await businessSenders(env, c, vs), formSteps: (await stepsOf(env, c.id)).filter(x => x.channel === 'form').map(x => x.step), plan: claimPlan(await batchesOf(env, c.id), t) };
 }
 /**
  * Pick which waiting leads a run sends, and as which profile, in memory: rows come oldest first, so the variants are
@@ -1201,7 +1210,7 @@ export function pickClaims(rows, groups, k, room = null) {
   }
   return out;
 }
-const COOL_MS = 7 * 864e5;   // a business that another campaign just reached waits this long before this one writes to it
+const COOL_MS = 7 * 864e5;   // a lead another campaign of the same business (of yours) just reached waits this long
 /** Create an outreach job. Send: claims queued rows. Test: marks rows to try without sending. Returns an error string or null.
  *  A send claims its rows in a fixed number of queries, however many variants and sender profiles the campaign has: each
  *  query used to cover one variant and profile, and with 60 profiles and 4 variants a run made hundreds of them, so the
@@ -1224,7 +1233,8 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
     if (want > 0) {
       // New leads, oldest first, from open batches only (each part reads just its own id range). A few extra rows are read
       // in case some profiles are out of room today; a spread run looks a little further down the line, so it can send
-      // first to the businesses that are open right now. A business another campaign reached this week waits its turn.
+      // first to the businesses that are open right now. A lead that another
+      // campaign of the same business of yours reached this week waits its turn.
       const groups = variantGroups(c, P.vs), room = perSender || null, pool = localH == null ? want * 3 : Math.max(want * 3, 120);
       let rows = [];
       for (const seg of P.plan) {
@@ -1232,7 +1242,8 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
         const where = seg.batch == null ? 'o.batch_id IS NULL' : 'o.batch_id = ?';
         rows.push(...(await env.DB.prepare(`SELECT o.id, o.variant, o.sender_id${localH == null ? '' : ', l.region, l.lon'} FROM outreach o${localH == null ? '' : ' CROSS JOIN leads l ON l.id = o.lead_id'}
           WHERE o.campaign_id = ? AND o.status = 'queued' AND o.id BETWEEN ? AND ? AND ${where}
-            AND NOT EXISTS (SELECT 1 FROM outreach x INDEXED BY outreach_lead WHERE x.lead_id = o.lead_id AND x.campaign_id != o.campaign_id AND (x.status = 'sending' OR x.sent_at >= ?))
+            AND NOT EXISTS (SELECT 1 FROM outreach x INDEXED BY outreach_lead WHERE x.lead_id = o.lead_id AND x.campaign_id != o.campaign_id AND (x.status = 'sending' OR x.sent_at >= ?)
+              AND COALESCE(x.sender_id, (SELECT sender_id FROM campaigns WHERE id = x.campaign_id)) IN (${P.peers.map(Number).join(',') || 'NULL'}))
           ORDER BY o.id LIMIT ?`)
           .bind(c.id, seg.lo, seg.hi, ...(seg.batch == null ? [] : [seg.batch]), t - COOL_MS, pool - rows.length).all()).results);
       }

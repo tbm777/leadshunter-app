@@ -186,7 +186,7 @@ test('mixed states: everyone is written to in their own working day, East first'
   }
   assert.equal(all, 60); assert.ok(late <= 3, `${late} outside 8 AM to 6 PM local`);
 });
-test('two campaigns with the same leads never write to a business in the same week', async () => {
+test('two campaigns of one business never write to a lead in the same week', async () => {
   const { db, env } = setup({ leads: 30 });
   db.exec("INSERT INTO campaigns (id, name, sender_id, subject, message, mode, pace, daily_limit, window_start, window_end, weekdays, status, created_at, updated_at) SELECT 2, 'Second', sender_id, subject, message, mode, pace, daily_limit, window_start, window_end, weekdays, status, created_at, updated_at FROM campaigns WHERE id = 1");
   await addLeads(env, 1, { ids: ids(30) }); await addLeads(env, 2, { ids: ids(30) });
@@ -210,4 +210,21 @@ test('small runs are judged together: refusals across several runs pause the cam
   const bad = setup({ leads: 1 }); await activate(bad.db, bad.env);
   for (let i = 0; i < 3; i++) await run(bad.env, { confirmed: 1, failed: 3 }, { 'validation-error': 3 });
   assert.equal(camp(bad.db).status, 'paused');
+});
+
+test('two of your businesses can both write to the same lead, the same day', async () => {
+  const { db, env } = setup({ leads: 12, senders: 3 });
+  db.exec(`UPDATE senders SET business_id = CASE id WHEN 3 THEN 2 ELSE 1 END; UPDATE campaigns SET extra_senders = NULL;
+    INSERT INTO campaigns (id, name, sender_id, subject, message, mode, pace, daily_limit, window_start, window_end, weekdays, status, created_at, updated_at) SELECT x.id, 'C' || x.id, x.id, subject, message, mode, pace, daily_limit, window_start, window_end, weekdays, status, created_at, updated_at FROM campaigns, (SELECT 2 AS id UNION SELECT 3) x WHERE campaigns.id = 1`);
+  // Queued in both at once.
+  await addLeads(env, 1, { ids: ids(6) }); await addLeads(env, 3, { ids: ids(6) });
+  db.exec("UPDATE campaigns SET status = 'active' WHERE id IN (1, 3)");
+  for (let m = 420; m < 1320; m += 10) for (const id of [1, 3]) { await tickCampaign(env, one(db, 'SELECT * FROM campaigns WHERE id = ?', id), at(m / 60)); finishRuns(db, at(m / 60)); }
+  assert.equal(one(db, "SELECT COUNT(*) n FROM outreach WHERE status = 'sent'").n, 12, 'each business wrote to each lead');
+  // Added later: contacted by business 1 only is fine for business 2, not for a colleague (profile 2) at business 1.
+  db.exec("DELETE FROM outreach WHERE campaign_id = 3; UPDATE leads SET status = 2 WHERE id <= 6; UPDATE leads SET status = 4 WHERE id = 1; UPDATE leads SET status = 3 WHERE id = 2; UPDATE leads SET status = 2 WHERE id = 7");
+  const add = async id => (await addLeads(env, id, { ids: ids(7), dry: true })).json();
+  const other = await add(3), same = await add(2);
+  assert.equal(other.add, 4, 'not the one that replied, asked not to be contacted, or that you marked by hand');
+  assert.equal(same.add, 0);
 });
