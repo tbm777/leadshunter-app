@@ -25,6 +25,12 @@ if (cids.length) {
   table('Leads by campaign (campaign | status | reason | count)', await q(`SELECT campaign_id, status, reason, COUNT(*) n FROM outreach WHERE campaign_id IN (${IN}) AND updated_at >= ${SINCE} GROUP BY 1, 2, 3 ORDER BY 1, n DESC`));
   table('Site builder of the forms tried (campaign | builder | result | count)', await q(`SELECT o.campaign_id, COALESCE(l.platform, '?') p, o.status, COUNT(*) n FROM outreach o JOIN leads l ON l.id = o.lead_id
     WHERE o.campaign_id IN (${IN}) AND o.updated_at >= ${SINCE} AND o.attempt_at IS NOT NULL GROUP BY 1, 2, 3 ORDER BY 1, n DESC LIMIT 60`));
+  // Leads two campaigns share: what the other campaign already knew about each lead this one tried or has waiting.
+  table('Same lead in another campaign (campaign | this result | other campaign | its result | its reason | done before this try | count)', await q(`SELECT o.campaign_id, CASE WHEN o.sent_at IS NOT NULL THEN 'sent' WHEN o.attempt_at IS NOT NULL THEN 'tried, not sent' ELSE o.status END AS st, x.campaign_id AS xc, x.status AS xs, x.reason AS xr,
+    CASE WHEN o.attempt_at IS NULL THEN '-' WHEN x.updated_at < o.attempt_at THEN 'yes' ELSE 'no' END AS bf, COUNT(*) n
+    FROM outreach o LEFT JOIN outreach x ON x.lead_id = o.lead_id AND x.campaign_id != o.campaign_id WHERE o.campaign_id = (SELECT MAX(id) FROM campaigns WHERE id IN (${IN})) GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY n DESC LIMIT 50`));
+  table('Same message and profiles? (campaign | created | subject length | variants | variant lengths | profiles in variants)', (await q(`SELECT c.id, c.created_at, LENGTH(c.subject) sl, (SELECT COUNT(*) FROM campaign_variants v WHERE v.campaign_id = c.id) vn, (SELECT GROUP_CONCAT(LENGTH(v.message)) FROM campaign_variants v WHERE v.campaign_id = c.id) vl,
+    (SELECT COUNT(DISTINCT m.message) FROM campaigns m WHERE m.id IN (${IN})) dm, (SELECT COUNT(DISTINCT m.extra_senders) FROM campaigns m WHERE m.id IN (${IN})) ds FROM campaigns c WHERE c.id IN (${IN})`)).map(r => ({ ...r, created_at: new Date(r.created_at).toISOString() })));
   const ev = {};
   for (const r of await q(`SELECT campaign_id, reason, evidence FROM outreach WHERE campaign_id IN (${IN}) AND updated_at >= ${SINCE} AND sent_at IS NULL AND evidence IS NOT NULL`)) { const k = `${r.campaign_id} | ${r.reason} | ${mask(r.evidence)}`; ev[k] = (ev[k] || 0) + 1; }
   table('What the sites said (campaign | reason | message | count, 3+ only)', Object.entries(ev).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, n]) => ({ k, n })));
