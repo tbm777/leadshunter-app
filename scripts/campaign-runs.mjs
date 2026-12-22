@@ -51,6 +51,14 @@ if (cids.length) {
     SELECT x.search_id s, COUNT(*) n, MIN(pos) a, MAX(pos) b FROM x WHERE x.status = 2 AND NOT EXISTS (SELECT 1 FROM outreach o WHERE o.lead_id = x.id) GROUP BY 1`));
   table('Newest campaign, by the search its leads came from (search | state | leads | first position | last position)', await q(`WITH x AS (SELECT id, search_id, ROW_NUMBER() OVER (PARTITION BY search_id ORDER BY id) pos FROM leads WHERE search_id IN (SELECT DISTINCT l.search_id FROM outreach o JOIN leads l ON l.id = o.lead_id WHERE o.campaign_id = ${NEW}))
     SELECT x.search_id s, CASE WHEN o.attempt_at IS NULL THEN o.status || ', not tried' WHEN o.sent_at IS NULL THEN 'tried, not sent' ELSE 'sent' END st, COUNT(*) n, MIN(pos) a, MAX(pos) b FROM outreach o JOIN x ON x.id = o.lead_id WHERE o.campaign_id = ${NEW} GROUP BY 1, 2 ORDER BY 1, 3 DESC`));
+  // Does a run get worse as it goes on? Results by the minute they came in, for runs of 20+ forms.
+  const mins = {}; for (const r of await q(`SELECT o.job_id j, o.status st, o.reason r, o.updated_at - s.started_at ms, o.updated_at - o.attempt_at took, o.evidence e, l.form_url IS NOT NULL u, l.platform p FROM outreach o JOIN searches s ON s.id = o.job_id JOIN leads l ON l.id = o.lead_id WHERE o.campaign_id IN (${IN}) AND o.attempt_at >= ${SINCE} AND o.attempt_at >= s.started_at AND s.checked >= 20`)) (mins[r.j] ||= []).push(r);
+  for (const [j, rs] of Object.entries(mins)) {
+    const by = {}; for (const r of rs) { const k = Math.floor(r.ms / 12e4) * 2, x = (by[k] ||= { n: 0, ok: 0, noform: 0, slow: 0, spam: 0, other: 0 }); x.n++; x[['sent', 'submitted'].includes(r.st) ? 'ok' : r.r === 'no-form' ? 'noform' : r.r === 'site-too-slow' ? 'slow' : r.r === 'blocked-by-spam-check' ? 'spam' : 'other']++; }
+    table(`Run ${j} by minute (minute | forms | went out | no form | too slow | spam filter | other)`, Object.entries(by).sort((a, b) => a[0] - b[0]).map(([k, v]) => ({ k, ...v })));
+    const nf = {}; for (const r of rs) if (['no-form', 'site-too-slow'].includes(r.r)) { const k = `${r.r} | ${r.u ? 'form page known' : 'form page not known'} | ${r.p || '?'} | ${Math.round(r.took / 5000) * 5}s | ${mask(r.e)}`; nf[k] = (nf[k] || 0) + 1; }
+    table(`Run ${j}: no form and too slow (reason | form page | builder | time taken | note | count)`, Object.entries(nf).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ k, n })));
+  }
   const ev = {};
   for (const r of await q(`SELECT campaign_id, reason, evidence FROM outreach WHERE campaign_id IN (${IN}) AND updated_at >= ${SINCE} AND sent_at IS NULL AND evidence IS NOT NULL`)) { const k = `${r.campaign_id} | ${r.reason} | ${mask(r.evidence)}`; ev[k] = (ev[k] || 0) + 1; }
   table('What the sites said (campaign | reason | message | count, 3+ only)', Object.entries(ev).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, n]) => ({ k, n })));
