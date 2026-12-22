@@ -20,7 +20,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
+      - name: Restore the robot's browser
+        if: inputs.report == 'noform'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            ~/.cache/ms-playwright
+          key: playwright-1.48.2-v1
       - run: node scripts/${{ inputs.report == 'runs' && 'campaign-runs' || inputs.report == 'noform' && 'noform-probe' || 'diagnose' }}.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

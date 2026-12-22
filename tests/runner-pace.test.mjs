@@ -13,6 +13,7 @@ import { d1 } from './helpers/d1.mjs';
 import worker from '../src/worker.js';
 import { settleJobs } from '../src/outreach.js';
 import { Pacer, browserSlotsFor, gosomState } from '../runner/lib/pace.mjs';
+import { runLanes } from '../runner/lib/spread.mjs';
 import { requestKind, sendMarks } from '../runner/forms/requests.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), SECRET = 's';
@@ -107,4 +108,20 @@ test('forms left by an ended run are settled through the small in-flight index',
   const o = +db.prepare("INSERT INTO outreach (campaign_id, lead_id, status, job_id, created_at, updated_at) VALUES (77, ?, 'sending', 50, 1, 1)").run(lead).lastInsertRowid;
   await settleJobs(env);
   assert.equal(db.prepare('SELECT status FROM outreach WHERE id = ?').get(o).status, 'queued');
+});
+
+test('spread sending: every form gets one slot, and the run ends with its last form', async () => {
+  for (const n of [1, 3, 8, 25]) {
+    const list = Array.from({ length: n }, (_, i) => i), done = [], gap = 400 / n, t = Date.now();
+    let last = 0;
+    await runLanes(list, { lanes: 8, gap, rand: () => 0.5, tick: 5, work: async i => { done.push(i); last = Date.now(); } });
+    assert.deepEqual(done.sort((a, b) => a - b), Array.from({ length: n }, (_, i) => i));
+    assert.ok(Date.now() - last < 40, `${n} forms: ended ${Date.now() - last} ms after the last one`);   // it used to wait up to 7 more gaps
+    assert.ok(Date.now() - t < 400 + 150);
+  }
+});
+test('spread sending: a stopped run starts nothing more', async () => {
+  let stop = false; const done = [];
+  await runLanes([1, 2, 3, 4, 5, 6], { lanes: 3, gap: 30, rand: () => 0.5, tick: 5, halted: () => stop, work: async i => { done.push(i); if (i === 2) stop = true; } });
+  assert.deepEqual(done, [1, 2]);
 });
