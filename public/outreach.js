@@ -10,7 +10,6 @@ import { render as renderPlain } from './shared/templates/plain.js';
 import { dropZone, folderName, MERGE_MS } from './shared/playbook.js';
 import { SENDER_FALLBACKS, OTHER_FIELDS, engineProfile, localizeProfile } from './shared/fallbacks.js';
 import { normPhone, normEmail, splitName, senderErrors, parseEmailList } from './shared/senders.js';
-import { ringSegs, arcPath, ptClock, addSample, evenPace } from './shared/deck.js';
 
 let A;                       // helpers from app.js
 const OS = { loaded: false, senders: [], avatars: [], campaigns: [], manual: 0 };
@@ -48,7 +47,10 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const hourLbl = h => h === 0 || h === 24 ? '12am' : h === 12 ? '12pm' : h < 12 ? `${h}am` : `${h - 12}pm`;
 function daysLbl(w) {
   if (w === '0123456') return 'Every day'; if (w === '12345') return 'Mon–Fri';
-  return [...w].map(d => DAYS[+d]).join(', ');
+  // Days in a row read as a range, also across the weekend: Sun–Thu, Fri–Mon.
+  const on = [...w].map(Number), first = on.filter(d => !on.includes((d + 6) % 7));
+  if (on.length > 2 && first.length === 1) return `${DAYS[first[0]]}–${DAYS[(first[0] + on.length - 1) % 7]}`;
+  return on.map(d => DAYS[d]).join(', ');
 }
 const schedLbl = c => `${daysLbl(c.weekdays)}, ${hourLbl(c.window_start)}–${hourLbl(c.window_end)} PT`;
 const contacted = c => c.counts.sent + c.counts.submitted + c.counts.sent_manual;
@@ -79,7 +81,7 @@ function limitPick(key, ids, val) {
   return `<div class="dlbox" data-dl="${key}"><div class="dlrow">
     <div class="acseg" role="radiogroup" aria-label="Daily limit"><label class="${auto ? 'on' : ''}"><input type="radio" name="dl-${key}" value="auto" ${auto ? 'checked' : ''}>Automatic</label><label class="${auto ? '' : 'on'}"><input type="radio" name="dl-${key}" value="custom" ${auto ? '' : 'checked'}>Custom</label></div>
     <span class="dlin" ${auto ? 'hidden' : ''}><input class="input num" type="number" min="1" max="10000" id="dl-${key}-n" value="${auto ? a : +val}" ${auto ? 'disabled' : ''} aria-label="Forms a day"><small>forms a day</small></span></div>
-    <span class="help dlwhy">Automatic is <b class="num" data-dlauto="${key}">${A.fmt(a)}</b> a day: <span data-dlwhy="${key}">${A.esc(capLbl(ids))}</span>. Change a profile’s limit on Sender profiles.</span></div>`;
+    <span class="help dlwhy">Automatic is <b class="num" data-dlauto="${key}">${A.fmt(a)}</b> a day: <span data-dlwhy="${key}">${A.esc(capLbl(ids))}</span>.</span></div>`;
 }
 const limitVal = key => (A.$(`[name="dl-${key}"][value="custom"]`)?.checked ? Math.max(1, +A.$(`#dl-${key}-n`).value || 1) : 0);
 function limitRefresh(key, ids) { const a = A.$(`[data-dlauto="${key}"]`), w = A.$(`[data-dlwhy="${key}"]`); if (a) a.textContent = A.fmt(autoCap(ids)); if (w) w.textContent = capLbl(ids);
@@ -122,7 +124,7 @@ function upsertCampaign(c) { const i = OS.campaigns.findIndex(x => x.id === c.id
 /* ------------------------------------------------------------------ campaigns list */
 /** Tool-wide sending limit: the daily cap across all campaigns. */
 function alertsHTML() {
-  const al = (OS.alerts || []).filter(a => !dismissedAlert(a.key));
+  const al = (OS.alerts || []).filter(a => a.key !== 'manual' && !dismissedAlert(a.key));   // the menu already counts the Manual queue
   if (!al.length) return '';
   return `<div class="alerts">${al.map(a => `<div class="alert ${a.level}">${A.ic('alert', 15)}<span>${A.esc(a.text)}</span>${a.href && a.href !== '#campaigns' ? `<a class="linkbtn" href="${a.href}">Open</a>` : ''}<button class="iconbtn sm" data-alertx="${A.esc(a.key)}" aria-label="Dismiss">${A.ic('x', 13)}</button></div>`).join('')}</div>`;
 }
@@ -133,15 +135,6 @@ document.addEventListener('click', (e) => {
   x.closest('.alert')?.remove();
   if (A && A.renderNav) { const v = A.currentView(); A.renderNav(A.NAV_ACTIVE[v] || v); }
 });
-function limitsBar() {
-  const L = OS.limits; if (!L) return '';
-  const pct = Math.min(100, Math.round(L.tool.today / Math.max(1, L.tool.cap) * 100));
-  const busy = L.senders.filter(x => x.today).map(x => { const sd = OS.senders.find(y => y.id === x.id); return sd ? `<span class="lim-chip"><b>${A.esc(sd.label)}</b><span>${A.fmt(x.today)} of ${A.fmt(x.cap)} today</span></span>` : ''; }).filter(Boolean);
-  return `<div class="limbar">
-    <div class="lim-main"><span class="lim-ic">${A.ic('shield', 15)}</span><div><b>All campaigns today</b><span><span class="num">${A.fmt(L.tool.today)}</span> of <span class="num">${A.fmt(L.tool.cap)}</span> forms</span></div><div class="lim-meter"><i style="width:${pct}%"></i></div></div>
-    <div class="lim-side">${busy.slice(0, 4).join('')}<button class="btn sm ghost" data-o="limitsedit">Change</button></div>
-  </div>`;
-}
 function limitsModal() {
   const L = OS.limits;
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Daily limit for all campaigns" style="max-width:480px">
@@ -154,15 +147,10 @@ function limitsModal() {
 function campaignsView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'campaigns' && A.render()); return loading(); }
   const cs = OS.campaigns;
-  const today = cs.reduce((a, c) => a + c.today, 0), all = cs.reduce((a, c) => a + contacted(c), 0), queued = cs.reduce((a, c) => a + c.counts.queued, 0);
-  return `<div class="head"><div><h1>Campaigns</h1></div>
+  return `<div class="head"><div><h1>Campaigns</h1>${cs.length && OS.limits ? `<p><b class="num">${A.fmt(OS.limits.tool.today)}</b> of ${A.fmt(OS.limits.tool.cap)} forms sent today <button class="linkbtn" data-o="limitsedit">Change limit</button></p>` : ''}</div>
     <div class="row"><button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button></div></div>
   ${!OS.senders.length ? `<div class="note">${A.ic('alert')}<div><b>Start with a sender profile.</b> Forms ask for your name, email and phone, so the campaign needs them before it can send. <button class="linkbtn" data-o="newsender">Create sender profile</button></div></div>` : ''}
-  ${cs.length ? `<div class="card ministats ostats">
-    <div><span>Sent today</span><b class="num">${A.fmt(today)}${OS.limits ? ` <small>/ ${A.fmt(OS.limits.tool.cap)}</small>` : ''}</b></div><div><span>Sent all time</span><b class="num">${A.fmt(all)}</b></div>
-    <div><span>Queued</span><b class="num">${A.fmt(queued)}</b></div><a href="#manual" class="${OS.manual ? 'hot' : ''}"><span>Needs you</span><b class="num">${A.fmt(OS.manual)}</b></a></div>
-  ${alertsHTML()}
-  ${limitsBar()}
+  ${cs.length ? `${alertsHTML()}
   <div class="card camps">${cs.map(campRow).join('')}</div>` : emptyCampaigns()}`;
 }
 function campRow(c) {
@@ -170,8 +158,8 @@ function campRow(c) {
   const seg = (v, col) => v ? `<i style="width:${(v / Math.max(1, tot) * 100).toFixed(2)}%;background:${col}"></i>` : '';
   const live = jobActive(c.job);
   return `<a class="camp" href="#campaign/${c.id}">
-    <div><h4>${A.esc(c.name)}</h4><div class="meta">${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}${campBiz(c) ? `<span class="cbiz sm"><i class="bizav">${A.esc(bizInitials(bizName(campBiz(c))))}</i>${A.esc(bizName(campBiz(c)))}</span>` : ''}<span>${s ? A.esc(s.label) : '<span style="color:var(--warn)">No sender</span>'}</span>${c.mode === 'manual' ? '<span>You send from the Manual queue</span>' : `<span>${A.fmt(campCap(c))}/day</span><span>${schedLbl(c)}</span>`}</div></div>
-    <div class="prog"><div class="t"><span><b class="num" style="color:var(--ink)">${A.fmt(done)}</b> of ${A.fmt(tot)} contacted</span>${n.manual ? `<span style="color:var(--manual)">${A.fmt(n.manual)} need you</span>` : ''}</div>
+    <div><h4>${A.esc(c.name)}</h4><div class="meta">${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}<span>${s ? A.esc(campBiz(c) ? bizName(campBiz(c)) : s.label) : '<span style="color:var(--warn)">No sender</span>'}</span></div></div>
+    <div class="prog"><div class="t"><span>${tot ? `<b class="num" style="color:var(--ink)">${A.fmt(done)}</b> of ${A.fmt(tot)} contacted` : 'No leads yet'}</span>${n.manual ? `<span style="color:var(--manual)">${A.fmt(n.manual)} need you</span>` : ''}</div>
       <div class="seg">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(n.failed + n.skipped, 'var(--bad)')}${seg(n.sending, 'var(--warn)')}</div></div>
     <div class="ctoday">${live ? `<span class="okline" style="color:var(--warn)"><span class="spin"></span>${c.job.mode === 'test' ? 'Testing' : 'Sending'} ${c.job.done}/${c.job.total}</span>` : `<b class="num">${A.fmt(c.today)}</b><span> / ${A.fmt(campCap(c))} today</span>`}</div></a>`;
 }
@@ -182,7 +170,7 @@ function emptyCampaigns() {
     <div class="row" style="justify-content:center;padding:0 0 28px">${OS.senders.length ? `<button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button>` : `<button class="btn primary" data-o="newsender">${A.ic('plus')}Create sender profile</button>`}</div></div>`;
 }
 /** Spread (the default): small runs at irregular times through the sending hours. Fast: everything at once. */
-const PACE_HELP = { spread: 'Recommended. Forms go out in small runs at irregular times, every 20 to 60 minutes, businesses that are open right now first (East before West), and the sender profiles take turns. A lead that another campaign of the same business reached in the last 7 days waits; your businesses don’t hold each other up. What’s ready today finishes before the window closes, so the traffic looks like people filling forms.', fast: 'The day’s forms go out right away, many robots at once. Bursts like this are more likely to be blocked by spam filters.' };
+const PACE_HELP = { spread: 'Recommended. Small runs at irregular times through your sending hours, open businesses first.', fast: 'Everything at once. Spam filters block bursts more often.' };
 /** Plain-English plan for "Spread through the day", from the same rules as src/pacing.js (planRun). */
 function spreadPlan(limit, startH, endH) {
   const span = endH - startH;
@@ -338,18 +326,19 @@ function campaignView(arg) {
   if (!c) { A.api('GET', `/api/campaigns/${id}`).then(r => { upsertCampaign(r.campaign); A.render(); }).catch(() => { location.hash = '#campaigns'; }); return loading(); }
   const P = cp(id);
   return `<div class="chead">
-      <div><a class="back" href="#campaigns">${A.ic('back', 14)}Campaigns</a>${campBiz(c) ? `<div class="cbiz"><i class="bizav">${A.esc(bizInitials(bizName(campBiz(c))))}</i>${A.esc(bizName(campBiz(c)))}</div>` : ''}<h1>${A.esc(c.name)}</h1><div class="meta">${cmeta(c)}</div></div>
+      <div><a class="back" href="#campaigns">${A.ic('back', 14)}Campaigns</a><h1>${A.esc(c.name)}</h1><div class="meta">${cmeta(c)}</div></div>
       <div class="row" id="c-actions">${actionsHTML(c)}</div></div>
     <div id="c-banner">${bannerHTML(c)}</div>
     ${senderGone(c) ? `<div class="jbanner bad">${A.ic('alert', 16)}<div><b>This campaign’s sender profile was removed</b><span>It won’t send until you pick a profile. Choose a business and profile in Settings.</span></div><button class="btn sm" data-ctab="settings">Open Settings</button></div>` : ''}
     ${c.status === 'draft' ? `<div id="c-ready">${readyHTML(c)}</div>` : ''}
     <div id="c-over">${overviewHTML(c)}</div>
-    <div class="ctabs" role="tablist">${[['message', c.steps && c.steps.length ? `Message <span class="n num">${c.steps.length + 1} steps</span>` : 'Message'], ['leads', 'Leads', c.counts.total], ['settings', 'Settings']].map(([k, l, n]) => `<button role="tab" aria-selected="${P.tab === k}" class="${P.tab === k ? 'on' : ''}" data-ctab="${k}">${l}${n != null ? ` <span class="n num">${A.fmt(n)}</span>` : ''}</button>`).join('')}</div>
+    <div class="ctabs" role="tablist">${[['leads', 'Leads', c.counts.total], ['message', c.steps && c.steps.length ? `Message <span class="n num">${c.steps.length + 1} steps</span>` : 'Message'], ['settings', 'Settings']].map(([k, l, n]) => `<button role="tab" aria-selected="${P.tab === k}" class="${P.tab === k ? 'on' : ''}" data-ctab="${k}">${l}${n != null ? ` <span class="n num">${A.fmt(n)}</span>` : ''}</button>`).join('')}</div>
     <div id="c-tab">${tabHTML(c)}</div>`;
 }
 function cmeta(c) {
-  const who = senderNames(c);
-  return `${cpill(c)}${c.mode === 'manual' ? modePill(c) : ''}${scheduled(c) ? `<span style="color:var(--info);font-weight:550">${startLbl(c)}</span>` : ''}<span>${who.length ? `Sends as ${A.esc(who.length > 2 ? `${who[0]} +${who.length - 1} more` : who.join(', '))}` : 'No sender yet'}${(c.variants || []).length ? ` · ${1 + c.variants.length} variants` : ''}</span>${c.mode === 'manual' ? '' : `<span>${A.esc(schedLbl(c))}</span>`}`;
+  const who = senderNames(c), n = campSenderIds(c).filter(id => OS.senders.some(x => x.id === id)).length, biz = campBiz(c) ? bizName(campBiz(c)) : '';
+  const from = !who.length ? 'No sender yet' : n < 2 ? who[0] : `${A.fmt(n)} ${biz ? `${biz} ` : ''}profiles`;
+  return `${cpill(c)}${c.mode === 'manual' ? modePill(c) : ''}<span>${A.esc(from)}</span>${c.mode === 'manual' ? '' : `<span>${A.esc(schedLbl(c))}</span>`}`;
 }
 function actionsHTML(c) {
   // Done: offer the next useful step, not a Pause or Resume that would do nothing.
@@ -372,57 +361,39 @@ const CMENU = { open: false };
 async function loadToday(id) {
   try { cp(id).today = await A.api('GET', `/api/campaigns/${id}/today`); } catch { return; }
   const c = OS.campaigns.find(x => x.id === id), el = A.$('#c-over');
-  if (c && el && +A.currentArg() === id) { el.innerHTML = overviewHTML(c); const bn = A.$('#c-banner'); if (bn) bn.innerHTML = bannerHTML(c); }
+  if (c && el && +A.currentArg() === id) { el.innerHTML = overviewHTML(c); }
 }
-/** The campaign at a glance, as a dashboard: the status of every lead around a core ring, today's sending on
- *  the right, and below them today's pace, each profile's load and how each variant does. Everything comes from what the
- *  page already loads (the campaign, its Today numbers): the deck adds no request and no database read. */
+/** The campaign at a glance, in one card: what it's doing now, how far it is, and today. Everything comes from what the page
+ *  already loads (the campaign and its Today numbers), so it adds no request and no database read. */
 function overviewHTML(c) {
-  const n = c.counts, tot = n.total || 0;
-  if (!tot && c.status === 'draft') return '';   // the setup card covers a new campaign
-  const T = cp(c.id).today, auto = (c.mode || 'auto') !== 'manual';
-  const row2 = [auto && T && c.status !== 'draft' ? paceHTML(c, T) : '', auto && T && (T.senders || []).length ? profilesHTML(T) : ''].filter(Boolean);
-  const vars = variantsHTML(c);
-  return `<section class="deck" aria-label="Campaign dashboard">
-    <div class="dk-row1">${teleHTML(c)}${coreHTML(c)}${coverSide(c)}</div>
-    ${row2.length ? `<div class="dk-row2 ${row2.length === 1 ? 'one' : ''}">${row2.join('')}</div>` : ''}
-    ${vars}</section>`;
+  const n = c.counts, tot = n.total || 0, f = A.fmt;
+  if (!tot) return '';   // the setup card or the Leads tab says what to do next
+  const T = cp(c.id).today, auto = (c.mode || 'auto') !== 'manual', done = contacted(c), bad = n.failed + n.skipped, waiting = n.queued + n.sending;
+  const seg = (v, col) => (v ? `<i style="width:${(v / tot * 100).toFixed(2)}%;background:${col}"></i>` : '');
+  const fig = (l, v, note = '', col = '') => `<div class="cs-f">${`<span>${col ? `<i style="background:${col}"></i>` : ''}${l}</span>`}<b class="num">${v}</b>${note ? `<small>${note}</small>` : ''}</div>`;
+  const cap = T ? T.daily_limit : campCap(c), sending = T && c.status === 'active' && T.queued && T.finish;
+  return `<section class="card csum" aria-label="Campaign summary">${nowHTML(c)}
+    <div class="cs-bar" role="img" aria-label="${A.esc(`${f(done)} of ${f(tot)} leads contacted`)}">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(bad, 'var(--bad)')}</div>
+    <div class="cs-figs">
+      ${fig('Contacted', f(done), n.submitted ? `<button class="linkbtn muted" data-o="reviewnoconf">${f(n.submitted)} unconfirmed</button>` : `${pctOf(done, tot)}% of ${f(tot)}`, 'var(--ok)')}
+      ${auto ? fig('Waiting', f(waiting), sending ? `Done by ${doneByLbl(T.finish + (T.window_end || 24) * 36e5).replace(/, \d+:\d+.*$/, '')}` : n.scheduled ? `${f(n.scheduled)} follow-up${n.scheduled === 1 ? '' : 's'} planned` : '', 'var(--line-2, var(--line))') : ''}
+      ${fig('Need you', f(n.manual), n.manual && c.status === 'active' ? '<a class="linkbtn muted" href="#manual" data-o="toqueue">Open queue</a>' : '', 'var(--manual)')}
+      ${bad ? fig('Skipped or failed', f(bad), '', 'var(--bad)') : ''}
+      ${auto ? fig('Sent today', `${f(c.today)}<em> of ${f(cap)}</em>`, '<button class="linkbtn muted" data-o="limitsinfo">Daily limits</button>') : fig('Sent today', f(c.today))}
+    </div></section>`;
 }
 const pctOf = (v, tot) => tot ? Math.round(v / tot * 100) : 0;
-const dkHead = (k, extra = '') => `<div class="dk-h"><span class="dk-k">${k}</span>${extra}</div>`;
-/** Left: where every lead stands, one row each. */
-function teleHTML(c) {
-  const n = c.counts, tot = n.total || 0, f = A.fmt, done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending;
-  const kpi = (col, label, v, extra = '') => `<div class="dk-kpi" style="--c:${col}"><div class="dk-kt"><span class="dk-kl"><i></i>${label}</span><b class="num">${f(v)}</b><em class="num">${pctOf(v, tot)}%</em></div>
-    <div class="dk-kb"><i style="width:${tot ? Math.max(v ? 1.5 : 0, v / tot * 100).toFixed(1) : 0}%"></i></div>${extra ? `<div class="dk-kx">${extra}</div>` : ''}</div>`;
-  return `<div class="dk-panel dk-tele">${dkHead('Lead status', `<span class="dk-sub num">${f(tot)} total</span>`)}
-    ${kpi('var(--ok)', 'Contacted', done, n.submitted ? `<button class="linkbtn muted cov-x" data-o="reviewnoconf">${f(n.submitted)} unconfirmed · Review</button>` : '')}
-    ${kpi('var(--manual)', 'Need you', n.manual, n.manual && c.status === 'active' ? `<a class="linkbtn muted cov-x" href="#manual" data-o="toqueue">Open queue</a>` : '')}
-    ${kpi('var(--info)', 'Queued', queued)}
-    ${kpi('var(--bad)', 'Skipped or failed', bad)}
-    ${(c.steps || []).length ? kpi('var(--accent)', 'Replied', n.replied || 0, n.scheduled ? `<span class="cov-x">${f(n.scheduled)} follow-up${n.scheduled === 1 ? '' : 's'} scheduled</span>` : '') : ''}</div>`;
-}
-/** Centre: the core ring. Its outer band splits every lead by status; the number in the middle is the share contacted. */
-function coreHTML(c) {
-  const n = c.counts, tot = n.total || 0, f = A.fmt, done = contacted(c), bad = n.failed + n.skipped, queued = n.queued + n.sending;
-  const R = 84, circ = 2 * Math.PI * R;
-  const parts = [[done, 'var(--ok)'], [n.manual, 'var(--manual)'], [queued, 'var(--info)'], [bad, 'var(--bad)']];
-  const segs = ringSegs(parts.map(p => p[0]), circ, 3);
-  const arcs = segs.map((s, i) => s.len ? `<circle class="dk-seg" cx="120" cy="120" r="${R}" style="color:${parts[i][1]}" stroke="currentColor" stroke-dasharray="${s.len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-s.off).toFixed(2)}"/>` : '').join('');
-  const live = jobActive(c.job), sending = c.status === 'active' && !finished(c) && (live || (cp(c.id).today || {}).in_window);
-  const state = finished(c) ? 'Finished' : live ? (c.job.mode === 'test' ? 'Test run' : 'Sending now') : scheduled(c) ? 'Scheduled' : c.status === 'active' ? (sending ? 'Live' : 'Waiting for sending hours') : CSTATUS[c.status][0];
-  const label = tot ? `${pctOf(done, tot)}% of leads contacted: ${f(done)} of ${f(tot)}` : 'No leads yet';
-  return `<div class="dk-panel dk-core ${sending ? 'is-live' : ''}">
-    <div class="dk-ringwrap" role="img" aria-label="${A.esc(label)}">
-      <svg class="dk-ring" viewBox="0 0 240 240" aria-hidden="true">
-        <circle class="dk-ticks" cx="120" cy="120" r="108" stroke-dasharray="1.2 10.11"/>
-        <g transform="rotate(-90 120 120)"><circle class="dk-track" cx="120" cy="120" r="${R}"/>${arcs}</g>
-        <circle class="dk-inner" cx="120" cy="120" r="72"/>
-      </svg>
-      <div class="dk-mid">${tot ? `<b class="dk-pct num">${pctOf(done, tot)}<small>%</small></b><span>contacted</span><em class="num">${f(done)} / ${f(tot)}</em>` : `<b class="dk-pct">0</b><span>No leads yet</span>`}</div>
-    </div>
-    <div class="dk-state"><i></i>${A.esc(state)}</div>
-    ${tot ? '' : `<button class="btn sm" data-o="addleads">${A.ic('plus', 13)}Add leads</button>`}</div>`;
+/** The first line of the summary: what the campaign is doing right now, and the one useful action. */
+function nowHTML(c) {
+  const row = (tone, t, d = '', btn = '') => `<div class="cs-now ${tone}"><i></i><p><b>${t}</b>${d ? ` ${d}` : ''}</p>${btn}</div>`;
+  if (jobActive(c.job)) return '';   // the banner above follows the run
+  if (finished(c)) return row('ok', 'Finished.', 'Every lead has been handled.');
+  if (c.status === 'paused') return row('warn', 'Paused.', 'Nothing goes out until you resume.');
+  if (c.status === 'draft') return row('', 'Not started yet.');
+  if (scheduled(c)) return row('info', `${startLbl(c)}.`);
+  if (c.mode === 'manual') return row('ok', 'Running.', 'You send each form from the Manual queue.');
+  const w = idleOf(c);
+  return w ? row(w.tone, w.t, w.d, w.btn) : '';
 }
 /** When the last waiting leads should be out (the end of that day's sending hours), in your own time: "today 7 AM",
  *  "tomorrow 7 AM" or "Fri, Dec 18, 7 AM". The sending hours are Pacific, so the day can differ from Pacific's. */
@@ -431,95 +402,6 @@ function doneByLbl(at) {
   if (day(at) === day(Date.now())) return `today ${time}`;
   if (day(at) === day(Date.now() + 864e5)) return `tomorrow ${time}`;
   return `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`;
-}
-/** A 270° gauge: the share of a limit used. */
-function gaugeSVG(pct, warn) {
-  const a1 = -135 + 270 * Math.min(1, Math.max(0, pct)), track = arcPath(80, 80, 64, -135, 135);
-  return `<svg class="dk-gauge ${warn ? 'warn' : ''}" viewBox="0 0 160 160" aria-hidden="true"><path class="dk-gt" d="${track}"/><path class="dk-gticks" d="${arcPath(80, 80, 74, -135, 135)}"/>
-    ${pct > 0.004 ? `<path class="dk-gv" d="${arcPath(80, 80, 64, -135, a1)}"/>` : ''}</svg>`;
-}
-/** Right side: what goes out today, the daily limit and how it's set, and when the waiting leads should be done. */
-function coverSide(c) {
-  const T = cp(c.id).today, f = A.fmt;
-  if ((c.mode || 'auto') === 'manual') return `<div class="dk-panel dk-today">${dkHead('Today')}<div class="dk-gaugewrap">${gaugeSVG(0)}<div class="dk-gmid"><b class="num">${f(c.today)}</b><span>sent by you</span></div></div>
-    <p class="cov-note">You send each form from the Manual queue. ${c.counts.manual ? `${f(c.counts.manual)} waiting.` : 'Nothing waiting.'}</p></div>`;
-  const cap = T ? T.daily_limit : campCap(c), sent = c.today, pct = sent / Math.max(1, cap);
-  const auto = !(+c.daily_limit > 0);
-  const note = c.status === 'draft' ? 'Sends once you start the campaign.' : c.status === 'paused' ? 'Paused. Nothing goes out until you resume.'
-    : !T ? '' : T.can_today === 0 ? (T.limit_by === 'campaign' ? 'Today’s limit is reached. More tomorrow.' : T.limit_by === 'tool' ? 'The daily limit for all campaigns is reached.' : 'Its profiles have sent their daily limit.')
-    : !T.in_window ? `${f(T.can_today)} more can go out in the next sending hours.` : `${f(T.can_today)} more can go out today${T.limit_by === 'senders' ? ' (profiles’ limit)' : T.limit_by === 'tool' ? ' (all campaigns limit)' : ''}.`;
-  const when = T && T.queued ? (c.status === 'active' && T.finish ? `Done by <b>${doneByLbl(T.finish + (T.window_end || 24) * 36e5)}</b>` : `About <b>${T.send_days || 1} sending day${(T.send_days || 1) === 1 ? '' : 's'}</b> for ${f(T.queued)} waiting`) : '';
-  return `<div class="dk-panel dk-today">${dkHead('Today', `<span class="dk-sub num">${Math.round(Math.min(1, pct) * 100)}% of limit</span>`)}
-    <div class="dk-gaugewrap" role="img" aria-label="${A.esc(`${f(sent)} of ${f(cap)} sent today`)}">${gaugeSVG(pct, T && T.can_today === 0 && c.status === 'active')}<div class="dk-gmid"><b class="num">${f(sent)}</b><span>of ${f(cap)} sent</span></div></div>
-    ${note ? `<p class="cov-note">${note}</p>` : ''}
-    <div class="cov-rows">
-      <div class="cov-r"><span>Daily limit</span><b class="num">${f(cap)}</b><small>${auto ? `Automatic · ${A.esc(capLbl(campSenderIds(c)))}` : 'Custom'}</small><button class="linkbtn" data-ctab="settings">Change</button></div>
-      ${when ? `<div class="cov-r"><span>Finish</span><b>${when}</b></div>` : ''}
-    </div>
-    <button class="linkbtn muted cov-how" data-o="limitsinfo">How limits work</button></div>`;
-}
-/** Today's pace: sends so far against an even pace through the sending hours (Pacific). The "Sent" line is drawn from
- *  what this screen has seen today, kept in this browser only, so it fills in while the page is open. */
-function paceHTML(c, T) {
-  const { hour, day } = ptClock(), s = c.window_start, e = c.window_end, sent = c.today, f = A.fmt;
-  const key = `lh-pace-${c.id}`;
-  let store = {}; try { store = JSON.parse(localStorage.getItem(key) || '{}'); } catch { /* fresh */ }
-  const pts = addSample(store.day === day ? store.pts : [], hour, sent);
-  try { localStorage.setItem(key, JSON.stringify({ day, pts })); } catch { /* full or blocked: the chart still draws */ }
-  const sendDay = String(c.weekdays || '').includes(String(new Date(`${day}T12:00:00Z`).getUTCDay())) || T.in_window;
-  const target = Math.max(sent, sent + (T.in_window || hour < s ? T.can_today : 0));
-  const x0 = Math.min(s, Math.floor(pts[0]?.[0] ?? s)), x1 = Math.max(e, Math.ceil(hour)), ymax = Math.max(1, target, ...pts.map(p => p[1]));
-  const W = 600, H = 170, P = { l: 6, r: 6, t: 14, b: 4 };
-  const X = h => (P.l + (h - x0) / Math.max(1, x1 - x0) * (W - P.l - P.r)).toFixed(1), Y = v => (H - P.b - v / ymax * (H - P.t - P.b)).toFixed(1);
-  const even = target > 0 && e > s ? `M${X(x0)} ${Y(0)}L${X(s)} ${Y(0)}L${X(e)} ${Y(target)}L${X(x1)} ${Y(target)}` : '';
-  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p[0])} ${Y(p[1])}`).join('');
-  const area = pts.length > 1 ? `${line}L${X(pts[pts.length - 1][0])} ${Y(0)}L${X(pts[0][0])} ${Y(0)}Z` : '';
-  const grid = [0.25, 0.5, 0.75, 1].map(g => `<line x1="0" x2="${W}" y1="${Y(ymax * g)}" y2="${Y(ymax * g)}"/>`).join('');
-  const nowIn = hour >= x0 && hour <= x1, ahead = sent - evenPace(target, s, e, hour);
-  const ticks = []; const step = x1 - x0 > 12 ? 3 : x1 - x0 > 6 ? 2 : 1;
-  for (let h = Math.ceil(x0 / step) * step; h <= x1; h += step) ticks.push(`<span style="left:${(X(h) / W * 100).toFixed(2)}%">${hourLbl(h % 24)}</span>`);
-  const sub = !sendDay ? 'No sending today' : c.status !== 'active' ? 'Not sending' : !T.in_window ? (hour < s ? `Starts ${hourLbl(s)} PT` : 'Sending hours are over') : !target ? 'Limit reached' : ahead >= 0 ? `${f(ahead)} ahead of an even pace` : `${f(-ahead)} behind an even pace`;
-  return `<div class="dk-panel dk-pace">${dkHead('Today’s pace', `<span class="dk-sub">${A.esc(sub)}</span>`)}
-    <div class="dk-chart" role="img" aria-label="${A.esc(`${f(sent)} sent so far today, target ${f(target)} by ${hourLbl(e)} Pacific`)}">
-      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-        <defs><linearGradient id="dkarea" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".35"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
-        <rect class="dk-win" x="${X(s)}" y="0" width="${(X(e) - X(s)).toFixed(1)}" height="${H}"/>
-        <g class="dk-grid">${grid}</g>
-        ${even ? `<path class="dk-even" d="${even}"/>` : ''}
-        ${area ? `<path class="dk-area" d="${area}"/>` : ''}${line ? `<path class="dk-line" d="${line}"/>` : ''}
-        ${nowIn ? `<line class="dk-now" x1="${X(hour)}" x2="${X(hour)}" y1="0" y2="${H}"/>` : ''}
-      </svg>
-      ${nowIn ? `<i class="dk-dot" style="left:${(X(hour) / W * 100).toFixed(2)}%;top:${(Y(sent) / H * 100).toFixed(2)}%"></i>` : ''}
-      <span class="dk-ymax num">${f(ymax)}</span>
-    </div>
-    <div class="dk-axis">${ticks.join('')}</div>
-    <div class="dk-legend"><span class="lg-sent">Sent <b class="num">${f(sent)}</b></span><span class="lg-even">Even pace to <b class="num">${f(target)}</b></span><span class="lg-win">Sending hours ${hourLbl(s)}–${hourLbl(e)} PT</span></div></div>`;
-}
-/** Each sender profile's sends today against its own daily limit: one column per profile. */
-function profilesHTML(T) {
-  const ss = T.senders, full = ss.filter(x => x.sent >= x.cap).length, sent = ss.reduce((a, x) => a + x.sent, 0), cap = ss.reduce((a, x) => a + x.cap, 0), f = A.fmt;
-  const cols = ss.map(x => { const p = Math.min(1, x.sent / Math.max(1, x.cap)); return `<i class="${x.sent >= x.cap ? 'full' : ''}" title="${A.esc(`${x.name}: ${f(x.sent)} of ${f(x.cap)} today`)}"><u style="height:${(p * 100).toFixed(1)}%"></u></i>`; }).join('');
-  return `<div class="dk-panel dk-prof">${dkHead(`Profiles today`, `<span class="dk-sub num">${full ? `${f(full)} of ${f(ss.length)} at their limit` : `${f(ss.length)} profile${ss.length === 1 ? '' : 's'}`}</span>`)}
-    <div class="dk-cols ${ss.length > 24 ? 'dense' : ''}" role="img" aria-label="${A.esc(`${f(ss.length)} profiles sent ${f(sent)} of ${f(cap)} today${full ? `, ${f(full)} at their limit` : ''}`)}">${cols}</div>
-    <div class="dk-legend"><span class="lg-sent">Sent <b class="num">${f(sent)}</b> of ${f(cap)}</span>${full ? '<span class="lg-full">At limit</span>' : ''}<button class="linkbtn muted" data-o="limitsinfo">Each profile</button></div></div>`;
-}
-/** A/B variants: first messages sent and replies, per variant. Only for campaigns with more than one variant. */
-const VAR_SHOWN = 6;   // past this many variants the panel shows the top few and a "Show all" button
-function variantsHTML(c) {
-  const vs = variantsOfC(c); if (vs.length < 2) return '';
-  const S = c.vstats || {}, f = A.fmt, max = Math.max(1, ...vs.map(v => (S[v.variant] || {}).sent || 0));
-  const rate = v => { const st = S[v.variant] || {}; return st.sent ? (st.replied || 0) / st.sent : 0; };
-  const ranked = vs.some(v => (S[v.variant] || {}).sent) && (c.steps || []).length;
-  // With replies to compare, best first (more sent breaks a tie); otherwise A to Z.
-  const list = ranked ? [...vs].sort((x, y) => rate(y) - rate(x) || ((S[y.variant] || {}).sent || 0) - ((S[x.variant] || {}).sent || 0)) : vs;
-  const best = ranked && rate(list[0]) > 0 ? list[0].variant : null;
-  const all = cp(c.id).allVars, many = list.length > VAR_SHOWN, shown = many && !all ? list.slice(0, VAR_SHOWN) : list;
-  const row = v => { const st = S[v.variant] || {}, sent = st.sent || 0, rep = st.replied || 0;
-    return `<div class="dk-var ${best === v.variant ? 'lead' : ''}"><b class="dk-vl">${v.variant}</b><span class="dk-vn" title="${A.esc(v.subject || c.subject || '')}">${A.esc(v.subject || c.subject || 'No subject')}</span>
-      <div class="dk-kb"><i style="width:${(sent / max * 100).toFixed(1)}%"></i></div><span class="num dk-vs">${f(sent)} sent</span><span class="num dk-vr">${sent ? `${f(rep)} repl${rep === 1 ? 'y' : 'ies'} · ${(rep / sent * 100).toFixed(1)}%` : `${f(st.leads || 0)} leads`}</span></div>`; };
-  const sub = best ? `Variant ${best} leads on replies` : `${vs.length} variants`;
-  const more = many ? `<button class="linkbtn muted dk-varmore" data-o="varsall">${all ? 'Show fewer' : `Show all ${vs.length} variants`}</button>` : '';
-  return `<div class="dk-panel dk-vars">${dkHead(many && !all ? `Variants <span class="dk-kn">${ranked ? 'top' : 'first'} ${VAR_SHOWN} of ${vs.length}</span>` : 'Variants', `<span class="dk-sub">${sub}</span>`)}<div class="dk-varlist">${shown.map(row).join('')}</div>${more}</div>`;
 }
 function limitsInfoModal() {
   const c = curCampaign(), T = c && cp(c.id).today, f = A.fmt;
@@ -545,26 +427,23 @@ function readyHTML(c) {
   return `<div class="card rdy2"><div class="rdy2-h"><div><b>${done === 3 ? 'Ready to go' : 'Set up your campaign'}</b><span>${done === 3 ? 'Try a test run first: it fills real forms without sending.' : `${done} of 3 done`}</span></div><div class="rdy2-bar"><i style="width:${done / 3 * 100}%"></i></div></div>
     <div class="rdy2-steps">${steps.map(([ok, t, sub, act, lbl], i) => `<button class="rdy2-s ${ok ? 'ok' : ''} ${i === next ? 'next' : ''}" ${act}><i>${ok ? A.ic('check', 13) : i + 1}</i><span><b>${t}</b><small>${A.esc(sub)}</small></span>${ok ? '' : `<em>${lbl} ${A.ic('arrow', 12)}</em>`}</button>`).join('')}</div></div>`;
 }
-/** A running campaign with no form going out: why, and when the next ones go. Empty while it's sending. */
-function idleHTML(c) {
-  if (c.status !== 'active' || (c.mode || 'auto') === 'manual' || finished(c) || scheduled(c) || jobActive(c.job) || senderGone(c)) return '';
-  const T = cp(c.id).today, f = A.fmt; if (!T) return '';
-  const say = (t, d, btn = '') => `<div class="jbanner idle">${A.ic('clock', 16)}<div><b>${t}</b><span>${d}</span></div>${btn}</div>`;
-  if (!c.counts.queued) return '';   // only follow-ups are left: the dashboard shows when they're due
-  if (T.can_today === 0) return say('Not sending: today’s limit is reached', T.limit_by === 'campaign' ? `${f(T.campaign_sent)} went out today and the daily limit is ${f(T.daily_limit)}. It starts again ${nextWindowLbl(c, true)}.` : T.limit_by === 'tool' ? `All campaigns together have sent ${f(T.tool.sent)} of ${f(T.tool.cap)} forms today. It starts again ${nextWindowLbl(c, true)}.` : `Its sender profiles have sent all they may today. It starts again ${nextWindowLbl(c, true)}.`);
-  if (!inWindowNow(c)) return say(`Not sending: outside its sending hours`, `It sends ${schedLbl(c)}. The next forms go out ${nextWindowLbl(c)}.`, '<button class="btn sm" data-o="sendnow">Send now anyway</button>');
-  if (T.ready === 0) return say('Not sending: its waiting leads are in a batch on hold', 'Start that batch in the Leads tab, or add more leads.');
-  if (T.next_at > Date.now()) return say(`Next forms go out around ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' }).format(new Date(T.next_at + 5 * 6e4))} PT`, 'Forms go out in small runs through the day, so short waits are normal.');
-  return say('Starting soon', 'The app checks for forms to send every 10 minutes.');
+/** A running campaign with no form going out: why, and when the next ones go. */
+function idleOf(c) {
+  const T = cp(c.id).today, f = A.fmt; if (!T || senderGone(c) || !c.counts.queued) return null;
+  const again = `Starts again ${nextWindowLbl(c, true)}.`;
+  if (T.can_today === 0) return { tone: '', t: 'Done for today.', d: `${T.limit_by === 'campaign' ? `${f(T.campaign_sent)} went out, and the daily limit is ${f(T.daily_limit)}.` : T.limit_by === 'tool' ? 'All your campaigns together reached their daily limit.' : 'Its sender profiles reached their daily limits.'} ${again}`, btn: '' };
+  if (!inWindowNow(c)) return { tone: '', t: 'Outside its sending hours.', d: `Sending starts ${nextWindowLbl(c)}.`, btn: '<button class="btn sm" data-o="sendnow">Send now</button>' };
+  if (T.ready === 0) return { tone: 'warn', t: 'Its waiting leads are in a batch on hold.', d: 'Start the batch in the Leads tab, or add more leads.', btn: '' };
+  if (T.next_at > Date.now()) return { tone: 'ok', t: 'Sending through the day.', d: `Next forms around ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' }).format(new Date(T.next_at + 5 * 6e4))} PT.`, btn: '' };
+  return { tone: 'ok', t: 'Starting soon.', d: 'The next forms go out within 10 minutes.', btn: '' };
 }
 /** Settings can't change under a campaign that's sending: pause it first. */
 const locked = c => c.status === 'active' && !finished(c) && !scheduled(c);
 function bannerHTML(c) {
-  const j = c.job; if (!j) return idleHTML(c);
+  const j = c.job; if (!j) return '';
   const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
   if (jobActive(j)) return `<div class="jbanner live"><span class="spin"></span><div><b>${j.mode === 'test' ? 'Test run' : 'Sending'}: ${A.fmt(j.done)} of ${A.fmt(j.total)}${j.runners > 1 ? ` · ${j.runners} robots at once` : ''}</b><span>${j.status === 'queued' ? 'Starting on GitHub, usually within a minute.' : j.mode === 'test' ? 'Filling forms without sending.' : 'Results appear below as each form is sent.'}</span><div class="bar"><i style="width:${pct}%"></i></div></div>${j.run_url ? `<a class="btn ghost sm" href="${A.esc(j.run_url)}" target="_blank" rel="noopener">Run log ${A.ic('ext', 12)}</a>` : ''}</div>`;
-  if (idleHTML(c) && j.status !== 'failed' && j.mode !== 'test') return idleHTML(c);
-  if (Date.now() - (j.finished_at || 0) > 6 * 3600e3) return idleHTML(c);
+  if (Date.now() - (j.finished_at || 0) > 6 * 3600e3) return '';
   if (j.status === 'failed') return `<div class="jbanner bad">${A.ic('alert', 16)}<div><b>The last run stopped early</b><span>${/stopped responding|did not start|crashed/i.test(j.error || '') ? "Nothing is lost: leads it hadn't reached went back to the queue, and a form that was mid-send is in the Manual queue so you can check it. The rest go out on the next check, within 10 minutes." : A.esc(j.error || 'Unknown error')}</span></div><button class="btn ghost sm" data-o="dismissbanner">Dismiss</button></div>`;
   if (j.mode === 'test' && j.status === 'done') {
     const its = (cp(c.id).items || []).filter(i => i.test_status);
@@ -687,20 +566,16 @@ function checkHTML(subject, message, c) {
 /* message tab */
 function variantTabs(c) {
   const vs = variantsOfC(c), cur = curVar(c), multi = vs.length > 1;
-  const stat = v => {
-    const st = (c.vstats || {})[v.variant];
-    if (st && st.sent) return `${A.fmt(st.sent)} sent · ${A.fmt(st.replied)} ${st.replied === 1 ? 'reply' : 'replies'} (${Math.round(st.replied / st.sent * 100)}%)`;
-    if (multi && st && st.leads) return `${A.fmt(st.leads)} leads · not sent yet`;
-    return multi ? 'Not sent yet' : 'Main message';
-  };
-  return `<div class="vtabs" role="tablist" aria-label="Message variants">${vs.map(v => `<button class="vtab ${v.variant === cur.variant ? 'on' : ''}" role="tab" aria-selected="${v.variant === cur.variant}" data-vtab="${v.variant}"><i>${v.variant}</i><span><b>${A.esc(vWho(c, v))}</b><small>${stat(v)}</small></span></button>`).join('')}
-    ${vs.length < MAX_VARIANTS ? `<button class="vtab add" data-o="addvariant" title="Write another version of the message: leads are split evenly between all versions">${A.ic('plus', 14)}<span><b>Add variant</b><small>${multi ? `${vs.length} of ${MAX_VARIANTS}` : 'A/B test'}</small></span></button>` : ''}</div>`;
+  if (!multi) return '';   // one message: Duplicate starts an A/B test
+  const stat = v => { const st = (c.vstats || {})[v.variant]; return st && st.sent ? `${A.fmt(st.sent)} sent` : ''; };
+  return `<div class="vtabs" role="tablist" aria-label="Message variants">${vs.map(v => `<button class="vtab ${v.variant === cur.variant ? 'on' : ''}" role="tab" aria-selected="${v.variant === cur.variant}" data-vtab="${v.variant}" title="${A.esc(v.subject || c.subject || '')}"><b>${v.variant}</b>${stat(v) ? `<small class="num">${stat(v)}</small>` : ''}</button>`).join('')}
+    ${vs.length < MAX_VARIANTS ? `<button class="vtab add" data-o="addvariant" title="Write another version of the message: leads are split evenly between all versions" aria-label="Add variant">${A.ic('plus', 14)}</button>` : ''}</div>`;
 }
 function messageTab(c) {
   const P = cp(c.id), v = curVar(c), isA = v.variant === 'A', multi = variantsOfC(c).length > 1;
   return `<div class="msgrid">
     <div class="card mcomp"><div class="card-h varhead"><div><h3>Message${multi ? ` ${v.variant}` : ''}</h3></div>
-      <div class="st-head-r"><span class="help" id="m-save"></span>${variantsOfC(c).length < MAX_VARIANTS ? `<button class="btn ghost sm" data-o="dupvariant" title="A new variant that starts as a copy of this one">${A.ic('copy', 13)}Duplicate</button>` : ''}${isA ? '' : `<button class="iconbtn sm st-rm" data-o="rmvariant" title="Remove variant ${v.variant}" aria-label="Remove variant ${v.variant}">${A.ic('trash', 14)}</button>`}</div></div>
+      <div class="st-head-r"><span class="help" id="m-save"></span>${variantsOfC(c).length < MAX_VARIANTS ? `<button class="btn ghost sm" data-o="dupvariant" title="A new variant that starts as a copy of this one">${A.ic('copy', 13)}${multi ? 'Duplicate' : 'Add a variant'}</button>` : ''}${(c.steps || []).length ? '' : `<button class="btn ghost sm" data-o="addstep" title="Another message a few days later, to leads that haven’t replied">${A.ic('plus', 13)}Add a follow-up</button>`}${isA ? '' : `<button class="iconbtn sm st-rm" data-o="rmvariant" title="Remove variant ${v.variant}" aria-label="Remove variant ${v.variant}">${A.ic('trash', 14)}</button>`}</div></div>
       ${variantTabs(c)}
       <div class="mfields">
         <div class="mrow">${isA && sendersOf(c).length > 1
@@ -709,7 +584,7 @@ function messageTab(c) {
         <div class="mrow"><label class="mrow-l" for="m-subj">Subject</label><input class="input mrow-in" id="m-subj" data-msave value="${A.esc(v.subject)}" maxlength="200" placeholder="${isA ? 'Quick question about [Company Name]' : A.esc(c.subject ? `Same as A: ${c.subject}` : 'Same as variant A')}"></div>
       </div>
       <textarea class="input mbody mbare" id="m-body" data-msave maxlength="5000" aria-label="Message" placeholder="Hi [Company Name] team,&#10;&#10;…&#10;&#10;Best,&#10;Your name&#10;Your company">${A.esc(v.message)}</textarea>
-      <div class="mtools">${varbar('tag')}<span class="help num mcount" id="m-count">${v.message.length} characters</span></div>
+      <div class="mtools"><details class="varmore"><summary>Insert a detail, like company name or city</summary>${varbar('tag')}</details><span class="help num mcount" id="m-count">${v.message.length} characters</span></div>
       <div id="m-warn" class="mwarn">${checkHTML(v.subject || c.subject, v.message, c)}</div>
     </div>
     <div class="card pvcard"><div class="card-h"><div class="pvtitle"><h3>Preview</h3><div class="seg-c"><button class="${P.previewMode === 'text' ? 'on' : ''}" data-pvmode="text">Form text</button><button class="${P.previewMode === 'file' ? 'on' : ''}" data-pvmode="file">File</button></div></div>
@@ -819,7 +694,7 @@ function seqBar(c) {
 function sequenceTab(c) {
   const P = cp(c.id); P.step ||= 1;
   if (P.step > 1 && !(c.steps || []).some(x => x.step === P.step)) P.step = 1;
-  return `${seqBar(c)}${P.step === 1 ? messageTab(c) : stepEditor(c, (c.steps || []).find(x => x.step === P.step))}`;
+  return `${(c.steps || []).length ? seqBar(c) : ''}${P.step === 1 ? messageTab(c) : stepEditor(c, (c.steps || []).find(x => x.step === P.step))}`;
 }
 function stepEditor(c, st) {
   const ch = chOf(st.channel), task = st.channel !== 'form', lead = previewLeads(c)[0];
@@ -833,7 +708,7 @@ function stepEditor(c, st) {
         ${showSubj ? `<div class="mrow"><label class="mrow-l" for="st-subj">Subject</label><input class="input mrow-in" id="st-subj" value="${A.esc(st.subject)}" maxlength="200" placeholder="Same as step 1"></div>` : ''}
       </div>
       <textarea class="input mbody mbare${st.channel === 'sms' ? ' sms' : ''}" id="st-body" aria-label="${ch.body}" maxlength="${st.channel === 'sms' ? 480 : 5000}" placeholder="${ch.ph}">${A.esc(st.message)}</textarea>
-      <div class="mtools">${varbar('tag')}
+      <div class="mtools"><details class="varmore"><summary>Insert a detail, like company name or city</summary>${varbar('tag')}</details>
         <span class="mcount"><button class="linkbtn muted" data-o="frombook">${A.ic('playbook', 13)} Use from Playbook</button>${st.channel === 'sms' ? `<span class="help num" id="st-count">${(st.message || '').length} / 160 characters (one text)</span>` : ''}</span></div>
       ${showSubj ? `<div id="st-warn" class="mwarn">${checkHTML(st.subject || c.subject, st.message, c)}</div>` : ''}
     </div>
@@ -875,35 +750,22 @@ function fileOpts(cur) {
 }
 function settingsTab(c) {
   const hours = (sel, from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${hourLbl(h)}</option>`).join('');
-  const auto = c.mode !== 'manual', ids = campSenderIds(c), nProf = ids.filter(id => OS.senders.some(s => s.id === id)).length;
-  // One card per subject, with a short list of the sections beside them to jump to (it sits on top on narrow screens).
-  const card = (id, icon, title, desc, body, cls = '') => `<section class="card scard ${cls}" id="ss-${id}"><div class="scard-h"><span class="scard-ic">${A.ic(icon, 16)}</span><h3>${title}</h3></div><div class="scard-b">${body}</div></section>`;
-  const secs = [['basics', 'Basics'], ['senders', 'Sender profiles'], ['sending', 'Sending'], ...(auto ? [['schedule', 'Schedule']] : []), ['file', 'Attachment'], ['manage', 'Manage']];
-  return `<div class="sset2">
-    <nav class="snav" aria-label="Settings sections">${secs.map(([k, l], i) => `<button type="button" class="${i ? '' : 'on'}" data-sjump="${k}">${l}</button>`).join('')}
-      <div class="snav-save"><span class="help">${locked(c) ? 'Pause to make changes' : 'Changes save automatically'}</span><span class="help" id="s-save"></span></div></nav>
-    <div class="sstack">
-    ${locked(c) ? `<div class="jbanner idle">${A.ic('shield', 16)}<div><b>This campaign is running, so its settings are locked</b><span>Pause it, make your changes, then resume. New settings apply as soon as you resume.</span></div><button class="btn sm primary" data-o="pause">Pause to edit</button></div>` : ''}
-    <div class="sset-lock ${locked(c) ? 'on' : ''}" ${locked(c) ? 'inert' : ''}>
-    ${card('basics', 'edit', 'Basics', 'What you call this campaign. Only you see the name.', `
-      <div class="field"><label for="s-name">Campaign name</label><input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80"></div>`)}
-    ${card('senders', 'senders', 'Sender profiles', `Who the forms come from. ${nProf > 1 ? `Leads are split evenly between the ${nProf} profiles you pick.` : 'Pick more than one to share the leads between them.'}`, `
-      <div id="set-who">${senderPicker(ids, 'settings', cp(c.id).biz)}</div>`)}
-    ${card('sending', 'campaigns', 'Sending', auto ? 'How forms go out and how many a day.' : 'How forms go out.', `
-      <div class="field"><span class="flabel">How it sends</span>${modeOpts(c.mode || 'auto', 'smode')}</div>
-      ${auto ? `<div class="field"><label>Pace${paceTip(c)}</label>${paceOpts(c.pace)}</div>
-      <div class="field"><label>Daily limit</label>${limitPick('settings', ids, c.daily_limit)}</div>` : ''}`)}
-    ${auto ? card('schedule', 'clock', 'Schedule', 'Pacific time. Daily limits reset at midnight.', `
-      <div class="sgrid">
-        <div class="field"><label>Sending hours <span class="flabel-x">Pacific time</span></label><div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select></div></div>
-        <div class="field"><label>Sending days</label><div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
-      </div>`) : ''}
-    ${card('file', 'folder', 'Attachment', 'Only for forms that require a file. Forms that don’t ask for one never get it.', fileOpts(c.file_template))}
+  const auto = c.mode !== 'manual', ids = campSenderIds(c), nProf = ids.filter(id => OS.senders.some(s => s.id === id)).length, lock = locked(c);
+  const row = (label, body, forId = '') => `<div class="set-r">${forId ? `<label for="${forId}">${label}</label>` : `<span class="set-l">${label}</span>`}<div>${body}</div></div>`;
+  const biz = campBiz(c) ? bizName(campBiz(c)) : '';
+  return `<div class="card sets">
+    <div class="set-top">${lock ? `<p><b>Pause the campaign to change its settings.</b> They apply as soon as you resume.</p><button class="btn sm" data-o="pause">Pause to edit</button>` : '<p>Changes save automatically.</p>'}<span class="help" id="s-save"></span></div>
+    <div class="set-b ${lock ? 'off' : ''}" ${lock ? 'inert' : ''}>
+      ${row('Name', `<input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80">`, 's-name')}
+      ${row('Sender profiles', `<details class="set-d" ${nProf ? '' : 'open'}><summary><span>${nProf ? `<b class="num">${A.fmt(nProf)}</b> ${biz ? `${A.esc(biz)} ` : ''}profile${nProf === 1 ? '' : 's'}` : 'None yet'}</span><em>Change</em></summary><div id="set-who">${senderPicker(ids, 'settings', cp(c.id).biz)}</div></details>`)}
+      ${row('Sending', modeOpts(c.mode || 'auto', 'smode'))}
+      ${auto ? `${row(`Pace${paceTip(c)}`, paceOpts(c.pace))}
+      ${row('Daily limit', limitPick('settings', ids, c.daily_limit))}
+      ${row('Hours', `<div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select><span class="help">Pacific</span></div>`)}
+      ${row('Days', `<div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div>`)}` : ''}
+      ${row('Attachment', `${fileOpts(c.file_template)}<span class="help">Only used when a form requires a file.</span>`)}
     </div>
-    ${card('manage', 'dots', 'Manage', 'Copy or remove this campaign.', `
-      <div class="srow"><div><b>Duplicate campaign</b><span>A new draft with the same message, follow-ups, variants, sender profiles and schedule.</span></div><button class="btn" data-o="dupcamp">${A.ic('copy', 14)}Duplicate</button></div>
-      <div class="srow sset-danger"><div><b>Delete campaign</b><span>Removes the campaign and its results. This can’t be undone.</span></div><button class="btn danger-out" data-o="delcamp">${A.ic('trash', 14)}Delete</button></div>`)}
-    </div></div>`;
+    <div class="set-foot"><button class="btn sm" data-o="dupcamp">${A.ic('copy', 13)}Duplicate</button><button class="btn sm danger-out" data-o="delcamp">${A.ic('trash', 13)}Delete campaign</button></div></div>`;
 }
 async function saveSetting(c, patch) {
   const sv = A.$('#s-save'); if (sv) sv.textContent = 'Saving…';
@@ -922,9 +784,9 @@ function refreshCampaignChrome(c) {
 
 /* polling while a run is active */
 async function refreshCampaign(id, { items = true } = {}) {
-  // Results per variant read every lead of the campaign: at most every 10 minutes and after a run, never on each refresh.
-  const P = cp(id), full = !(P.vsAt > Date.now() - 6e5);
-  const r = await A.api('GET', `/api/campaigns/${id}${full ? '' : '?lite=1'}`); const c = r.campaign; upsertCampaign(c); if (full) P.vsAt = Date.now();
+  // Results per variant read every lead of the campaign: only for the Message tab of an A/B campaign, at most every 10 minutes and after a run.
+  const P = cp(id), ab = (OS.campaigns.find(x => x.id === id)?.variants || []).length, full = !!ab && P.tab === 'message' && !(P.vsAt > Date.now() - 6e5);
+  const r = await A.api('GET', `/api/campaigns/${id}${full ? '' : '?lite=1'}`); const c = r.campaign; upsertCampaign(c); if (full) { P.vsAt = Date.now(); const vt = +A.currentArg() === id && document.querySelector('.vtabs'); if (vt) vt.outerHTML = variantTabs(c); }
   const was = P.prevJob;
   P.prevJob = c.job ? { id: c.job.id, status: c.job.status, done: c.job.done } : null;
   if (A.currentView() !== 'campaign' || +A.currentArg() !== id) return c;
@@ -1946,21 +1808,16 @@ const fakePhone = ph => /555[\s.-]?01\d\d\b/.test(String(ph || '').replace(/\D/g
 function sendersView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'senders' && A.render()); return loading(); }
   const total = OS.senders.length;
-  return `<div class="head"><div><h1>Sender profiles</h1></div>
+  return `<div class="head"><div><h1>Sender profiles</h1>${total ? `<p id="sp-stats">${spStatsHTML()}</p>` : ''}</div>
     <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div>
-  ${total ? `<div class="sp-stats" id="sp-stats">${spStatsHTML()}</div>` : ''}
   ${total > 6 ? `<div class="card sp-bar" id="sp-bar">${spBar()}</div>` : ''}
   <div id="sp-list">${spList()}</div><div id="sp-bulk">${spBulk()}</div>`;
 }
-/** The page's numbers: businesses, avatars, emails, today's sends, and phones still to replace. */
+/** The page in one line: how many emails, today's sends, and phones still to replace. */
 function spStatsHTML() {
   const f = A.fmt, L = new Map((OS.limits?.senders || []).map(x => [x.id, x])), ss = OS.senders;
   const today = ss.reduce((n, s) => n + (L.get(s.id)?.today || 0), 0), cap = ss.reduce((n, s) => n + profCap(s), 0), fake = ss.filter(s => fakePhone(s.phone)).length;
-  const avs = (OS.avatars || []).filter(a => bizName(a.business_id)).length, biz = (OS.businesses || []).length;
-  const tile = (v, l, extra = '', attr = '') => `<div class="sps-t" ${attr}><b class="num">${v}</b><span>${l}</span>${extra}</div>`;
-  return tile(f(biz), `business${biz === 1 ? '' : 'es'}`) + tile(f(avs), `avatar${avs === 1 ? '' : 's'}`) + tile(f(ss.length), `email${ss.length === 1 ? '' : 's'}`)
-    + tile(f(today), `of ${f(cap)} forms sent today`, `<i class="sps-bar"><u style="width:${cap ? Math.min(100, today / cap * 100).toFixed(1) : 0}%"></u></i>`)
-    + (fake ? `<button class="sps-t warn" data-o="spfake" title="Show the profiles with a 555-01xx placeholder phone">${`<b class="num">${f(fake)}</b><span>placeholder phone${fake === 1 ? '' : 's'} to replace</span>`}</button>` : '');
+  return `${f(ss.length)} email${ss.length === 1 ? '' : 's'}, ${f(today)} of ${f(cap)} forms sent today.${fake ? ` <button class="linkbtn warn" data-o="spfake" title="Show the profiles with a 555-01xx placeholder phone">${f(fake)} placeholder phone${fake === 1 ? '' : 's'} to replace</button>` : ''}`;
 }
 const spUsedIds = () => new Set(OS.campaigns.filter(c => c.status !== 'archived').flatMap(c => [...campSenderIds(c), ...(c.variants || []).map(v => v.sender_id)]));
 const SP_SHOW = [['all', 'All'], ['used', 'In campaigns'], ['unused', 'Not used'], ['fake', 'Placeholder phone']];
@@ -2017,7 +1874,7 @@ function spList() {
   const out = groups.map(g => {
     const k = String(g.id ?? 'none'), shown = g.items.filter(match), folded = !q && SP.folded.has(k);
     if (q && !shown.length) return '';
-    const avs = g.id != null ? avatarsOf(g.id) : [], allSel = shown.length && shown.every(s => SP.sel.has(s.id)), st = spStats(g.items, used);
+    const avs = g.id != null ? avatarsOf(g.id) : [], allSel = shown.length && shown.every(s => SP.sel.has(s.id));
     // Avatar cards, then the profiles in no avatar as one more card. Opening a card shows its emails under its row.
     const cards = [...avs.map((a, i) => ({ key: `a${a.id}`, a, hue: AV_HUES[i % AV_HUES.length], name: avName(a), all: g.items.filter(s => s.avatar_id === a.id) })),
       { key: `n${k}`, a: null, hue: 'var(--idle)', name: avs.length ? 'Not in an avatar' : 'Profiles', all: g.items.filter(s => !avs.some(a => a.id === s.avatar_id)) }]
@@ -2031,10 +1888,8 @@ function spList() {
           <span class="avc-pic">${c.a ? A.esc(initials(c.a)) : A.ic('senders', 18)}</span>
           <span class="avc-id"><b>${A.esc(c.name)}</b><small>${c.all.length ? `${f(c.all.length)} email${c.all.length === 1 ? '' : 's'}${q ? ` · ${f(c.list.length)} match${c.list.length === 1 ? '' : 'es'}` : ''}` : 'No emails yet'}</small></span>
           <span class="avc-chev">${CHEV}</span></button>
-        ${c.all.length ? `<div class="avc-meter" title="${A.esc(`${f(S.today)} of ${f(S.cap)} forms sent today`)}"><div class="avc-bar"><i style="width:${pct}%"></i></div><span><b class="num">${f(S.today)}</b> of ${f(S.cap)} today</span></div>
-        <div class="avc-tags"><span class="avc-tag ${S.camps ? 'on' : ''}">${S.camps ? `${S.camps} campaign${S.camps === 1 ? '' : 's'}` : 'Not in a campaign'}</span>${S.fake ? `<span class="avc-tag warn" title="Placeholder (555-01xx) or unusable phones to replace">${A.ic('phone', 11)}${f(S.fake)} to replace</span>` : ''}</div>` : `<button class="avc-empty" data-o="avemails" data-aid="${c.a.id}">${A.ic('plus', 13)}Add ${A.esc(c.a.first_name)}’s emails</button>`}
-        <div class="avc-foot">${c.list.length > 1 ? `<button class="linkbtn muted" data-spselgrp="${c.key}" data-bk="${k}">${sel ? 'Clear selection' : `Select ${c.list.length === c.all.length ? 'all' : 'shown'}`}</button>` : '<span></span>'}${acts}</div>
-      </article>${open && c.list.length ? `<div class="avc-panel" style="--avc:${c.hue}"><div class="avc-ph"><b>${A.esc(c.name)}</b><span>${f(c.list.length)} ${c.a ? 'email' : 'profile'}${c.list.length === 1 ? '' : 's'}</span><button class="iconbtn sm" data-avtoggle="${c.key}" aria-label="Close">${A.ic('x', 13)}</button></div>${rowsCard(c.list, `${k}:${c.key}`, c.a ? 'emails' : 'profiles', !!c.a)}</div>` : ''}`;
+        ${c.all.length ? `<div class="avc-meter"><div class="avc-bar"><i style="width:${pct}%"></i></div><span><b class="num">${f(S.today)}</b> of ${f(S.cap)} today${S.camps ? '' : ' · not in a campaign'}</span></div>` : `<button class="avc-empty" data-o="avemails" data-aid="${c.a.id}">${A.ic('plus', 13)}Add ${A.esc(c.a.first_name)}’s emails</button>`}
+      </article>${open && (c.list.length || c.a) ? `<div class="avc-panel" style="--avc:${c.hue}"><div class="avc-ph"><b>${A.esc(c.name)}</b><span>${f(c.list.length)} ${c.a ? 'email' : 'profile'}${c.list.length === 1 ? '' : 's'}</span>${c.list.length > 1 ? `<button class="linkbtn muted" data-spselgrp="${c.key}" data-bk="${k}">${sel ? 'Clear selection' : `Select ${c.list.length === c.all.length ? 'all' : 'shown'}`}</button>` : ''}${acts}<button class="iconbtn sm" data-avtoggle="${c.key}" aria-label="Close">${A.ic('x', 13)}</button></div>${rowsCard(c.list, `${k}:${c.key}`, c.a ? 'emails' : 'profiles', !!c.a)}</div>` : ''}`;
     };
     const menuOpen = SP.menu === k;
     const menu = g.id != null ? `<div class="kebab spk"><button class="iconbtn" data-spmenu="${k}" aria-label="More for ${A.esc(g.name)}" aria-haspopup="menu" aria-expanded="${menuOpen}">${A.ic('dots', 16)}</button>${menuOpen ? `<div class="menu" role="menu">
@@ -2043,12 +1898,11 @@ function spList() {
         ${g.items.length > 1 ? `<button role="menuitem" data-o="editallbiz" data-bid="${g.id}">${A.ic('edit', 14)}Edit all profiles</button>` : ''}
         <button role="menuitem" data-o="renamebiz" data-bid="${g.id}">${A.ic('edit', 14)}Rename business</button>
         <button role="menuitem" class="danger" data-o="delbiz" data-bid="${g.id}">${A.ic('trash', 14)}Delete business</button></div>` : ''}</div>` : '';
-    const pctB = st.cap ? Math.min(100, st.today / st.cap * 100).toFixed(1) : 0;
     return `<section class="bizsec ${folded ? 'folded' : ''}">
     <div class="bizsec-h">
       <button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}" title="${folded ? 'Show' : 'Hide'} ${A.esc(g.name)}"><span class="bizsec-chev">${CHEV}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><h2>${A.esc(g.name)}</h2></button>
-      ${g.items.length ? `<div class="bizsec-stats">${avs.length ? `<span class="bzs"><b class="num">${f(avs.length)}</b> avatar${avs.length === 1 ? '' : 's'}</span>` : ''}<span class="bzs"><b class="num">${f(g.items.length)}</b> email${g.items.length === 1 ? '' : 's'}</span><span class="bzs bzs-day" title="${A.esc(`${f(st.today)} of ${f(st.cap)} forms sent today`)}"><b class="num">${f(st.today)}</b> of ${f(st.cap)} today<i class="bzs-bar"><u style="width:${pctB}%"></u></i></span>${q ? `<span class="bzs"><b class="num">${f(shown.length)}</b> match${shown.length === 1 ? '' : 'es'}</span>` : ''}</div>` : '<div class="bizsec-stats"><span class="bzs">No profiles yet</span></div>'}
-      <div class="bizsec-a">${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}${g.id != null ? `<button class="btn sm primary" data-o="newav" data-bid="${g.id}" title="A person who sends for this business, with as many emails as you like">${A.ic('plus', 13)}Add avatar</button>${menu}` : ''}</div></div>
+      ${g.items.length ? `<div class="bizsec-stats">${avs.length ? `<span class="bzs"><b class="num">${f(avs.length)}</b> avatar${avs.length === 1 ? '' : 's'}</span>` : ''}<span class="bzs"><b class="num">${f(g.items.length)}</b> email${g.items.length === 1 ? '' : 's'}</span>${q ? `<span class="bzs"><b class="num">${f(shown.length)}</b> match${shown.length === 1 ? '' : 'es'}</span>` : ''}</div>` : '<div class="bizsec-stats"><span class="bzs">No profiles yet</span></div>'}
+      <div class="bizsec-a">${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}${g.id != null ? `<button class="btn sm" data-o="newav" data-bid="${g.id}" title="A person who sends for this business, with as many emails as you like">${A.ic('plus', 13)}Add avatar</button>${menu}` : ''}</div></div>
     ${folded ? '' : cards.length ? `<div class="avgrid">${cards.map(card).join('')}</div>` : `<button class="sp-empty" data-o="newav" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} avatar</button>`}</section>`;
   }).join('');
   return out || `<div class="card"><div class="empty"><b>No profiles match these filters</b><button class="linkbtn" data-o="spclear">Clear filters</button></div></div>`;
@@ -2430,8 +2284,6 @@ async function onClick(e) {
     spTickAll(key, ls, !ls.every(l => l.querySelector('input').checked));
     return;
   }
-  const sj = t.closest('[data-sjump]');
-  if (sj) { A.$(`#ss-${sj.dataset.sjump}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); document.querySelectorAll('[data-sjump]').forEach(b => b.classList.toggle('on', b === sj)); return; }
   const spsh = t.closest('[data-spshow]');
   if (spsh) { const [key, v] = spsh.dataset.spshow.split(':'), box = A.$(`[data-spick="${key}"]`); if (box) box.dataset.show = v;
     spsh.parentElement.querySelectorAll('button').forEach(b => { b.classList.toggle('on', b === spsh); b.setAttribute('aria-pressed', b === spsh); }); spFilter(key); return; }
@@ -2552,7 +2404,6 @@ async function onClick(e) {
     case 'addvariant': await variantOp(c, 'add'); break;
     case 'dupvariant': await variantOp(c, 'dup'); break;
     case 'limitsinfo': limitsInfoModal(); break;
-    case 'varsall': { if (!c) break; const P = cp(c.id); P.allVars = !P.allVars; const el = A.$('#c-over'); if (el) el.innerHTML = overviewHTML(c); break; }
     case 'editallbiz': editAllModal(+b.dataset.bid); break;
     case 'dupsender': e.stopPropagation(); dupSender(+b.dataset.sid); break;
     case 'addpeople': apModal(+b.dataset.bid); break;

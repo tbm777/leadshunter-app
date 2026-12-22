@@ -9,7 +9,6 @@ import { installSelects } from './nselect.js';
 import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto, outreachState } from './outreach.js';
 import { install as installOverview, refreshOverview } from './overview.js';
 import { compact } from './shared/overview.js';
-import { arcPath } from './shared/deck.js';
 
 /* ================================================================ basics */
 const $ = s => document.querySelector(s);
@@ -560,18 +559,20 @@ function rngReviews() {
     <div class="rng-in"><input class="input num" type="number" id="n-vMin" min="0" value="${F.vMin}" data-num="vMin" aria-label="Minimum reviews"><span>to</span><input class="input num" type="number" id="n-vMax" min="0" placeholder="No max" value="${F.vMax === Infinity ? '' : F.vMax}" data-num="vMax" aria-label="Maximum reviews"></div></div>`;
 }
 function activeCount() { const F = L$.F, d = defaultF(); let n = 0; for (const k of Object.keys(d)) { if (k === 'q') continue; const a = F[k], b = d[k]; if (a instanceof Set ? a.size : a !== b) n++; } return n; }
+/** Filters in use that sit behind "More filters". */
+function hiddenCount() { const F = L$.F; return activeCount() - ['src', 'ind', 'loc', 'form', 'st'].filter(k => F[k].size).length; }
 function renderPanel() {
   const el = $('#lf-panel'); if (!el) return; const C = L$.C;
   withFocus(() => {
-    el.innerHTML = `<div class="fp-h"><b>Filters${activeCount() ? ` <span class="dd-n">${activeCount()}</span>` : ''}</b><button class="btn ghost sm" data-act="reset" ${activeCount() ? '' : 'disabled'}>Reset all</button></div>
-    <div class="fp-sec"><h5>Lists</h5>${dd('src', 'List or search', 'All leads')}</div>
-    <div class="fp-sec"><h5>Business</h5>${dd('ind', 'Industry', 'All industries')}${dd('loc', 'Location', 'All locations')}${rngRating()}${rngReviews()}
-      ${segF('ph', 'Phone number', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[8])}
-      <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>
-    <div class="fp-sec"><h5>Website</h5>${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}</div>
-    <div class="fp-sec"><h5>Signals</h5>${dd('chat', 'Chat widget', 'Any')}${dd('ads', 'Ad tags', 'Any', 'Google Ads, Meta Ads or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}${rngYears()}</div>
-    <div class="fp-sec"><h5>Contact</h5>${dd('form', 'Contact form', 'Any')}${emailF(C[9])}</div>
-    <div class="fp-sec" style="border-bottom:0"><h5>Pipeline</h5>${dd('st', 'Lead status', 'Any status')}${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}</div>`;
+    el.innerHTML = `<div class="fp-h"><b>Filters${activeCount() ? ` <span class="dd-n">${activeCount()}</span>` : ''}</b>${activeCount() ? '<button class="btn ghost sm" data-act="reset">Reset</button>' : ''}</div>
+    <div class="fp-sec">${dd('src', 'List or search', 'All leads')}${dd('ind', 'Industry', 'All industries')}${dd('loc', 'Location', 'All locations')}${dd('form', 'Contact form', 'Any')}${dd('st', 'Lead status', 'Any status')}</div>
+    <button type="button" class="fp-more" data-act="morefilters" aria-expanded="${!!L$.more}">${L$.more ? 'Fewer filters' : `More filters${hiddenCount() ? ` <span class="dd-n">${hiddenCount()}</span>` : ''}`}</button>
+    ${L$.more ? `<div class="fp-sec">${rngRating()}${rngReviews()}
+      ${segF('ph', 'Phone number', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[8])}${emailF(C[9])}
+      ${segF('web', 'Website', [['any', 'Any'], ['yes', 'Has', 1], ['no', 'None', 0]], C[4])}${dd('site', 'Site status', 'Any status')}${dd('pf', 'Platform', 'Any platform')}
+      ${dd('chat', 'Chat widget', 'Any')}${dd('ads', 'Ad tags', 'Any', 'Google Ads, Meta Ads or other ad tracking found on the website. Shows ad tracking is set up, not that they’re paying for ads today.')}${rngYears()}
+      ${segF('add', 'Date added', [[0, 'Any'], [1, '24 h'], [7, '7 days'], [30, '30 days']])}
+      <label class="ck"><input type="checkbox" data-fchk="hideClosed" ${L$.F.hideClosed ? 'checked' : ''}>Hide permanently closed businesses</label></div>` : ''}`;
   });
 }
 function summaryParts() {
@@ -600,7 +601,7 @@ function summaryParts() {
 }
 function renderSum() {
   const p = summaryParts();
-  $('#lf-sum').innerHTML = `<span><b class="big num">${fmt(L$.res.length)}</b> of ${fmt(ST.leads.length)} leads</span><span class="lsum-t">${esc(p.length ? p.join(' · ') : 'No filters applied')}</span>${p.length ? `<span class="row" style="margin-left:auto;gap:4px"><button class="btn ghost sm" data-act="saveview">${ic('plus', 13)}Save as view</button><button class="btn ghost sm" data-act="reset">Clear all</button></span>` : ''}`;
+  $('#lf-sum').innerHTML = `<span><b class="big num">${fmt(L$.res.length)}</b> of ${fmt(ST.leads.length)} leads</span>${p.length ? `<span class="lsum-t">${esc(p.join(', '))}</span>` : ''}${p.length ? `<span class="row" style="margin-left:auto;gap:4px"><button class="btn ghost sm" data-act="saveview">${ic('plus', 13)}Save as view</button><button class="btn ghost sm" data-act="reset">Clear all</button></span>` : ''}`;
   const lp = $('#lperf'); if (lp) lp.textContent = ST.leads.length ? `Filtered ${fmt(ST.leads.length)} leads in ${Math.max(1, Math.round(L$.ms))} ms` : '';
   const fb = document.querySelector('.fbtn'); if (fb) fb.innerHTML = ic('filter', 14) + 'Filters' + (activeCount() ? ` (${activeCount()})` : '');
 }
@@ -1203,7 +1204,7 @@ function jobsHTML() {
     const stats = check
       ? `<span><b>${fmt(j.checked)}</b> of ${fmt(j.to_check)} checked</span>`
       : j.form && j.form !== 'any' ? `<span><b>${fmt(j.qualified)}</b> ${{ form: 'with a form', open: 'with an open form', captcha: 'with a CAPTCHA form' }[j.form]}</span><span>${fmt(j.checked)} websites checked</span><span>${fmt(Math.max(0, j.checked - j.qualified))} didn't match</span>${j.limit_reached ? `<span class="okline">${ic('check', 13)}Reached your limit of ${fmt(j.limit)}</span>` : ''}`
-      : `<span><b>${fmt(j.new)}</b> new lead${j.new === 1 ? '' : 's'}</span><span>${fmt(j.found)} found</span><span>${fmt(j.dup)} already in Leads</span>${j.excluded ? `<button class="linkbtn muted" data-excl="${j.id}">${fmt(j.excluded)} excluded</button>` : ''}${j.filtered ? `<span>${fmt(j.filtered)} skipped by your filters</span>` : ''}${!active && j.to_check ? `<span>${fmt(j.checked)} websites checked</span>` : ''}${j.limit_reached ? `<span class="okline">${ic('check', 13)}Reached your limit of ${fmt(j.limit)}</span>` : ''}`;
+      : `<span><b>${fmt(j.new)}</b> new lead${j.new === 1 ? '' : 's'}</span><span>${fmt(j.dup)} already in Leads</span>${j.excluded ? `<button class="linkbtn muted" data-excl="${j.id}">${fmt(j.excluded)} excluded</button>` : ''}${j.filtered ? `<span>${fmt(j.filtered)} skipped by your filters</span>` : ''}${j.limit_reached ? `<span class="okline">${ic('check', 13)}Reached your limit of ${fmt(j.limit)}</span>` : ''}`;
     const actions = active
       ? `${j.run_url ? `<a class="btn sm ghost" href="${esc(j.run_url)}" target="_blank" rel="noopener">${ic('ext', 13)}Log</a>` : ''}${stuck ? `<button class="btn sm" data-jact="retry" data-id="${j.id}">${ic('retry', 13)}Retry</button>` : ''}<button class="btn sm ghost" data-jact="cancel" data-id="${j.id}">Cancel</button>`
       : `${j.status === 'failed' || j.status === 'cancelled' ? `<button class="btn sm" data-jact="retry" data-id="${j.id}" title="Continue where it stopped">${ic('retry', 13)}${j.done ? 'Resume' : 'Retry'}</button>` : ''}
@@ -1253,7 +1254,7 @@ function loadIntoForm(j) {
 const IP = { q: '', sort: 'mine', showRemoved: false, menu: null };
 const byPos = (a, b) => (a.position || 0) - (b.position || 0) || a.name.localeCompare(b.name);
 V.industries = () => `
-  <div class="head"><div><h1>Industries</h1><p>The trades you search for, and the terms each one uses on Google Maps.</p></div>
+  <div class="head"><div><h1>Industries</h1></div>
     <button class="btn primary" data-act="indnew">${ic('plus')}Add industry</button></div>
   <div class="indtools">
     <div class="lsearch">${ic('find', 15)}<input id="ind-q" placeholder="Search industries or terms" value="${esc(IP.q)}" autocomplete="off"></div>
@@ -1278,14 +1279,15 @@ function industriesGrid() {
   const card = d => {
     const n = counts.get(d.id) || 0, ls = last.get(d.id);
     return `<article class="indcard${canDrag ? ' inddrag' : ''}" data-indid="${d.id}">
-      <div class="indcard-top"><h3>${esc(d.name)}</h3>
-        <div class="kebab"><button class="iconbtn sm" data-indmenu="${d.id}" aria-label="More actions for ${esc(d.name)}" aria-haspopup="true">⋯</button>${IP.menu === d.id ? `<div class="menu" role="menu"><button role="menuitem" data-indedit="${d.id}">${ic('edit', 14)}Edit</button><button role="menuitem" class="danger" data-indrm="${d.id}">${ic('trash', 14)}Remove</button></div>` : ''}</div></div>
-      <div class="indcard-stats"><span><b class="num">${fmt(n)}</b> lead${n === 1 ? '' : 's'}</span><span class="dotsep">·</span><span>${ls ? 'Searched ' + dayPT(ls).toLowerCase().replace(/^(\w)/, (m) => /\d/.test(m) ? m : m) : 'Never searched'}</span></div>
-      <div class="indcard-terms">${d.terms.slice(0, 4).map((t, i) => `<span class="fx-term ${i < 2 ? 'def' : ''}" ${i < 2 ? 'title="Searched by default"' : ''}>${esc(t)}</span>`).join('')}${d.terms.length > 4 ? `<span class="fx-term">+${d.terms.length - 4}</span>` : ''}</div>
-      <div class="indcard-acts"><button class="btn sm" data-indfind="${d.id}">${ic('find', 13)}Find leads</button><button class="btn sm ghost" data-indedit="${d.id}">Edit</button>${n ? `<button class="btn sm ghost" data-indleads="${d.id}">View leads</button>` : ''}</div>
+      <span class="ind-grip" aria-hidden="true">${canDrag ? ic('drag', 14) : ''}</span>
+      <div class="ind-n"><h3>${esc(d.name)}</h3><small title="${esc(d.terms.join(', '))}">${esc(d.terms.slice(0, 3).join(', '))}${d.terms.length > 3 ? ` +${d.terms.length - 3}` : ''}</small></div>
+      ${n ? `<button class="linkbtn muted ind-c num" data-indleads="${d.id}">${fmt(n)} lead${n === 1 ? '' : 's'}</button>` : '<span class="ind-c">No leads yet</span>'}
+      <span class="ind-l">${ls ? 'Searched ' + dayPT(ls).replace(/^(Today|Yesterday)/, m => m.toLowerCase()) : ''}</span>
+      <button class="btn sm" data-indfind="${d.id}">Find leads</button>
+      <div class="kebab"><button class="iconbtn sm" data-indmenu="${d.id}" aria-label="More actions for ${esc(d.name)}" aria-haspopup="true">⋯</button>${IP.menu === d.id ? `<div class="menu" role="menu"><button role="menuitem" data-indedit="${d.id}">${ic('edit', 14)}Edit</button><button role="menuitem" class="danger" data-indrm="${d.id}">${ic('trash', 14)}Remove</button></div>` : ''}</div>
     </article>`;
   };
-  return `${canDrag && act.length > 1 ? `<p class="help indhint">${ic('drag', 13)}Drag cards to put the trades you use most first. This order is used everywhere you pick an industry.</p>` : ''}<div class="indgrid">${act.map(card).join('')}${!q ? `<button class="indcard indadd" data-act="indnew">${ic('plus', 20)}<b>Add industry</b><span>Any trade you want to find</span></button>` : ''}</div>
+  return `${act.length ? `<div class="card indgrid">${act.map(card).join('')}</div>` : ''}
     ${!act.length && q ? `<div class="empty"><b>No industry matches “${esc(IP.q)}”</b><button class="linkbtn" data-act="indnew">Add it as a new industry</button></div>` : ''}
     ${arc.length ? `<div class="indremoved"><button class="linkbtn muted" data-act="indshowrm">${IP.showRemoved ? 'Hide' : 'Show'} ${arc.length} removed industr${arc.length === 1 ? 'y' : 'ies'}</button>
       ${IP.showRemoved ? `<div class="card">${arc.map(d => `<div class="indrm-row"><b>${esc(d.name)}</b><span class="sub">${fmt(counts.get(d.id) || 0)} leads kept</span><button class="btn sm" data-indrestore="${d.id}">Restore</button></div>`).join('')}</div>` : ''}</div>` : ''}`;
@@ -1311,9 +1313,9 @@ document.addEventListener('pointermove', e => {
     d.card.classList.add('ind-placeholder'); d.card.classList.remove('ind-lift'); document.body.classList.add('dragging-notes');
   }
   e.preventDefault();
-  d.ghost.style.transform = `translate(${e.clientX - d.offX}px, ${e.clientY - d.offY}px) rotate(1.5deg)`;
+  d.ghost.style.transform = `translate(${e.clientX - d.offX}px, ${e.clientY - d.offY}px)`;
   const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('.indcard.inddrag');
-  if (over && over !== d.card) { const r = over.getBoundingClientRect(); over.parentNode.insertBefore(d.card, e.clientX > r.left + r.width / 2 ? over.nextSibling : over); }
+  if (over && over !== d.card) { const r = over.getBoundingClientRect(); over.parentNode.insertBefore(d.card, e.clientY > r.top + r.height / 2 ? over.nextSibling : over); }
   const edge = 70; if (e.clientY < edge) scrollBy(0, -12); else if (e.clientY > innerHeight - edge) scrollBy(0, 12);
 }, { passive: false });
 document.addEventListener('pointerup', async () => {
@@ -1390,16 +1392,6 @@ function scoreCard() {
 /** Share of a limit as text: "<1%" for a little, never more than 100%. */
 const usedPct = (used, limit) => { const p = limit ? used / limit * 100 : 0; return p > 0 && p < 1 ? '<1%' : `${Math.min(100, Math.round(p))}%`; };
 const toneOf = (used, limit) => { const p = limit ? used / limit : 0; return p >= 0.85 ? 'bad' : p >= 0.6 ? 'warn' : 'ok'; };
-/** The two figures that matter most on the free plan, as gauges: database rows written and read today. */
-function dbGauge(title, used, limit, cf) {
-  if (used == null) return `<div class="dk-panel u-db"><div class="dk-h"><span class="dk-k">${title}</span></div>
-    <p class="cov-note">${cf.connected ? 'Not reported yet.' : 'Needs the read-only analytics token (steps below).'}</p></div>`;
-  const p = limit ? Math.min(1, used / limit) : 0, tone = toneOf(used, limit);
-  return `<div class="dk-panel u-db u-${tone}"><div class="dk-h"><span class="dk-k">${title}</span><span class="dk-sub num">${usedPct(used, limit)} used</span></div>
-    <div class="dk-gaugewrap" title="${fmt(used)} of ${fmt(limit)}"><svg class="dk-gauge" viewBox="0 0 160 160" aria-hidden="true"><path class="dk-gt" d="${arcPath(80, 80, 64, -135, 135)}"/><path class="dk-gticks" d="${arcPath(80, 80, 74, -135, 135)}"/>${p > 0.004 ? `<path class="dk-gv" d="${arcPath(80, 80, 64, -135, -135 + 270 * p)}"/>` : ''}</svg>
-      <div class="dk-gmid"><b class="num">${compact(Math.round(used))}</b><span>of ${compact(limit)} today</span></div></div>
-    <p class="cov-note num">${fmt(Math.round(used))} of ${fmt(limit)} · ${fmt(Math.max(0, limit - Math.round(used)))} left</p></div>`;
-}
 /** One line of the Cloudflare list: name, a thin bar, the count against the limit and the share used. */
 function urow(label, used, limit, note = '', shown) {
   if (used == null) return `<div class="u-row"><span class="u-rl">${label}</span><span class="u-na">${note || 'Not reported yet'}</span></div>`;
@@ -1455,10 +1447,11 @@ function usageHTML() {
   const size = u.storage.bytes != null ? urow('Database size', u.storage.bytes / 1048576, u.storage.limit / 1048576, '', [mb(u.storage.bytes), '500 MB']) : urow('Database size', null, 0);
   const na = cf.connected ? '' : 'Needs the analytics token';
   return `<div class="ulayout">
-    <div class="u-top">${dbGauge('Database rows written', cf.d1RowsWritten, lim.d1RowsWritten, cf)}${dbGauge('Database rows read', cf.d1RowsRead, lim.d1RowsRead, cf)}</div>
     ${setup}
     <section class="dk-panel"><div class="dk-h"><span class="dk-k">Cloudflare today</span><span class="dk-sub">Free plan${cf.day ? ` · day <b class="num">${esc(cf.day)}</b> (UTC)` : ''}</span></div>
       <div class="u-rows">
+        ${urow('Database rows written', cf.d1RowsWritten, lim.d1RowsWritten, na)}
+        ${urow('Database rows read', cf.d1RowsRead, lim.d1RowsRead, na)}
         ${urow('Worker requests', cf.workerRequests, lim.workerRequests, cf.workerErrors ? `${fmt(cf.workerErrors)} errors` : na)}
         ${urow('KV writes', cf.kvWrites, lim.kvWrites, na)}
         ${urow('KV reads', cf.kvReads, lim.kvReads, na)}
@@ -1466,12 +1459,11 @@ function usageHTML() {
         ${aiRow(u, lim)}
       </div>
       ${cfErr.length ? `<div class="um-note">${ic('alert', 15)}<span>Some numbers aren't available: ${esc(cfErr.join('; '))}</span></div>` : ''}</section>
-    <section class="dk-panel"><div class="dk-h"><span class="dk-k">Activity</span><span class="dk-sub">Today means since midnight PT</span></div>
-      <div class="u-stats">${ustat(L.total, 'Leads in total')}${ustat(L.today, 'Added today')}${ustat(L.d7, 'Added in 7 days')}${ustat(L.d30, 'Added in 30 days')}
-        ${ustat(T.searches, 'Searches today')}${ustat(T.checked, 'Websites checked today')}${ustat(L.openForm, 'With an open form')}${ustat(L.captcha, 'With a CAPTCHA form')}</div>
-      <p class="cov-note">${fmt(ST.leads.length)} leads are stored in this browser, so filtering and export use no Cloudflare quota.</p></section>
-    ${gh.connected ? `<section class="dk-panel"><div class="dk-h"><span class="dk-k">GitHub Actions this month</span><span class="dk-sub">Free and unlimited on a public repository</span></div>
-      ${gh.error ? `<div class="um-note">${ic('alert', 15)}<span>${esc(gh.error)}</span></div>` : `<div class="u-stats">${ustat(gh.runner.runs, 'Search and check jobs')}${ustat(gh.runner.minutes, 'Minutes of scraping')}${ustat(gh.runner.today, 'Jobs today')}${ustat(gh.deploy.runs, `Deploys (${fmt(gh.deploy.minutes)} min)`)}</div>`}</section>` : ''}
+    <details class="dk-panel u-score"><summary class="dk-h"><span class="dk-k">Leads and searches</span><span class="dk-sub"><b class="num">${fmt(L.today)}</b> leads added today, <b class="num">${fmt(L.total)}</b> in total</span>${ic('arrow', 13)}</summary>
+      <div class="u-stats">${ustat(L.d7, 'Added in 7 days')}${ustat(L.d30, 'Added in 30 days')}${ustat(T.searches, 'Searches today')}${ustat(T.checked, 'Websites checked today')}
+        ${ustat(L.openForm, 'With an open form')}${ustat(L.captcha, 'With a CAPTCHA form')}</div></details>
+    ${gh.connected ? `<details class="dk-panel u-score"><summary class="dk-h"><span class="dk-k">GitHub Actions this month</span><span class="dk-sub">Free on a public repository</span>${ic('arrow', 13)}</summary>
+      ${gh.error ? `<div class="um-note">${ic('alert', 15)}<span>${esc(gh.error)}</span></div>` : `<div class="u-stats">${ustat(gh.runner.runs, 'Search and check jobs')}${ustat(gh.runner.minutes, 'Minutes of scraping')}${ustat(gh.runner.today, 'Jobs today')}${ustat(gh.deploy.runs, `Deploys (${fmt(gh.deploy.minutes)} min)`)}</div>`}</details>` : ''}
     ${scoreCard()}
     <p class="help">Updated ${whenPT(u.at)}.</p></div>`;
 }
@@ -1651,6 +1643,7 @@ document.addEventListener('click', async (e) => {
     case 'theme': { const n = effectiveTheme() === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('lh-theme', n); } catch { /* ignore */ } applyTheme(n); break; }
     case 'sync': sync({ quiet: false }); break;
     case 'reset': L$.F = defaultF(); L$.view = null; if ($('#lq')) $('#lq').value = ''; leadsUpdate(); break;
+    case 'morefilters': L$.more = !L$.more; renderPanel(); break;
     case 'fopen': L$.fopen = !L$.fopen; $('#lf-panel').classList.toggle('open', L$.fopen); break;
     case 'selall': { const allIn = L$.res.length && L$.res.every(l => L$.sel.has(l.id)); if (allIn && t.closest('#cb-all')) L$.sel.clear(); else L$.res.forEach(l => L$.sel.add(l.id)); renderSel(); renderRows(); break; }
     case 'clearsel': L$.sel.clear(); L$.anchor = null; renderSel(); renderRows(); break;

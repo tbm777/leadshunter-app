@@ -46,7 +46,7 @@ function nextUp(s, o) {
   if (s.ready) items.push(['go', 'campaigns', `${A.fmt(s.ready)} leads ready for a campaign`, 'They have a contact form and are still new', '#leads', 'See leads']);
   if (s.campaigns?.length && !s.activeCampaigns) items.push(['warn', 'campaigns', 'No campaign is running', 'Start or resume one to send today', '#campaigns', 'Open campaigns']);
   if (!items.length) return s.manual ? '' : `<p class="ov-clear">${A.ic('check', 15)}Nothing needs you right now.</p>`;
-  return `<section class="ov-next" aria-label="Next up">${items.slice(0, 4).map(([k, ic, t, d, href, act]) => `<a class="ov-tile ${k}" href="${href}">
+  return `<section class="card ov-next" aria-label="Next up">${items.slice(0, 4).map(([k, ic, t, d, href, act]) => `<a class="ov-tile ${k}" href="${href}">
     <i aria-hidden="true">${A.ic(ic, 17)}</i><div><b>${A.esc(t)}</b>${d ? `<small>${d}</small>` : ''}</div><em>${act}</em></a>`).join('')}</section>`;
 }
 function campaignsCard(s) {
@@ -71,14 +71,6 @@ function funnel(s) {
       <div><span>${l}</span><span class="num"><b>${A.fmt(v)}</b>${i ? ` ${fmtPct(v / max)}` : ''}</span></div>
       <div class="ov-fbar"><i style="width:${Math.max(v ? 0.8 : 0, v / max * 100).toFixed(2)}%"></i></div></div>`).join('');
 }
-function addedChart(s) {
-  // The last 14 days, or from the first day with leads when the list is younger than that (a week at least): no empty half.
-  const from = Math.min(s.added.length - 7, Math.max(0, s.added.findIndex(v => v > 0))), vals = s.added.slice(from), days = s.addedDays.slice(from), max = Math.max(1, ...vals);
-  return `<div class="ov-bars" role="img" aria-label="Leads added per day, last ${vals.length} days">${vals.map((v, i) => {
-    const at = new Date(days[i] + 12 * 3600e3), today = i === vals.length - 1;
-    return `<div class="ov-bar${today ? ' today' : ''}" data-tip="${A.esc(`${dayFmt.format(at)}: ${A.fmt(v)} lead${v === 1 ? '' : 's'} added`)}"><div><small class="num">${v ? compact(v) : ''}</small><i style="height:${v ? Math.max(3, v / max * 100).toFixed(1) : 0}%"></i></div><span>${today ? 'Today' : wdFmt.format(at)}</span></div>`;
-  }).join('')}</div>`;
-}
 /** Searches running now, under the lead numbers they add to. */
 function searching(s) {
   const rows = s.searches.slice(0, 3).map(j => `<a class="ov-search" href="#find"><div class="ov-cn"><b>${A.esc(j.name)}</b><span class="num">${Math.round(j.pct * 100)}%</span></div>
@@ -90,8 +82,7 @@ function body() {
   const s = stats(), o = OS();
   return `${todayStrip(s)}${nextUp(s, o)}
   <div class="ov-cols">${campaignsCard(s)}
-    <section class="card ov-card"><div class="ov-h"><h3>Your leads</h3></div><div class="ov-pad ov-funnel">${funnel(s)}</div>${searching(s)}</section></div>
-  <section class="card ov-card"><div class="ov-h"><h3>Leads added</h3><a href="#leads">View leads</a></div><div class="ov-pad">${addedChart(s)}</div></section>`;
+    <section class="card ov-card"><div class="ov-h"><h3>Your leads</h3></div><div class="ov-pad ov-funnel">${funnel(s)}</div>${searching(s)}</section></div>`;
 }
 
 function view() {
