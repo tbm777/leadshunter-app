@@ -4,7 +4,7 @@
   --bg:#F3F5F2; --surface:#FFFFFF; --surface-2:#F7F9F6; --ink:#16201B; --muted:#56645D; --faint:#6C7972; --line:#E1E6E0; --line-2:#CBD3CB;
   --rail:#EAEEE9; --rail-ink:#3A4841; --rail-dim:#5B6962; --rail-hi:#DDE4DC;
   --accent:#1D5B42; --accent-ink:#FFFFFF; --accent-soft:#E4EFE8; --accent-text:#1D5B42; --var:#6A45C4;
-  --ok:#23845A; --info:#2C62B8; --warn:#976500; --bad:#BC3A32; --manual:#C2440B; --idle:#8D9992; --brand:#EE6420; --tip:#16201B;
+  --ok:#23845A; --info:#2C62B8; --warn:#976500; --bad:#BC3A32; --manual:#C2440B; --idle:#8D9992; --brand:#1D5B42; --tip:#16201B;
   --shadow:none; --pop:0 2px 6px rgba(22,32,27,.06),0 18px 48px -12px rgba(22,32,27,.24);
   --f-ui:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --f-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -13,13 +13,13 @@
   --bg:#0F1412; --surface:#171D1A; --surface-2:#1D2420; --ink:#E9EEEA; --muted:#A3B0A9; --faint:#84928A; --line:#29322D; --line-2:#3B4640;
   --rail:#0B0F0D; --rail-ink:#C2CCC6; --rail-dim:#84928A; --rail-hi:#1B2320;
   --accent:#7CC9A4; --accent-ink:#0C1D15; --accent-soft:#1A2E25; --accent-text:#93D6B5; --var:#B39BFF;
-  --ok:#4CC08A; --info:#7FA8F0; --warn:#DDA83A; --bad:#F0766D; --manual:#FF8B4D; --idle:#76837C; --brand:#EE6420; --tip:#2A332E;
+  --ok:#4CC08A; --info:#7FA8F0; --warn:#DDA83A; --bad:#F0766D; --manual:#FF8B4D; --idle:#76837C; --brand:#1D5B42; --tip:#2A332E;
   --shadow:none; --pop:0 18px 48px -8px rgba(0,0,0,.6); color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#0F1412; --surface:#171D1A; --surface-2:#1D2420; --ink:#E9EEEA; --muted:#A3B0A9; --faint:#84928A; --line:#29322D; --line-2:#3B4640;
   --rail:#0B0F0D; --rail-ink:#C2CCC6; --rail-dim:#84928A; --rail-hi:#1B2320;
   --accent:#7CC9A4; --accent-ink:#0C1D15; --accent-soft:#1A2E25; --accent-text:#93D6B5; --var:#B39BFF;
-  --ok:#4CC08A; --info:#7FA8F0; --warn:#DDA83A; --bad:#F0766D; --manual:#FF8B4D; --idle:#76837C; --brand:#EE6420; --tip:#2A332E;
+  --ok:#4CC08A; --info:#7FA8F0; --warn:#DDA83A; --bad:#F0766D; --manual:#FF8B4D; --idle:#76837C; --brand:#1D5B42; --tip:#2A332E;
   --shadow:none; --pop:0 18px 48px -8px rgba(0,0,0,.6); color-scheme:dark}
 
 *{box-sizing:border-box}
@@ -2733,21 +2733,37 @@ button.sps-t.warn:hover{border-color:var(--warn)}
 @media (max-width:860px){.ov-grid{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:640px){.ov-frow{grid-template-columns:78px minmax(0,1fr) 52px 38px;gap:8px}}
 
-/* ---------- Playbook: plain cards that follow the theme; a note opens as a clean page with its own notes beside it */
-.desk{gap:14px;padding:2px 0 20px}
-.paper{border:1px solid var(--line);border-radius:10px;padding:16px 16px 12px;min-height:196px;transform:none}
-.paper .tape,.paper .pin,.sheet .tape,.sticky::before{display:none}
-.paper.pinned{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
-.paper-new{border:1px dashed var(--line-2)}
+/* ---------- Playbook: paper. Cards and the open note are ruled sheets with a margin line, your own notes are a sticky.
+   Paper stays light in dark mode (a little dimmer), so these set their own ink colours. */
+.paper:not(.paper-new),.sheet,.sticky{--ink:#22271F;--muted:#535B50;--faint:#6D7468;--line:#DDD9C8;--line-2:#C6C1AC;--surface:#FFFEFA;--surface-2:#F5F2E6;
+  --accent:#1D5B42;--accent-ink:#FFFFFF;--accent-soft:#E4EFE8;--accent-text:#1D5B42;--var:#6A45C4;--ok:#1E7A52;--info:#2C62B8;--warn:#8A5C00;--bad:#BC3A32;--manual:#B63F0A;
+  --paper:#FFFDF5;--rule:#E3E8EC;--margin:#EDB9B0;--sticky:#FCEBA6;color:var(--ink);color-scheme:light}
+:root[data-theme="dark"] .paper:not(.paper-new),:root[data-theme="dark"] .sheet,:root[data-theme="dark"] .sticky{--paper:#EDE9DA;--rule:#D3D6D2;--margin:#D9A59C;--sticky:#E6D07F;--surface:#F6F3E7;--surface-2:#E4DFCC;--line:#CFCAB6}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) :is(.paper:not(.paper-new),.sheet,.sticky){--paper:#EDE9DA;--rule:#D3D6D2;--margin:#D9A59C;--sticky:#E6D07F;--surface:#F6F3E7;--surface-2:#E4DFCC;--line:#CFCAB6}}
+.desk{gap:20px;padding:6px 0 24px}
+.paper{border:0;border-radius:3px;padding:18px 16px 12px 34px;min-height:220px;transform:none;background:var(--paper);transition:transform .16s ease,box-shadow .16s ease;
+  box-shadow:0 0 0 1px rgba(60,50,20,.08),0 1px 1px rgba(60,50,20,.08),0 6px 14px -6px rgba(60,50,20,.22)}
+.paper:not(.folder):not(.paper-new)::after,.sheet::after{content:"";position:absolute;top:0;bottom:0;left:23px;width:1px;background:var(--margin);pointer-events:none}
+.paper[data-note]:hover{transform:translateY(-3px);box-shadow:0 0 0 1px rgba(60,50,20,.08),0 14px 26px -8px rgba(60,50,20,.32)}
+.paper .pbody{line-height:24px;-webkit-line-clamp:5;background:repeating-linear-gradient(transparent 0 23px,var(--rule) 23px 24px)}
+.paper .tape,.sheet .tape,.sticky::before{display:none}
+.paper .pin{display:block;top:-6px;left:auto;right:18px;width:13px;height:13px;margin:0;background:radial-gradient(circle at 35% 30%,#4E9A78,#1D5B42 65%);box-shadow:0 2px 3px rgba(0,0,0,.28)}
+.paper .pmemo{background:var(--sticky);color:var(--ink);border-radius:2px}
+.paper.folder{padding:14px;border-radius:3px 10px 10px 10px;background:#EADFBE}
+.paper-new{border:1px dashed var(--line-2);background:none!important;box-shadow:none;padding-left:16px}
 .paper-new .hand{font-size:14px;font-weight:600}
-.sheet{border-radius:12px;padding:22px 26px 18px;transform:none;box-shadow:var(--pop)}
+.sheet{border-radius:4px;padding:24px 28px 20px 58px;transform:none;background:var(--paper);box-shadow:var(--pop)}
+.sheet::after{left:40px}
 .sheet-title{font-size:22px;letter-spacing:-.02em;font-weight:620}
-.sticky{border-radius:12px;transform:none;margin-top:0;box-shadow:var(--pop)}
+.hl-wrap:has(.sheet-body){background:repeating-linear-gradient(transparent 0 27px,var(--rule) 27px 28px)}
+.pv-body{background:repeating-linear-gradient(transparent 0 27px,var(--rule) 27px 28px)}
+.sticky{border-radius:2px 2px 16px 2px;transform:rotate(.6deg);margin-top:0;box-shadow:0 14px 30px -10px rgba(40,30,0,.45)}
 .sticky-h{font-size:14px;font-weight:600}
-.sticky textarea{font-size:14px;line-height:1.55}
-.sticky textarea::placeholder{color:var(--faint)}
-.stamp,button.stamp,button.stamp.on{transform:none;border-width:1px;border-radius:999px;font-size:11.5px;font-weight:600;padding:1px 8px}
-@media (max-width:820px){.sheet{padding:18px 16px}.sheet-title{font-size:20px}}
+.sticky textarea{font-size:14px;line-height:1.55;color:var(--ink)}
+.sticky textarea::placeholder{color:#7C6A2A}
+.stamp,button.stamp,button.stamp.on{transform:none;border-width:1px;border-radius:4px;font-size:11.5px;font-weight:600;padding:1px 8px}
+@media (max-width:820px){.sheet{padding:18px 16px 18px 40px}.sheet::after{left:26px}.sheet-title{font-size:20px}.sticky{transform:none}}
+@media (prefers-reduced-motion:reduce){.paper[data-note]:hover{transform:none}}
 
 /* ---------- phone: More menu, search results */
 .sheet-up{align-items:flex-end;justify-content:stretch;z-index:30}

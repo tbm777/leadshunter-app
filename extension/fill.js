@@ -282,11 +282,11 @@
     }
     panel.shadowRoot.innerHTML = `<style>
       .p{font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;color:#14161b;background:#fff;border:1px solid #e3e5ea;border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.18);padding:14px 16px;width:300px}
-      .h{display:flex;align-items:center;gap:8px;font-weight:650;margin-bottom:6px}.h i{width:22px;height:22px;border-radius:6px;background:#EE6420;display:grid;place-items:center;color:#fff;font-style:normal;font-size:12px}
+      .h{display:flex;align-items:center;gap:8px;font-weight:650;margin-bottom:6px}.h i{width:22px;height:22px;border-radius:6px;background:#1D5B42;display:grid;place-items:center;color:#fff;font-style:normal;font-size:12px}
       .x{margin-left:auto;border:0;background:none;font-size:16px;cursor:pointer;color:#8b919d}
       p{margin:0 0 10px;color:#5f6674}.r{display:flex;gap:6px;flex-wrap:wrap}
       button.b{border:1px solid #e3e5ea;background:#fff;border-radius:8px;padding:6px 10px;font:inherit;font-weight:550;cursor:pointer}
-      button.pr{background:#EE6420;border-color:#EE6420;color:#fff}.ok{color:#1C8F58;font-weight:600}.bad{color:#CF3F37}
+      button.pr{background:#1D5B42;border-color:#1D5B42;color:#fff}.ok{color:#1C8F58;font-weight:600}.bad{color:#CF3F37}
       .who{display:flex;align-items:center;gap:8px;margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#f6f7f9;border:1px solid #eceef2;font-size:12.5px;color:#14161b}
       .who b{font-weight:600}.who em{font-style:normal;color:#8b919d;display:block;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .who i{flex:none;width:24px;height:24px;border-radius:7px;background:#14161b;color:#fff;display:grid;place-items:center;font-style:normal;font-weight:650;font-size:12px}</style>
