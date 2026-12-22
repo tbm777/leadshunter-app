@@ -783,5 +783,35 @@ FIXTURES.push(
   },
 );
 
+FIXTURES.push(
+  {
+    id: 'traps-clipped', industry: 'Locksmith', note: 'Traps with ordinary names, cut out of view, tucked behind the page or a hidden dropdown: all must stay empty', mode: 'redirect',
+    req: ['name', 'email', 'message'], traps: ['company', 'website', 'phone2', 'city', 'subject_type'],
+    html: () => layout('KeyPoint Locksmith', `<style>.sr{position:absolute;clip:rect(0,0,0,0)}.cp{clip-path:inset(100%)}.bk{position:absolute;z-index:-1}</style><form method="post" action="/submit/traps-clipped"><!--ERR-->
+      <label for="a">Name *</label><input id="a" name="name" required>
+      <p class="sr"><label for="co">Company *</label><input id="co" name="company"></p>
+      <div class="cp"><label for="w">Website</label><input id="w" name="website" type="url"></div>
+      <input name="phone2" type="tel" placeholder="Phone" class="bk"><input name="city" placeholder="City" style="position:absolute;clip-path:circle(0)">
+      <div><label for="st" style="display:none">Subject *</label><select id="st" name="subject_type" style="display:none"><option value="">Choose</option><option>General</option></select></div>
+      <label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>`),
+  },
+  {
+    id: 'too-fast', industry: 'Tailor', note: 'Refuses anything sent within 3 s of opening the page', mode: 'redirect',
+    req: ['name', 'email', 'message'], check: b => (Date.now() - +b.opened < 3000 ? 'Your message was sent too quickly. Please try again.' : null),
+    html: () => layout('Stitch Tailor', basic('too-fast', `<input type="hidden" name="opened" value="${Date.now()}">`)),
+  },
+  {
+    id: 'math-words', industry: 'Mover', note: 'The sum is in words, on its own line above the box: goes to the manual queue', mode: 'html', expect: 'manual',
+    req: ['name', 'email', 'message', 'q7'],
+    html: () => layout('Haul Movers', basic('math-words', '<div><p>To help us stop spam, what is five plus two?</p><div><input name="q7" required></div></div>')),
+  },
+  {
+    id: 'not-math', industry: 'Cafe', note: 'Hours, sizes and ranges that look like sums but are not: must be sent', mode: 'html',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Corner Cafe', `<p>Open 9 - 5, 24/7 emergency line. Need a 10 x 12 room?</p>${basic('not-math', '<label for="gu">How many guests, 10-20?</label><input id="gu" name="guests">')}`),
+  },
+);
+
 export const byId = Object.fromEntries(FIXTURES.map(f => [f.id, f]));
 export { isEmail, today };

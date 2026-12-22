@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { addLeads, tickCampaign, setCampaignStatus, runnerItems } from '../src/outreach.js';
+import { addLeads, tickCampaign, setCampaignStatus, runnerItems, checkRun } from '../src/outreach.js';
 import { ptMidnight } from '../src/worker.js';
 
 const DAY = ptMidnight();
@@ -172,4 +172,42 @@ test('follow-up forms due today count as ready and go out in the spread runs', a
   for (let m = 7 * 60; m < 22 * 60; m += 10) { await tickCampaign(env, camp(db), at(m / 60)); finishRuns(db, at(m / 60) + 9 * 6e4); }
   assert.equal(one(db, "SELECT COUNT(*) n FROM outreach WHERE status = 'queued'").n, 0, 'the 20 new leads went out');
   assert.equal(one(db, "SELECT COUNT(*) n FROM outreach WHERE step = 2 AND next_at IS NOT NULL").n, 0, 'and the 20 due follow-ups');
+});
+
+test('mixed states: everyone is written to in their own working day, East first', async () => {
+  const { db, env } = setup({ leads: 60, start: 6, end: 18 });
+  db.exec("UPDATE leads SET region = CASE id % 3 WHEN 0 THEN 'NY' WHEN 1 THEN 'TX' ELSE 'CA' END");
+  await addLeads(env, 1, { ids: ids(60) }); await activate(db, env);
+  let late = 0, all = 0;
+  for (let m = 360; m < 1080; m += 10) {
+    await tickCampaign(env, camp(db), at(m / 60));
+    for (const r of db.prepare("SELECT l.region FROM outreach o JOIN leads l ON l.id = o.lead_id WHERE o.status = 'sending'").all()) { const h = m / 60 + { NY: 3, TX: 2, CA: 0 }[r.region]; all++; if (h < 8 || h >= 18) late++; }
+    finishRuns(db, at(m / 60));
+  }
+  assert.equal(all, 60); assert.ok(late <= 3, `${late} outside 8 AM to 6 PM local`);
+});
+test('two campaigns with the same leads never write to a business in the same week', async () => {
+  const { db, env } = setup({ leads: 30 });
+  db.exec("INSERT INTO campaigns (id, name, sender_id, subject, message, mode, pace, daily_limit, window_start, window_end, weekdays, status, created_at, updated_at) SELECT 2, 'Second', sender_id, subject, message, mode, pace, daily_limit, window_start, window_end, weekdays, status, created_at, updated_at FROM campaigns WHERE id = 1");
+  await addLeads(env, 1, { ids: ids(30) }); await addLeads(env, 2, { ids: ids(30) });
+  db.exec("UPDATE campaigns SET status = 'active'");
+  const c = id => one(db, 'SELECT * FROM campaigns WHERE id = ?', id);
+  for (let m = 420; m < 1320; m += 10) for (const id of [1, 2]) { await tickCampaign(env, c(id), at(m / 60)); finishRuns(db, at(m / 60)); }
+  assert.equal(one(db, "SELECT COUNT(*) n FROM outreach WHERE status = 'sent'").n, 30, 'each business once');
+  // Eight days on, the held ones go out.
+  db.exec(`UPDATE outreach SET sent_at = sent_at - ${8 * 864e5}; UPDATE campaigns SET next_send_at = 0`);
+  await tickCampaign(env, c(1), at(10)); await tickCampaign(env, c(2), at(10));
+  assert.ok(one(db, "SELECT COUNT(*) n FROM outreach WHERE status = 'sending'").n > 0);
+});
+test('small runs are judged together: refusals across several runs pause the campaign, good runs do not', async () => {
+  const run = async (env, outcome, reason) => checkRun(env, { params: '{"mode":"send"}', campaign_id: 1 }, { metrics: { counts: { outcome, reason } } });
+  const good = setup({ leads: 1 }); await activate(good.db, good.env);
+  for (let i = 0; i < 10; i++) await run(good.env, { confirmed: 3, failed: 1 }, { 'blocked-by-spam-check': 1 });
+  assert.equal(camp(good.db).status, 'active');
+  const spam = setup({ leads: 1 }); await activate(spam.db, spam.env);
+  for (let i = 0; i < 4; i++) await run(spam.env, { confirmed: 1, failed: 4 }, { 'blocked-by-spam-check': 4 });
+  assert.equal(camp(spam.db).status, 'paused');
+  const bad = setup({ leads: 1 }); await activate(bad.db, bad.env);
+  for (let i = 0; i < 3; i++) await run(bad.env, { confirmed: 1, failed: 3 }, { 'validation-error': 3 });
+  assert.equal(camp(bad.db).status, 'paused');
 });

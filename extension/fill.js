@@ -37,11 +37,13 @@
   }
 
   /* ---------------------------------------------------------- fields */
+  // Cut out of view with CSS clipping: on the page, but nobody can see it.
+  const cut = (s) => (/absolute|fixed/.test(s.position) && /^rect\(\s*(\d+)(?:px)?[, ]+(\d+)(?:px)?[, ]+\1(?:px)?[, ]+\2(?:px)?\s*\)$/.test(s.clip)) || /inset\(\s*(100|[5-9]\d)(\.\d+)?%|circle\(\s*0|polygon\(\s*0(px|%)? 0(px|%)?(, 0(px|%)? 0(px|%)?)+\s*\)/.test(s.clipPath || '');
   const vis = (el) => {
     if (!el || !el.isConnected) return false;
     const s = getComputedStyle(el), r = el.getBoundingClientRect();
-    if (s.display === 'none' || s.visibility === 'hidden' || +s.opacity < 0.05 || r.width < 2 || r.height < 2 || r.right < -50 || r.bottom < -50) return false;
-    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) { const ps = getComputedStyle(p); if (ps.display === 'none' || ps.visibility === 'hidden' || +ps.opacity < 0.05) return false; }
+    if (s.display === 'none' || s.visibility === 'hidden' || +s.opacity < 0.05 || r.width < 2 || r.height < 2 || r.right + scrollX < 0 || r.bottom + scrollY < 0 || cut(s)) return false;
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) { const ps = getComputedStyle(p); if (ps.display === 'none' || ps.visibility === 'hidden' || +ps.opacity < 0.05 || cut(ps)) return false; }
     return true;
   };
   const shown = (el) => vis(el) || ((el.type === 'checkbox' || el.type === 'radio' || el.type === 'file') && (vis(el.closest('label')) || (el.id && vis(document.querySelector(`label[for="${CSS.escape(el.id)}"]`))) || vis(el.parentElement)));
@@ -228,14 +230,26 @@
   }
 
   /* ---------------------------------------------------------- fill */
+  // Questions and codes that check for a person: never filled, only pointed at. Same wording as the robot's (runner/forms/captcha-probe.mjs).
+  const NUM = '(?:\\d{1,3}|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)', OPS = '(?:\\+|plus|added to|-|−|–|minus|x|×|\\*|times|multiplied by|÷|\\s/\\s|divided by)';
+  const MATH = new RegExp(`(?<![\\w.])${NUM}\\s*(?:\\+|plus|added to|minus|x|×|\\*|times|multiplied by|÷|divided by)\\s*${NUM}\\s*(?:=|\\?|equals?\\b)|(?<![\\w.])${NUM}\\s*[-−–/]\\s*${NUM}\\s*(?:=|equals?\\b)|\\b(?:what(?:\\s+is|'s|’s)|solve|calculate|compute|how much is|answer|value|result|enter|add)(?:\\s+(?:the|this|that|result|value|answer|sum|total|of|to|for|is|simple|math|maths|problem|question|equation|please))*[\\s:]*(?<![\\w.])${NUM}\\s*${OPS}\\s*${NUM}(?![\\w/-])|\\b(?:sum|total|product|difference)\\s+(?:of|between)\\s+${NUM}\\s+(?:and|&|\\+)\\s+${NUM}\\b|\\b(?:add|multiply)\\s+${NUM}\\s+(?:and|to|by|with)\\s+${NUM}\\b`, 'i');
+  const CODE = /captcha|security.?code|verification.?code|anti.?spam|spam.?(check|question|answer)|human.?(check|test|verification)/i;
+  function isQuestion(el, f, root) {
+    if (el.tagName !== 'INPUT' || !/^(text|number|tel)$/.test(el.type)) return false;
+    if (CODE.test(`${f.name} ${f.id} ${f.ph} ${f.label}`)) return true;
+    let w = el; while (w.parentElement && w.parentElement !== root && w.parentElement.querySelectorAll('input:not([type=hidden]),textarea,select').length === 1) w = w.parentElement;
+    const before = w.previousElementSibling;
+    return [f.label, f.ph, w === el ? '' : txt(w), before && !before.querySelector('input,textarea,select') ? txt(before) : ''].some(t => MATH.test(t));
+  }
   function fill(P) {
     const root = findRoot(); if (!root) return { count: 0, root: null, skipped: [] };
-    let count = 0; const skipped = [], radios = new Set(), groups = {};
+    let count = 0, ask = null; const skipped = [], radios = new Set(), groups = {};
     for (const el of fieldsIn(root)) {
       if (el.disabled || el.readOnly || !shown(el)) continue;
       const f = { label: labelOf(el), name: el.name || '', id: el.id || '', ph: el.getAttribute('placeholder') || '', ac: el.getAttribute('autocomplete') || '' };
       // Spam traps: honeypot names, or inputs hidden from screen readers and skipped by Tab. Filling one gets the message thrown away.
-      if (/honey|hpot|^hp[_-]|leave.*(blank|empty)|do not fill/i.test(f.name + ' ' + f.label) || (el.getAttribute('aria-hidden') === 'true' && el.tabIndex === -1)) continue;
+      if (/honey|hpot|^hp[_-]?|leave.*(blank|empty)|do not fill|bot.?check|^url2 ?$|^website2 ?$|^fax_only ?$|^confirm_url ?$/i.test(`${f.name || f.id} ${f.label}`) || (el.closest('[aria-hidden="true"]') && el.tabIndex === -1) || (/^(text|email|tel|url|number|textarea)$/.test(el.type) && +getComputedStyle(el).zIndex < 0)) continue;
+      if (isQuestion(el, f, root)) { if (!el.value) { ask = ask || el; el.style.outline = '3px solid #C2440B'; el.style.outlineOffset = '2px'; } continue; }   // "What is 3 + 4?": yours to answer
       const cls = classify(el, f);
       const req = el.required || el.getAttribute('aria-required') === 'true' || /\*/.test(f.label);
       try {
@@ -267,7 +281,7 @@
       if (/\*|required|at least/i.test(legend)) { const it = items.find(i => !/none|n\/a/i.test(txt(i.closest('label')))) || items[0]; check(it); mark(it); count++; }
     }
     if (root.querySelector('[role="combobox"],[aria-haspopup="listbox"]')) skipped.push('a custom dropdown');
-    return { count, root, skipped };
+    return { count, root, skipped, ask };
   }
 
   /* ---------------------------------------------------------- panel and send detection */
@@ -358,7 +372,7 @@
       const r = fill(P);
       if (!r.count) return;
       toForm(r.root);
-      if (TOP) filledPanel(r); else send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() });
+      if (TOP) filledPanel(r); else send({ type: 'frameFilled', count: r.count, skipped: r.skipped, ask: !!r.ask, cap: captchaKind() });
     };
     const obs = new MutationObserver(() => { if (!t) t = setTimeout(tick, 250); });
     obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'open'] });
@@ -393,7 +407,7 @@
     return txt(pick);
   }
   function filledPanel(r, cap = captchaKind()) {
-    showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
+    showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${r.ask ? 'Answer the question outlined in orange, then press the form’s send button.' : cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
       ${r.skipped && r.skipped.length ? `<p class="bad">Fill yourself: ${[...new Set(r.skipped)].join(', ')}.</p>` : ''}
       <p>It’s marked sent here automatically when the site confirms.</p>
       <div class="r">${cap === 'visible' ? '<button class="b pr" data-a="captcha">Go to CAPTCHA</button>' : ''}<button class="b" data-a="refill">Fill again</button><button class="b" data-a="sent">I sent it</button></div>`);
@@ -417,17 +431,15 @@
       return;
     }
     toForm(r.root);
-    showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
-      ${r.skipped.length ? `<p class="bad">Fill yourself: ${[...new Set(r.skipped)].join(', ')}.</p>` : ''}
-      <p>It’s marked sent here automatically when the site confirms.</p>
-      <div class="r">${cap === 'visible' ? '<button class="b pr" data-a="captcha">Go to CAPTCHA</button>' : ''}<button class="b" data-a="refill">Fill again</button><button class="b" data-a="sent">I sent it</button></div>`);
+    filledPanel(r, cap);
+    if (r.ask && !again) { const at = r.ask; setTimeout(() => at.focus({ preventScroll: true }), 700); }
     if (!again) { watchForSuccess(P); if (cap === 'visible') { const c = document.querySelector(CAPTCHA); if (c) { c.style.outline = '3px solid #7A4FE0'; c.style.outlineOffset = '4px'; } } }
   }
 
   // Messages relayed by the extension's background: Fill again reaches forms inside frames; frames report what they filled.
   try {
     chrome.runtime.onMessage.addListener((m) => {
-      if (m && m.type === 'refill' && !TOP && CUR) { const r = fill(CUR); if (r.count) send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() }); }
+      if (m && m.type === 'refill' && !TOP && CUR) { const r = fill(CUR); if (r.count) send({ type: 'frameFilled', count: r.count, skipped: r.skipped, ask: !!r.ask, cap: captchaKind() }); }
       if (m && m.type === 'frameFilled' && TOP && CUR) filledPanel(m, m.cap);
     });
   } catch { /* extension reloaded */ }
@@ -448,7 +460,7 @@
       if (p) setTimeout(() => run(p, false), 600); // same tab, next page of the site (for example the contact page)
     } else {
       const p = await send({ type: 'getPayload' });
-      if (p) setTimeout(() => { CUR = p; const r = fill(p); if (r.count) toForm(r.root); if (r.count) send({ type: 'frameFilled', count: r.count, skipped: r.skipped, cap: captchaKind() }); watchForms(p); }, 900);
+      if (p) setTimeout(() => { CUR = p; const r = fill(p); if (r.count) toForm(r.root); if (r.count) send({ type: 'frameFilled', count: r.count, skipped: r.skipped, ask: !!r.ask, cap: captchaKind() }); watchForms(p); }, 900);
     }
   })();
 })();

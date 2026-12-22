@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LeadsHunter Form Filler",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Fills contact forms from your LeadsHunter manual queue as the right sender profile. You solve the CAPTCHA and press send.",
   "permissions": ["storage", "alarms"],
   "host_permissions": ["<all_urls>"],

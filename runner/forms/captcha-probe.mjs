@@ -41,7 +41,9 @@ function widgetOf(tag) {
 /** Typed-code and sum CAPTCHAs ("What is 3 + 4?", Really Simple CAPTCHA images) in a block of form markup. */
 const TEXT_CAPTCHA_NAME = /captcha|security.?code|verification.?code|anti.?spam|spam.?(check|question|answer)|human.?(check|test|verification)/i;
 const NOT_A_CAPTCHA_FIELD = /(g-recaptcha|h-captcha|cf-turnstile|frc-captcha)-response|recaptcha.?(token|response|v3)|captcha.?(token|response)|captcha_settings/i;
-export const MATH_QUESTION = /\b(what\s+is|what's|solve|calculate|sum\s+of|how\s+much\s+is)?\s*\d{1,2}\s*(\+|plus|-|minus|x|×|\*|times)\s*\d{1,2}\s*(=|\?)/i;
+// Kept word for word in three places (here, captchaInPage below and extension/fill.js), as each runs on its own; a test compares them.
+const NUM = '(?:\\d{1,3}|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)', OPS = '(?:\\+|plus|added to|-|−|–|minus|x|×|\\*|times|multiplied by|÷|\\s/\\s|divided by)';
+export const MATH_QUESTION = new RegExp(`(?<![\\w.])${NUM}\\s*(?:\\+|plus|added to|minus|x|×|\\*|times|multiplied by|÷|divided by)\\s*${NUM}\\s*(?:=|\\?|equals?\\b)|(?<![\\w.])${NUM}\\s*[-−–/]\\s*${NUM}\\s*(?:=|equals?\\b)|\\b(?:what(?:\\s+is|'s|’s)|solve|calculate|compute|how much is|answer|value|result|enter|add)(?:\\s+(?:the|this|that|result|value|answer|sum|total|of|to|for|is|simple|math|maths|problem|question|equation|please))*[\\s:]*(?<![\\w.])${NUM}\\s*${OPS}\\s*${NUM}(?![\\w/-])|\\b(?:sum|total|product|difference)\\s+(?:of|between)\\s+${NUM}\\s+(?:and|&|\\+)\\s+${NUM}\\b|\\b(?:add|multiply)\\s+${NUM}\\s+(?:and|to|by|with)\\s+${NUM}\\b`, 'i');
 function textCaptchaIn(html) {
   for (const m of html.matchAll(/<input\b[^>]*>/gi)) {
     const tag = m[0], type = (attr(tag, 'type') || 'text').toLowerCase();
@@ -126,14 +128,17 @@ export function captchaInPage() {
     const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2 && styleOk(el); };
     const NAME = /captcha|security.?code|verification.?code|anti.?spam|spam.?(check|question|answer)|human.?(check|test|verification)/i;
     const NOT = /(g-recaptcha|h-captcha|cf-turnstile|frc-captcha)-response|recaptcha.?(token|response|v3)|captcha.?(token|response)|captcha_settings/i;
-    const MATH = /\b(what\s+is|what's|solve|calculate|sum\s+of|how\s+much\s+is)?\s*\d{1,2}\s*(\+|plus|-|minus|x|×|\*|times)\s*\d{1,2}\s*(=|\?)/i;
+    const NUM = '(?:\\d{1,3}|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)', OPS = '(?:\\+|plus|added to|-|−|–|minus|x|×|\\*|times|multiplied by|÷|\\s/\\s|divided by)';
+    const MATH = new RegExp(`(?<![\\w.])${NUM}\\s*(?:\\+|plus|added to|minus|x|×|\\*|times|multiplied by|÷|divided by)\\s*${NUM}\\s*(?:=|\\?|equals?\\b)|(?<![\\w.])${NUM}\\s*[-−–/]\\s*${NUM}\\s*(?:=|equals?\\b)|\\b(?:what(?:\\s+is|'s|’s)|solve|calculate|compute|how much is|answer|value|result|enter|add)(?:\\s+(?:the|this|that|result|value|answer|sum|total|of|to|for|is|simple|math|maths|problem|question|equation|please))*[\\s:]*(?<![\\w.])${NUM}\\s*${OPS}\\s*${NUM}(?![\\w/-])|\\b(?:sum|total|product|difference)\\s+(?:of|between)\\s+${NUM}\\s+(?:and|&|\\+)\\s+${NUM}\\b|\\b(?:add|multiply)\\s+${NUM}\\s+(?:and|to|by|with)\\s+${NUM}\\b`, 'i');
+    // The question is often a line of its own above the box: read whatever belongs to this input alone, and the line before it.
+    const around = (inp) => { let w = inp; while (w.parentElement && w.parentElement !== root && w.parentElement.querySelectorAll('input:not([type=hidden]),textarea,select').length === 1) w = w.parentElement; const before = w.previousElementSibling; return `${w === inp ? '' : w.innerText || ''} ${before && !before.querySelector('input,textarea,select') ? before.innerText || '' : ''}`.slice(-300); };
     for (const inp of root.querySelectorAll('input')) {
       if (!['text', 'number', 'tel', ''].includes((inp.getAttribute('type') || 'text').toLowerCase()) || !vis(inp)) continue;
       const lab = [inp.id && document.querySelector(`label[for="${CSS.escape(inp.id)}"]`), inp.closest('label')].filter(Boolean).map(l => l.innerText).join(' ');
       const near1 = (inp.parentElement && inp.parentElement.innerText || '').slice(0, 160);
       const sig = `${inp.name} ${inp.id} ${inp.placeholder || ''} ${inp.getAttribute('aria-label') || ''} ${lab}`;
       if (NAME.test(sig) && !NOT.test(sig)) return { kind: 'visible', type: 'Text CAPTCHA' };
-      if (MATH.test(`${lab} ${inp.placeholder || ''} ${near1}`)) return { kind: 'visible', type: 'Math question' };
+      if (MATH.test(lab) || MATH.test(inp.placeholder || '') || MATH.test(inp.getAttribute('aria-label') || '') || MATH.test(near1) || MATH.test(around(inp))) return { kind: 'visible', type: 'Math question' };
     }
     for (const img of root.querySelectorAll('img[src*="captcha" i]')) if (vis(img)) return { kind: 'visible', type: 'Text CAPTCHA' };
   }

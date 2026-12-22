@@ -5,7 +5,7 @@ import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_
 
 const now = () => Date.now();
 import { cleanNames } from './names.js';
-import { TOOL_CAP, PROFILE_LIMIT, MAX_RUNNERS, LEASE_MS, profileCap, campaignCap, planRun, commonOffset, interleave, runnerSplit } from './pacing.js';
+import { TOOL_CAP, PROFILE_LIMIT, MAX_RUNNERS, LEASE_MS, profileCap, campaignCap, planRun, commonOffset, byLocalTime, interleave, runnerSplit } from './pacing.js';
 const TEST_MAX = 25;
 const SENT = ['sent', 'submitted', 'sent_manual'];
 const STATUSES = ['queued', 'sending', 'sent', 'submitted', 'manual', 'sent_manual', 'failed', 'skipped'];
@@ -1201,11 +1201,12 @@ export function pickClaims(rows, groups, k, room = null) {
   }
   return out;
 }
+const COOL_MS = 7 * 864e5;   // a business that another campaign just reached waits this long before this one writes to it
 /** Create an outreach job. Send: claims queued rows. Test: marks rows to try without sending. Returns an error string or null.
  *  A send claims its rows in a fixed number of queries, however many variants and sender profiles the campaign has: each
  *  query used to cover one variant and profile, and with 60 profiles and 4 variants a run made hundreds of them, so the
  *  request ran out of its query allowance before it could start the runner. */
-async function startJob(env, c, mode, count, perSender = null, parallel = false, prep = null, spreadMs = null) {
+async function startJob(env, c, mode, count, perSender = null, parallel = false, prep = null, spreadMs = null, localH = null) {
   if (!parallel && await activeJob(env, c.id)) return { error: 'A run is already in progress for this campaign.' };
   const t = now();
   const job = await env.DB.prepare("INSERT INTO searches (kind, name, params, status, to_check, created_at, campaign_id) VALUES ('outreach', ?, ?, 'queued', 0, ?, ?) RETURNING id")
@@ -1222,14 +1223,20 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
     const want = count - fu;
     if (want > 0) {
       // New leads, oldest first, from open batches only (each part reads just its own id range). A few extra rows are read
-      // in case some profiles are out of room today.
-      const groups = variantGroups(c, P.vs), room = perSender || null, rows = [];
+      // in case some profiles are out of room today; a spread run looks a little further down the line, so it can send
+      // first to the businesses that are open right now. A business another campaign reached this week waits its turn.
+      const groups = variantGroups(c, P.vs), room = perSender || null, pool = localH == null ? want * 3 : Math.max(want * 3, 120);
+      let rows = [];
       for (const seg of P.plan) {
-        if (rows.length >= want * 3) break;
-        const where = seg.batch == null ? 'batch_id IS NULL' : 'batch_id = ?';
-        rows.push(...(await env.DB.prepare(`SELECT id, variant, sender_id FROM outreach WHERE campaign_id = ? AND status = 'queued' AND id BETWEEN ? AND ? AND ${where} ORDER BY id LIMIT ?`)
-          .bind(c.id, seg.lo, seg.hi, ...(seg.batch == null ? [] : [seg.batch]), want * 3 - rows.length).all()).results);
+        if (rows.length >= pool) break;
+        const where = seg.batch == null ? 'o.batch_id IS NULL' : 'o.batch_id = ?';
+        rows.push(...(await env.DB.prepare(`SELECT o.id, o.variant, o.sender_id${localH == null ? '' : ', l.region, l.lon'} FROM outreach o${localH == null ? '' : ' CROSS JOIN leads l ON l.id = o.lead_id'}
+          WHERE o.campaign_id = ? AND o.status = 'queued' AND o.id BETWEEN ? AND ? AND ${where}
+            AND NOT EXISTS (SELECT 1 FROM outreach x INDEXED BY outreach_lead WHERE x.lead_id = o.lead_id AND x.campaign_id != o.campaign_id AND (x.status = 'sending' OR x.sent_at >= ?))
+          ORDER BY o.id LIMIT ?`)
+          .bind(c.id, seg.lo, seg.hi, ...(seg.batch == null ? [] : [seg.batch]), t - COOL_MS, pool - rows.length).all()).results);
       }
+      if (localH != null) rows = byLocalTime(rows, localH, commonOffset(rows));
       const picks = pickClaims(rows, groups, want, room ? { ...room } : null);
       if (picks.length) {
         // One write for the whole run. Ids and profile ids are integers from the database, so they're written into the
@@ -1256,12 +1263,12 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
   return { error: null, id: job.id, n };
 }
 /** Start sending n forms now, split across GitHub runners that work at the same time (about 100 forms, 7 minutes, each). */
-async function startRunners(env, c, n, perSender, spreadMs = null) {
+async function startRunners(env, c, n, perSender, spreadMs = null, localH = null) {
   const busy = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM searches WHERE status IN ('queued','running') AND kind = 'outreach' AND ${REAL_JOB}`).first()).n;
   const room = { ...(perSender || {}) }, out = { error: null, empty: false, runners: 0, n: 0 };
   const prep = await sendPrep(env, c);
   for (const k of runnerSplit(n, Math.max(1, MAX_RUNNERS - busy))) {
-    const r = await startJob(env, c, 'send', k, perSender ? room : null, true, prep, spreadMs);
+    const r = await startJob(env, c, 'send', k, perSender ? room : null, true, prep, spreadMs, localH);
     if (r.error) { out.error = r.error; break; }
     if (r.empty) { out.empty = !out.runners; break; }
     out.runners++; out.n += r.n;
@@ -1428,9 +1435,10 @@ export async function tickCampaign(env, c, at = now()) {
     // Sender profiles take turns: each sends only its share of this run (a few forms), so none sends back to back for long.
     const nS = Object.keys(L.perSender).length || 1, cap = Math.max(2, Math.ceil(p.n / nS) + 1);
     const per = Object.fromEntries(Object.entries(L.perSender).map(([id, v]) => [id, Math.min(v, cap)]));
-    const r = await startRunners(env, c, p.n, per, p.spreadMin * 6e4);
+    const r = await startRunners(env, c, p.n, per, p.spreadMin * 6e4, nowH);
     // The next run: a minute early, so the 10-minute check that falls just after it isn't missed.
-    await setNext(r.n ? at + (p.gapMin - 1) * 6e4 : at);
+    // Leads are waiting but none may go yet (another campaign reached them this week): look again in half an hour.
+    await setNext(r.n ? at + (p.gapMin - 1) * 6e4 : r.empty ? at + 29 * 6e4 : at);
     return r.error && !r.error.startsWith('A run') ? r.error : null;
   } catch (e) { await setNext(at).catch(() => {}); throw e; }
 }
@@ -1583,7 +1591,7 @@ async function autoPause(env, cid, why) {
   ]);
 }
 /** After a send run: pause the campaign if most filled forms failed to go through, or if two runs in a row failed. */
-async function checkRun(env, s, b) {
+export async function checkRun(env, s, b) {
   let params = {}; try { params = JSON.parse(s.params || '{}'); } catch { /* none */ }
   if (params.mode === 'test' || !s.campaign_id) return;
   const c = await env.DB.prepare('SELECT id, status FROM campaigns WHERE id = ?').bind(s.campaign_id).first();
@@ -1592,6 +1600,18 @@ async function checkRun(env, s, b) {
   const ok = (out.confirmed || 0) + (out.submitted || 0), bad = FILLED_FAIL.reduce((a, k) => a + (reasons[k] || 0), 0);
   if (ok + bad >= 6 && ok / (ok + bad) < 0.4)
     return autoPause(env, c.id, `in the last run only ${ok} of ${ok + bad} filled forms went through. The forms may be rejecting something in the message or sender profile. Check the failed results, then resume.`);
+  // Spread runs are only a few forms each, so the last runs are judged together too (one small row per campaign).
+  const blocked = reasons['blocked-by-spam-check'] || 0;
+  if (ok + bad + blocked) {
+    const k = 'recent:' + c.id; let last = []; try { last = JSON.parse((await env.DB.prepare('SELECT v FROM meta WHERE k = ?').bind(k).first())?.v || '[]'); } catch { /* start over */ }
+    // Runs from the last 3 days, newest first, until they add up to about 20 forms.
+    const keep = []; let n = 0, O = 0, F = 0, B = 0;
+    for (const r of [[now(), ok, bad, blocked], ...last]) { if (n >= 20 || r[0] < now() - 3 * 864e5) break; keep.push(r); O += r[1]; F += r[2]; B += r[3]; n += r[1] + r[2] + r[3]; }
+    const why = O + F >= 12 && O / (O + F) < 0.4 ? `over its last runs only ${O} of ${O + F} filled forms went through. The forms may be rejecting something in the message or sender profile. Check the failed results, then resume.`
+      : n >= 20 && B / n >= 0.6 ? `spam filters turned away ${B} of its last ${n} forms. Sending more now would waste leads. Shorten the message, take out links, or lower the daily limit, then resume.` : null;
+    await env.DB.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').bind(k, JSON.stringify(why ? [] : keep)).run();   // a resume starts with a clean slate
+    if (why) return autoPause(env, c.id, why);
+  }
   if (b.error) {
     const prev = await env.DB.prepare("SELECT status FROM searches WHERE kind = 'outreach' AND campaign_id = ? AND id < ? ORDER BY id DESC LIMIT 1").bind(c.id, s.id).first();
     if (prev && prev.status === 'failed') return autoPause(env, c.id, 'two sending runs in a row stopped early. Check the last error, then resume.');

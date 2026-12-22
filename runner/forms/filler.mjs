@@ -18,16 +18,18 @@ const ERROR_SEL = '[role="alert"],.error,.errors,.field-error,.invalid-feedback,
 /* ------------------------------------------------------------------ in-page scanner */
 // Runs inside the page/frame. Picks the best contact container and tags its fields with data-lh ids.
 function scanInPage(prevMax) {
+  // Cut out of view with CSS clipping: on the page, but nobody can see it.
+  const cut = (s) => (/absolute|fixed/.test(s.position) && /^rect\(\s*(\d+)(?:px)?[, ]+(\d+)(?:px)?[, ]+\1(?:px)?[, ]+\2(?:px)?\s*\)$/.test(s.clip)) || /inset\(\s*(100|[5-9]\d)(\.\d+)?%|circle\(\s*0|polygon\(\s*0(px|%)? 0(px|%)?(, 0(px|%)? 0(px|%)?)+\s*\)/.test(s.clipPath || '');
   const vis = (el) => {
     if (!el || !el.isConnected) return false;
     const s = getComputedStyle(el);
-    if (s.display === 'none' || s.visibility === 'hidden' || +s.opacity < 0.05) return false;
+    if (s.display === 'none' || s.visibility === 'hidden' || +s.opacity < 0.05 || cut(s)) return false;
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return false;
-    if (r.right < -100 || r.bottom < -100 || r.left > innerWidth + 2000) return false;
+    if (r.right + scrollX < 0 || r.bottom + scrollY < 0 || r.left > innerWidth + 2000) return false;
     if (el.closest('[aria-hidden="true"]')) return false;
     let p = el.parentElement;
-    while (p && p !== document.body) { const ps = getComputedStyle(p); if (ps.display === 'none' || ps.visibility === 'hidden' || +ps.opacity < 0.05) return false; if (ps.overflow === 'hidden' && p.getBoundingClientRect().height < 2) return false; p = p.parentElement; }
+    while (p && p !== document.body) { const ps = getComputedStyle(p); if (ps.display === 'none' || ps.visibility === 'hidden' || +ps.opacity < 0.05 || cut(ps)) return false; if (ps.overflow === 'hidden' && p.getBoundingClientRect().height < 2) return false; p = p.parentElement; }
     return true;
   };
   const txt = (el) => (el ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '');
@@ -103,6 +105,8 @@ function scanInPage(prevMax) {
   const captcha = probe.kind === 'visible', captchaType = probe.type;
   let n = prevMax;
   const fields = [];
+  // The styled dropdown people click, next to the real hidden <select>.
+  const standIn = (el) => { const near = (n) => vis(n) && n.tagName !== 'LABEL' && !n.querySelector('input:not([type=hidden]),textarea') && !n.matches('input,textarea,button[type=submit]'); return [el.previousElementSibling, el.nextElementSibling].some(n => n && near(n)) || (!!el.parentElement && el.parentElement.tagName !== 'FORM' && vis(el.parentElement) && [...el.parentElement.children].some(n => n !== el && near(n))); };
   for (const el of fieldsIn(best)) {
     const type = (el.tagName === 'INPUT' ? (el.type || 'text') : el.tagName.toLowerCase()).toLowerCase();
     const isChoice = type === 'checkbox' || type === 'radio';
@@ -110,7 +114,9 @@ function scanInPage(prevMax) {
     const visible = vis(el) || (isChoice && el.closest('label') && vis(el.closest('label'))) || (isChoice && el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`) && vis(document.querySelector(`label[for="${CSS.escape(el.id)}"]`))) || (type === 'file' && el.closest('label,div') && vis(el.closest('label,div')));
     const nm = (el.name || el.id || '');
     // Spam traps: honeypot names, or inputs hidden from screen readers and skipped by Tab (WPForms, Gravity Forms…). Filling one gets the message thrown away.
-    const trap = /honey|hpot|^hp[_-]?|ohnohoney|leave.*(blank|empty)|do not fill|bot.?check|^url2$|^website2$|^fax_only$|^confirm_url$/i.test(nm + ' ' + label) || (el.tabIndex === -1 && !isChoice && el.getAttribute('autocomplete') === 'off' && !vis(el)) || (!isChoice && el.getAttribute('aria-hidden') === 'true' && el.tabIndex === -1) || !!el.closest('[aria-hidden="true"][tabindex="-1"]');
+    const trap = /honey|hpot|^hp[_-]?|ohnohoney|leave.*(blank|empty)|do not fill|bot.?check|^url2$|^website2$|^fax_only$|^confirm_url$/i.test(nm + ' ' + label) || (el.tabIndex === -1 && !isChoice && el.getAttribute('autocomplete') === 'off' && !vis(el)) || (!isChoice && el.getAttribute('aria-hidden') === 'true' && el.tabIndex === -1) || !!el.closest('[aria-hidden="true"][tabindex="-1"]')
+      || (!isChoice && el.tagName !== 'SELECT' && type !== 'file' && +getComputedStyle(el).zIndex < 0)   // tucked behind the page
+      || (el.tagName === 'SELECT' && !vis(el) && !el.required && !standIn(el));   // a hidden dropdown with no styled one in its place
     if (!el.hasAttribute('data-lh')) el.setAttribute('data-lh', String(++n));
     const req = el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$|\*\s|required/i.test(label) || /required/i.test(el.className || '');
     const opts = el.tagName === 'SELECT' ? [...el.options].map(o => ({ value: o.value, text: o.text.trim(), disabled: o.disabled })) : [];

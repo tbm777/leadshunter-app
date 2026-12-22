@@ -56,6 +56,20 @@ test('the website check labels a form CAPTCHA only for a widget inside it', () =
   assert.equal(detectForm('<script src="https://www.google.com/recaptcha/api.js"></script>' + form()).captcha, null);
 });
 
+test('math questions are recognised, and hours, sizes and ranges are not', async () => {
+  const { MATH_QUESTION: M } = await import('../runner/forms/captcha-probe.mjs');
+  for (const t of ['What is 3 + 4?', '5+3=', '12 - 4 =', 'What’s 7 x 2', 'what is five plus two?', 'Please enter the sum of 4 and 5', 'Add 3 and 9', 'Solve: 8 - 3', 'Enter the value of 6 + 1 *', 'What is the answer to 10 / 2?', '9 plus one equals', 'Answer this math problem: 2 + 2'])
+    assert.ok(M.test(t), t);
+  for (const t of ['512-555-0142', 'Open 9 - 5', '24/7?', 'Is this for 24/7 service?', 'How many guests, 10-20?', 'Budget 5-10k', 'What is your phone number?', 'What is 2/3 page ad', 'Date 12/22/2026', 'Plan A + B', 'Add 2 photos', 'What is 1-800-555-0100'])
+    assert.ok(!M.test(t), t);
+});
+test('the robot, its page check and the form filler share one definition of a math question', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../runner/forms/captcha-probe.mjs', import.meta.url), 'utf8'), ext = readFileSync(new URL('../extension/fill.js', import.meta.url), 'utf8');
+  const defs = [...(src + ext).matchAll(/MATH(?:_QUESTION)? = (new RegExp.*)/g)].map(m => m[1]), nums = [...(src + ext).matchAll(/const (NUM = .*)/g)].map(m => m[1]);
+  assert.equal(defs.length, 3); assert.equal(new Set(defs).size, 1); assert.equal(nums.length, 3); assert.equal(new Set(nums).size, 1);
+});
+
 test('the send button is chosen over Next, Back and Upload', () => {
   assert.equal(pickSubmit([{ id: 1, text: 'Upload file', type: 'button' }, { id: 2, text: 'Send Message', type: 'submit' }]).id, 2);
   assert.equal(pickSubmit([{ id: 1, text: 'Back', type: 'button' }, { id: 2, text: '', type: 'image' }]).id, 2);

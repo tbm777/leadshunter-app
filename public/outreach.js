@@ -182,7 +182,7 @@ function emptyCampaigns() {
     <div class="row" style="justify-content:center;padding:0 0 28px">${OS.senders.length ? `<button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button>` : `<button class="btn primary" data-o="newsender">${A.ic('plus')}Create sender profile</button>`}</div></div>`;
 }
 /** Spread (the default): small runs at irregular times through the sending hours. Fast: everything at once. */
-const PACE_HELP = { spread: 'Recommended. Forms go out in small runs at irregular times, every 20 to 60 minutes, busier in business hours in the leads’ time zone, and the sender profiles take turns. What’s ready today finishes before the window closes, so the traffic looks like people filling forms.', fast: 'The day’s forms go out right away, many robots at once. Bursts like this are more likely to be blocked by spam filters.' };
+const PACE_HELP = { spread: 'Recommended. Forms go out in small runs at irregular times, every 20 to 60 minutes, businesses that are open right now first (East before West), and the sender profiles take turns. A business another campaign reached in the last 7 days waits. What’s ready today finishes before the window closes, so the traffic looks like people filling forms.', fast: 'The day’s forms go out right away, many robots at once. Bursts like this are more likely to be blocked by spam filters.' };
 /** Plain-English plan for "Spread through the day", from the same rules as src/pacing.js (planRun). */
 function spreadPlan(limit, startH, endH) {
   const span = endH - startH;
@@ -1148,8 +1148,8 @@ function showOpenLink(id) {
 
 /* ------------------------------------------------------------------ manual queue */
 const hasExt = () => !!document.documentElement.dataset.lhExt;
-// The newest extension version (1.5.0 keeps sent marks in the browser while LeadsHunter is over its daily limit; older ones still fill).
-const EXT_LATEST = '1.5.0';
+// The newest extension version (1.6.0 leaves sums and codes to you and skips more spam traps; 1.5.0 keeps sent marks in the browser while LeadsHunter is over its daily limit; older ones still fill).
+const EXT_LATEST = '1.6.0';
 const extOld = () => { const v = document.documentElement.dataset.lhExt; if (!v) return false; const a = v.split('.').map(Number), b = EXT_LATEST.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) < b[i]; } return false; };
 function b64url(str) { return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 function fillUrl(it, c, snd, url, subject, message) {
@@ -1193,7 +1193,7 @@ function manualView() {
 }
 function mqHead() {
   return `<div class="head"><div><h1>Manual queue</h1><p>${MQ.items.length ? `<b class="num">${A.fmt(MQ.items.length)}</b> ${MQ.items.length === 1 ? 'task needs' : 'tasks need'} you.` : ''} Forms with a CAPTCHA, calls and follow-ups you do by hand.${MQ.done ? ` <span class="okline">${A.ic('check', 12)}${MQ.done} done this session</span>` : ''}</p></div>
-    <div class="row">${hasExt() ? (extOld() ? `<button class="btn" data-o="extguide" title="The new version keeps your sent marks in the browser when LeadsHunter is over its daily limit, and sends them when it's back">${A.ic('download', 14)}Update the form filler</button>` : `<span class="extok">${A.ic('check', 13)}Form filler installed</span>`) : `<button class="btn primary" data-o="extguide">${A.ic('download', 14)}Get the form filler</button>`}</div></div>`;
+    <div class="row">${hasExt() ? (extOld() ? `<button class="btn" data-o="extguide" title="The new version points you at math questions instead of filling them, and skips more hidden spam traps">${A.ic('download', 14)}Update the form filler</button>` : `<span class="extok">${A.ic('check', 13)}Form filler installed</span>`) : `<button class="btn primary" data-o="extguide">${A.ic('download', 14)}Get the form filler</button>`}</div></div>`;
 }
 function mqBulkHTML() {
   const n = MQ.checked ? MQ.checked.size : 0;

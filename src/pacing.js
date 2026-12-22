@@ -108,6 +108,16 @@ export function commonOffset(rows) {
   const best = Object.entries(n).sort((a, z) => z[1] - a[1])[0];
   return best ? +best[0] : 0;
 }
+export const DAY_START = 8, DAY_END = 18;   // a business's own working day, local time
+/** Which waiting leads go first at Pacific hour nowH: those in their own working day, the ones whose day ends soonest first
+ *  (East before West), then the rest, busiest local hour first. off: used when a lead's place is unknown. Order is kept on ties. */
+export function byLocalTime(rows, nowH, off = 0) {
+  const rank = r => {
+    const o = leadOffset(r.region, r.lon) ?? off, h = (((nowH + o) % 24) + 24) % 24;
+    return h >= DAY_START && h < DAY_END ? 100 + o : hourWeight(h);
+  };
+  return rows.map(r => [rank(r), r]).sort((a, z) => z[0] - a[0]).map(x => x[1]);
+}
 /** Order a run's forms so the same sender profile is never used twice in a row when another one is waiting. */
 export function interleave(items, key) {
   const groups = new Map();
