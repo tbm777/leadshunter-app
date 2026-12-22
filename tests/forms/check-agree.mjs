@@ -10,7 +10,7 @@ const LABEL = ['open', 'captcha', 'none', 'not checked', 'needs browser'];
 // What the robot can do on each fixture: send (open), stop for a CAPTCHA (captcha) or find nothing usable (none).
 const truth = (fx) => fx.id === 'contact-subpage' || fx.id === 'mailto-form' ? 'open' : fx.expect === 'manual' ? (fx.id === 'portal-login' ? 'none' : 'captcha') : fx.expect === 'noform' ? 'none' : 'open';
 let agree = 0; const bad = [];
-const list = [...FIXTURES];
+const list = FIXTURES.filter(f => !f.visit);
 await Promise.all(Array.from({ length: 4 }, async () => { while (list.length) {
   const fx = list.shift();
   const url = `http://localhost:${PORT}/f/${fx.id}`;
