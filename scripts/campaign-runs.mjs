@@ -1,0 +1,33 @@
+// Today's sending runs, side by side: what each run was given, how it ended and why forms didn't go through.
+// Totals only (campaigns by number; no names, messages, addresses or websites): GitHub logs on a public repo are public.
+// Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, HOURS (how far back, default 24).
+const TOKEN = process.env.CLOUDFLARE_API_TOKEN, ACCOUNT = process.env.CLOUDFLARE_ACCOUNT_ID, SINCE = Date.now() - (+process.env.HOURS || 24) * 36e5;
+const cf = async (method, path, body) => { const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}${path}`, { method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); const j = await r.json(); if (!j.success) throw new Error(JSON.stringify(j.errors)); return j.result; };
+const db = (await cf('GET', '/d1/database?name=leadshunter')).find(d => d.name === 'leadshunter');
+let read = 0;
+const q = async (sql) => { const r = (await cf('POST', `/d1/database/${db.uuid}/query`, { sql }))[0]; read += r.meta?.rows_read || 0; return r.results; };
+const at = ms => ms ? new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour12: false }) : '-';
+const table = (title, rows) => { console.log(`\n== ${title}`); for (const r of rows) console.log('  ' + Object.values(r).map(v => (v === null || v === '' ? '-' : String(v))).join(' | ')); };
+const mask = s => String(s || '-').replace(/\S+@\S+/g, '[email]').replace(/https?:\/\/\S+/g, '[url]').replace(/\d/g, '#').slice(0, 110);
+
+const runs = await q(`SELECT s.id, s.campaign_id, s.status, s.to_check, s.checked, s.created_at, s.started_at, s.finished_at, s.error, json_extract(s.params, '$.spread_ms') AS spread, m.data
+  FROM searches s LEFT JOIN job_metrics m ON m.job_id = s.id WHERE s.kind = 'outreach' AND s.created_at >= ${SINCE} ORDER BY s.id`);
+const cids = [...new Set(runs.map(r => r.campaign_id))].map(Number).filter(Boolean);
+table('Runs (run | campaign | status | forms given/tried | created | started | finished | spread min | outcome | reasons | error)', runs.map(r => {
+  const d = JSON.parse(r.data || '{}'), c = d.counts || {}, f = o => Object.entries(o || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
+  return { a: r.id, b: r.campaign_id, c: r.status, d: `${r.to_check}/${r.checked}`, e: at(r.created_at), f: at(r.started_at), g: at(r.finished_at), h: r.spread ? Math.round(r.spread / 6e4) : 'fast', i: f(c.outcome), j: f(c.reason), k: mask(r.error) };
+}));
+if (cids.length) {
+  const IN = cids.join(',');
+  table('Campaigns (campaign | status | mode | pace | daily limit | hours | days | extra profiles | message length | links in message | next run)', await q(`SELECT id, status, mode, pace, daily_limit, window_start || '-' || window_end AS h, weekdays,
+    CASE WHEN COALESCE(extra_senders, '') = '' THEN 0 ELSE LENGTH(extra_senders) - LENGTH(REPLACE(extra_senders, ',', '')) + 1 END AS n, LENGTH(message) AS len,
+    (LENGTH(LOWER(message)) - LENGTH(REPLACE(LOWER(message), 'http', ''))) / 4 AS links, next_send_at FROM campaigns WHERE id IN (${IN})`).then(x => x.map(r => ({ ...r, next_send_at: at(r.next_send_at) }))));
+  table('Leads by campaign (campaign | status | reason | count)', await q(`SELECT campaign_id, status, reason, COUNT(*) n FROM outreach WHERE campaign_id IN (${IN}) AND updated_at >= ${SINCE} GROUP BY 1, 2, 3 ORDER BY 1, n DESC`));
+  table('Site builder of the forms tried (campaign | builder | result | count)', await q(`SELECT o.campaign_id, COALESCE(l.platform, '?') p, o.status, COUNT(*) n FROM outreach o JOIN leads l ON l.id = o.lead_id
+    WHERE o.campaign_id IN (${IN}) AND o.updated_at >= ${SINCE} AND o.attempt_at IS NOT NULL GROUP BY 1, 2, 3 ORDER BY 1, n DESC LIMIT 60`));
+  const ev = {};
+  for (const r of await q(`SELECT campaign_id, reason, evidence FROM outreach WHERE campaign_id IN (${IN}) AND updated_at >= ${SINCE} AND sent_at IS NULL AND evidence IS NOT NULL`)) { const k = `${r.campaign_id} | ${r.reason} | ${mask(r.evidence)}`; ev[k] = (ev[k] || 0) + 1; }
+  table('What the sites said (campaign | reason | message | count, 3+ only)', Object.entries(ev).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, n]) => ({ k, n })));
+  table('Auto-pauses (key | why)', (await q(`SELECT k, v FROM meta WHERE k IN (${cids.map(i => `'autopause:${i}'`).join(',')})`)).map(r => { const v = JSON.parse(r.v || '{}'); return { k: r.k, at: at(v.at), w: mask(v.why) }; }));
+}
+console.log(`\nRows read: ${read}`);
