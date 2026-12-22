@@ -10,7 +10,9 @@ const LABEL = ['open', 'captcha', 'none', 'not checked', 'needs browser'];
 // What the robot can do on each fixture: send (open), stop for a CAPTCHA (captcha) or find nothing usable (none).
 const truth = (fx) => fx.id === 'contact-subpage' || fx.id === 'mailto-form' ? 'open' : fx.expect === 'manual' ? (fx.id === 'portal-login' ? 'none' : 'captcha') : fx.expect === 'noform' ? 'none' : 'open';
 let agree = 0; const bad = [];
-for (const fx of FIXTURES) {
+const list = [...FIXTURES];
+await Promise.all(Array.from({ length: 4 }, async () => { while (list.length) {
+  const fx = list.shift();
   const url = `http://localhost:${PORT}/f/${fx.id}`;
   const r = await checkSite(url, { form: true, email: false });
   if ([FORM.NEEDS_BROWSER, FORM.OPEN, FORM.CAPTCHA].includes(r.form) || (r.form === FORM.NONE && (r.site === SITE.LOADS || r.site === SITE.SLOW))) {
@@ -19,7 +21,7 @@ for (const fx of FIXTURES) {
   }
   const got = LABEL[r.form], want = truth(fx);
   if (got === want) agree++; else bad.push(`${fx.id}: check says ${got}, robot can do ${want}`);
-}
+} }));
 await closeBrowser(); close();
 console.log(bad.join('\n'));
 console.log(`\nWebsite check agrees with the robot on ${agree}/${FIXTURES.length} fixtures`);

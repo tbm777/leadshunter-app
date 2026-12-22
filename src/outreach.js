@@ -1463,10 +1463,10 @@ export async function settleJobs(env) {
   // Driven by the few rows in flight (a small index on status = 'sending'), each checking its own job by id. Every
   // 10 minutes, so it must not read the outreach table or the list of past runs.
   const ended = "EXISTS (SELECT 1 FROM searches s WHERE s.id = outreach.job_id AND s.kind = 'outreach' AND s.status IN ('failed','cancelled','done'))";
-  if (!(await env.DB.prepare(`SELECT 1 FROM outreach WHERE status = 'sending' AND ${ended} LIMIT 1`).first())) return;   // the usual case: nothing to settle
+  if (!(await env.DB.prepare(`SELECT 1 FROM outreach INDEXED BY outreach_sender_sending WHERE status = 'sending' AND ${ended} LIMIT 1`).first())) return;   // the usual case: nothing to settle
   await env.DB.batch([
-    env.DB.prepare(`UPDATE outreach SET status = CASE WHEN step > 1 THEN COALESCE(prev_status, 'sent') ELSE 'queued' END, next_at = CASE WHEN step > 1 THEN ? ELSE next_at END, job_id = NULL WHERE status = 'sending' AND attempt_at IS NULL AND ${ended}`).bind(now()),
-    env.DB.prepare(`UPDATE outreach SET status = 'manual', reason = 'interrupted', updated_at = ? WHERE status = 'sending' AND ${ended}`).bind(now()),
+    env.DB.prepare(`UPDATE outreach INDEXED BY outreach_sender_sending SET status = CASE WHEN step > 1 THEN COALESCE(prev_status, 'sent') ELSE 'queued' END, next_at = CASE WHEN step > 1 THEN ? ELSE next_at END, job_id = NULL WHERE status = 'sending' AND attempt_at IS NULL AND ${ended}`).bind(now()),
+    env.DB.prepare(`UPDATE outreach INDEXED BY outreach_sender_sending SET status = 'manual', reason = 'interrupted', updated_at = ? WHERE status = 'sending' AND ${ended}`).bind(now()),
   ]);
 }
 /** Once a day (the first background run after 3 AM Pacific): recount outreach_counts from the rows themselves, in case

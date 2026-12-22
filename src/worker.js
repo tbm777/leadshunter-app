@@ -519,7 +519,7 @@ async function getSnapshot(env) {
   // A snapshot saved before a fresh start (purge_floor) would bring back leads that are gone.
   const floor = +((await env.DB.prepare("SELECT v FROM meta WHERE k = 'purge_floor'").first())?.v || 0);
   if ((meta.seq || 0) < floor) { await r.value.cancel(); return new Response(null, { status: 204 }); }
-  return new Response(r.value, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-seq': String(meta.seq || 0), 'x-count': String(meta.count || 0), 'x-cols': (meta.cols || LEAD_COLS).join(',') } });
+  return new Response(r.value, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-seq': String(meta.seq || 0), 'x-count': String(meta.count || 0), 'x-full': String(meta.full || 0), 'x-cols': (meta.cols || LEAD_COLS).join(',') } });
 }
 export async function getChanges(env, url) {
   const since = Math.max(0, +url.searchParams.get('since') || 0);
@@ -637,9 +637,12 @@ async function runnerRoute(req, env, url) {
   if (p === '/api/runner/snapshot' && m === 'PUT') {
     const seq = +req.headers.get('x-seq') || 0, count = +req.headers.get('x-count') || 0;
     if (!req.body) throw new HttpError(400, 'Missing snapshot body.');
-    await env.KV.put('snapshot', req.body, { metadata: { seq, count, cols: LEAD_COLS, at: now() } });
+    await env.KV.put('snapshot', req.body, { metadata: { seq, count, cols: LEAD_COLS, at: now(), full: +req.headers.get('x-full') || 0 } });
     return json({ ok: true });
   }
+  // The saved snapshot and the changes after it: the runner updates it from these instead of reading every lead again.
+  if (p === '/api/runner/snapshot' && m === 'GET') return getSnapshot(env);
+  if (p === '/api/runner/changes' && m === 'GET') return getChanges(env, url);
   if (!(mm = p.match(/^\/api\/runner\/jobs\/(\d+)(\/[a-z-]+)?$/))) throw new HttpError(404, 'Not found.');
   const id = +mm[1], action = mm[2] || '';
   const wantCells = action === '' && m === 'GET';
@@ -752,6 +755,13 @@ const isTollFree = e164 => !!e164 && /^\+1(800|833|844|855|866|877|888)\d{7}$/.t
 /** A business website, not just a Facebook, Instagram or Yelp page. */
 function realSite(url) { if (!url) return false; try { return !isSocialHost(new URL(url).hostname); } catch { return false; } }
 
+/** Is a business found again different enough to rewrite? Each rewrite costs several rows written, and one more review
+ *  changes nothing you'd filter or sort by: a new phone, hours or closing always counts, ratings and reviews when they moved. */
+export function worthUpdating(old, l) {
+  if ((old.closed ? 1 : 0) !== l.closed || (!old.phone && l.phone) || (!old.phone_e164 && l.phone_e164) || (!old.hours && l.hours)) return true;
+  const more = l.reviews - (old.reviews || 0);
+  return more >= Math.max(5, (old.reviews || 0) * 0.1) || (l.rating != null && Math.abs(l.rating - (old.rating || 0)) >= 0.15);
+}
 /** Save the places found in one map search. Called once per cell by the runner, in order. */
 export async function ingestCell(env, s, params, b) {
   const cellIdx = Math.floor(+b.cell);
@@ -800,7 +810,7 @@ export async function ingestCell(env, s, params, b) {
   const byPid = new Map(), domains = new Set(), phones = new Set();
   const pids = keep.map(l => l.place_id), doms = [...new Set(keep.map(l => l.domain).filter(Boolean))], phs = [...new Set(keep.filter(l => !l.sharedPhone).map(l => l.phone_e164).filter(Boolean))];
   for (const part of chunk(pids, 90)) {
-    const r = await env.DB.prepare(`SELECT id, place_id, deleted, search_id, checked_at FROM leads WHERE place_id IN (${inList(part.length)})`).bind(...part).all();
+    const r = await env.DB.prepare(`SELECT id, place_id, deleted, search_id, checked_at, rating, reviews, hours, closed, phone, phone_e164 FROM leads WHERE place_id IN (${inList(part.length)})`).bind(...part).all();
     for (const x of r.results) byPid.set(x.place_id, x);
   }
   for (const part of chunk(doms, 90)) {
@@ -823,7 +833,7 @@ export async function ingestCell(env, s, params, b) {
     // lead, already counted and checked, so it isn't counted as new or checked again.
     if (ex && ex.deleted && ex.search_id === s.id && ex.checked_at != null) { dup++; continue; }
     if (ex && ex.deleted && inserts.length + revives.length < remaining) { revives.push(l); continue; }
-    if (ex) { updates.push(l); dup++; continue; }
+    if (ex) { if (worthUpdating(ex, l)) updates.push(l); dup++; continue; }
     if ((l.domain && domains.has(l.domain)) || (l.phone_e164 && !l.sharedPhone && phones.has(l.phone_e164))) { dup++; continue; }
     if (inserts.length + revives.length >= remaining) continue;
     if (l.domain) domains.add(l.domain);

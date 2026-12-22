@@ -40,7 +40,9 @@ test('a lead found again is rewritten only when something changed', async () => 
   const seq1 = db.prepare('SELECT seq FROM leads WHERE place_id = ?').get('pid1').seq;
   await ingestCell(env, s(), { nCells: 3 }, { cell: 1, places: [place] });
   assert.equal(db.prepare('SELECT seq FROM leads WHERE place_id = ?').get('pid1').seq, seq1, 'nothing changed: not rewritten');
-  await ingestCell(env, s(), { nCells: 3 }, { cell: 2, places: [{ ...place, reviews: 12 }] });
+  await ingestCell(env, s(), { nCells: 3 }, { cell: 1, places: [{ ...place, reviews: 12, rating: 4.4 }] });
+  assert.equal(db.prepare('SELECT seq FROM leads WHERE place_id = ?').get('pid1').seq, seq1, 'two more reviews: not worth the rows written');
+  await ingestCell(env, s(), { nCells: 3 }, { cell: 2, places: [{ ...place, reviews: 40 }] });
   const l = db.prepare('SELECT seq, reviews FROM leads WHERE place_id = ?').get('pid1');
-  assert.ok(l.seq > seq1); assert.equal(l.reviews, 12);
+  assert.ok(l.seq > seq1); assert.equal(l.reviews, 40);
 });

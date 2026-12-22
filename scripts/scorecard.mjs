@@ -28,6 +28,8 @@ say(`Outcomes: ${Object.entries(d.outcome).map(([k, v]) => `${k} ${v}`).join(', 
 if (Object.keys(d.why || {}).length) say(`Why forms were not confirmed (robot's last steps, seen 2+ times): ${Object.entries(d.why).map(([k, v]) => `${k} ×${v}`).join(' | ')}`);
 say(`Reasons: ${Object.entries(d.reason).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${v}`).join(', ') || '-'}`);
 say(`By form tool: ${Object.entries(d.tools).sort((a, b) => b[1].n - a[1].n).map(([t, g]) => `${t} ${g.n} (ok ${(g.confirmed || 0) + (g.ready || 0)})`).join(', ') || '-'}`);
+if (Object.keys(d.tool_reasons || {}).length) say(`Why, by form tool: ${Object.entries(d.tool_reasons).map(([t, g]) => `${t}: ${Object.entries(g).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, n]) => `${k} ${n}`).join(', ')}`).join(' | ')}`);
+if (Object.keys(d.refused_by || {}).length) say(`Refusals came as: ${Object.entries(d.refused_by).map(([k, n]) => `${k} ${n}`).join(', ')}`);
 say(`Runner time: ${d.runner_minutes} min${d.minutes_per_1000_forms != null ? `, about ${d.minutes_per_1000_forms} min per 1,000 forms` : ''}.`);
 
 // Free-tier usage from Cloudflare analytics (needs an API token with Analytics read; skipped otherwise).

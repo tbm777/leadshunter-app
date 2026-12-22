@@ -173,7 +173,7 @@ async function serve(env) {
 }
 function runRunner(api, extraEnv = {}) {
   const child = spawn(process.execPath, [join(ROOT, 'runner', 'run.mjs')], {
-    env: { ...process.env, LH_API: api, RUNNER_SECRET: SECRET, JOB_ID: '1', GMAPS_BIN: join(ROOT, 'tests', 'helpers', 'fake-gosom.mjs'), RUN_URL: '', MAP_CONCURRENCY: '2', HEARTBEAT_MS: '300', ...extraEnv },
+    env: { ...process.env, LH_API: api, RUNNER_SECRET: SECRET, JOB_ID: '1', GMAPS_BIN: join(ROOT, 'tests', 'helpers', 'fake-gosom.mjs'), RUN_URL: '', MAP_CONCURRENCY: '2', HEARTBEAT_MS: "300", MAP_GAP_MS: "0", ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });

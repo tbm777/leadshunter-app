@@ -26,11 +26,13 @@ export async function scorecard(env, days = 7) {
   const stage = (k) => ({ p50: r1(pct(raw(out, k), 0.5)), p95: r1(pct(raw(out, k), 0.95)) });
   // Throughput: forms per minute of runner time, per job, normalised to the job's concurrency.
   const perMin = out.filter(j => j.d.items && j.d.wall_ms > 0).map(j => j.d.items / (j.d.wall_ms / 60000));
-  const outcome = {}, reason = {}, tools = {}, why = {};
+  const outcome = {}, reason = {}, tools = {}, toolReasons = {}, refusedBy = {}, why = {};
   for (const j of out) {
     for (const [k, v] of Object.entries(j.d.counts?.outcome || {})) outcome[k] = (outcome[k] || 0) + v;
     for (const [k, v] of Object.entries(j.d.counts?.reason || {})) reason[k] = (reason[k] || 0) + v;
     for (const [k, v] of Object.entries(j.d.counts?.why || {})) why[k] = (why[k] || 0) + v;
+    for (const [t, g] of Object.entries(j.d.groups?.tool_reason || {})) { const a = (toolReasons[t] ||= {}); for (const [k, v] of Object.entries(g)) a[k] = (a[k] || 0) + v; }
+    for (const [k, v] of Object.entries(j.d.counts?.refused_by || {})) refusedBy[k] = (refusedBy[k] || 0) + v;
     for (const [t, g] of Object.entries(j.d.groups?.tool || {})) { const a = (tools[t] ||= {}); for (const [k, v] of Object.entries(g)) a[k] = (a[k] || 0) + v; }
   }
 
@@ -66,7 +68,7 @@ export async function scorecard(env, days = 7) {
     detail: {
       outreach_jobs: out.length, search_jobs: srch.length, failed_jobs: failedJobs, forms: formsDone, sent_today: sentToday,
       stages: Object.fromEntries(['open', 'settle', 'find', 'fill', 'submit'].map(k => [k, stage(k)])),
-      outcome, reason, tools, why: Object.fromEntries(Object.entries(why).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 30)),
+      outcome, reason, tools, tool_reasons: toolReasons, refused_by: refusedBy, why: Object.fromEntries(Object.entries(why).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 30)),
       search: { map_search: { p50: r1(pct(raw(srch, 'map_search'), 0.5)), p95: r1(pct(raw(srch, 'map_search'), 0.95)) }, check_total: { p50: r1(pct(raw(srch, 'check_total'), 0.5)), p95: r1(pct(raw(srch, 'check_total'), 0.95)) } },
       runner_minutes: minutes, minutes_per_1000_forms: formsDone ? Math.round(minutes / formsDone * 1000) : null,
     },

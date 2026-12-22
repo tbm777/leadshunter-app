@@ -5,12 +5,13 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { splitCell } from '../public/shared/grid.js';
 import { checkSite, FORM, SITE } from './check.mjs';
 import { browserFormCheck, closeBrowser } from './browser.mjs';
 import { runOutreach } from './outreach.mjs';
 import { Metrics } from './lib/metrics.mjs';
+import { Pacer, browserSlotsFor, gosomState } from './lib/pace.mjs';
 
 const SM = new Metrics('search');
 
@@ -23,6 +24,9 @@ const GMAPS = process.env.GMAPS_BIN || './gmaps';
 const MAP_CONCURRENCY = +process.env.MAP_CONCURRENCY || 8;
 const MAP_SAFE = 4;
 let mapLimit = MAP_CONCURRENCY;
+// Starts are spaced out: each search takes about a second, so without this 8 at once would be 8 requests a second.
+const pacer = new Pacer(process.env.MAP_GAP_MS != null ? +process.env.MAP_GAP_MS : 350);
+const MAP_TRIES = 3;          // a map search that failed (no answer, a broken reply) is asked again: its area must not count as empty
 const CHECK_CONCURRENCY = +process.env.CHECK_CONCURRENCY || 24;
 const DEPTH = 5;              // fast-mode batches of ~20 results per map search
 const SATURATED = 18;         // a map search returns at most ~20 businesses: one this full is split into four smaller ones
@@ -63,7 +67,18 @@ async function api(method, path, body, { raw = false, headers = {} } = {}) {
 
 /* ------------------------------------------------------------ gosom */
 let blockedStreak = 0;
-function runGosom(cell, term, dir) {
+async function runGosom(cell, term, dir) {
+  let r;
+  for (let i = 1; i <= MAP_TRIES; i++) {
+    await pacer.turn();
+    r = await gosomOnce(cell, term, dir);
+    if (!r.failed || r.blocked) break;
+    SM.count('map_retry', i < MAP_TRIES ? 'again' : 'gave_up');
+    if (i < MAP_TRIES) await sleep(Math.min(BLOCK_WAIT_MS, 1500 * i));
+  }
+  return r;
+}
+function gosomOnce(cell, term, dir) {
   const [lat, lon, radiusM, zoom] = cell;
   return new Promise(async (resolve) => {
     const id = Math.random().toString(36).slice(2);
@@ -71,21 +86,34 @@ function runGosom(cell, term, dir) {
     await writeFile(qfile, term + '\n');
     const args = ['-fast-mode', '-geo', `${lat},${lon}`, '-zoom', String(zoom), '-radius', String(radiusM), '-depth', String(DEPTH),
       '-input', qfile, '-results', out, '-json', '-c', '1', '-exit-on-inactivity', '1m'];
-    const child = spawn(GMAPS, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(GMAPS, args, { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, RUNNER_SECRET: '', DISABLE_TELEMETRY: '1' } });
     let stderr = '';
     child.stderr.on('data', d => { stderr = (stderr + d).slice(-4000); });
-    const killer = setTimeout(() => child.kill('SIGKILL'), 150000);
+    const killer = setTimeout(() => child.kill('SIGKILL'), 60000);
     const started = Date.now();
+    // gosom has its answer in about a second, but only looks up to see it's finished every 5 (and waits a full minute after
+    // an error). Fast mode writes exactly one line, an empty area included, so the run ends as soon as that line is complete.
+    let state = 'running', closed = false;
+    (async () => {
+      while (!closed && state === 'running') {
+        await sleep(80);
+        state = gosomState(await readFile(out, 'utf8').catch(() => ''), stderr);
+      }
+      if (!closed) child.kill('SIGKILL');
+    })();
+    child.on('error', () => { closed = true; clearTimeout(killer); resolve({ places: [], code: -1, blocked: false, failed: true, stderr: 'could not start' }); });
     child.on('close', async (code) => {
+      closed = true;
       SM.time('map_search', Date.now() - started);
       clearTimeout(killer);
-      let places = [];
+      let places = [], answered = false;
       try {
         const text = await readFile(out, 'utf8');
         // gosom writes one JSON value per line: a single place, or (in fast mode) a list of places.
         for (const line of text.split('\n')) {
           if (!line.trim()) continue;
           let v; try { v = JSON.parse(line); } catch { continue; }
+          answered = true;
           for (const o of (Array.isArray(v) ? v : [v])) if (o && typeof o === 'object') places.push(toPlace(o));
         }
       } catch { /* no output file */ }
@@ -95,7 +123,7 @@ function runGosom(cell, term, dir) {
       SM.time('map_results', valid.length);
       const blocked = !valid.length && /(status(?: code)?[: ]+429|HTTP\/\d(?:\.\d)? 429|\b429 Too Many|unusual traffic|google\.com\/sorry|recaptcha)/i.test(stderr);
       if (blocked && !runGosom.loggedBlock) { runGosom.loggedBlock = true; console.log('Block signal from gosom:', stderr.split('\n').filter(l => /429|unusual|sorry|captcha/i.test(l)).slice(-2).join(' | ').slice(0, 300)); }
-      resolve({ places: valid, code, blocked, stderr });
+      resolve({ places: valid, code: answered ? 0 : code, blocked, failed: !answered && code !== 0, stderr });
     });
   });
 }
@@ -132,14 +160,14 @@ async function searchCell(cell, term, dir, level = 0) {
   let r = await runGosom(cell, term, dir);
   for (let attempt = 1; r.blocked && attempt <= 3; attempt++) {
     blockedStreak++;
-    if (mapLimit > MAP_SAFE) { mapLimit = MAP_SAFE; SM.count('slowed_down', 'yes'); log(`Google pushed back: ${MAP_SAFE} map searches at once from now on.`); }
+    if (mapLimit > MAP_SAFE) { mapLimit = MAP_SAFE; pacer.slowDown(); SM.count('slowed_down', 'yes'); log(`Google pushed back: ${MAP_SAFE} map searches at once from now on.`); }
     log(`Google slowed us down. Waiting ${Math.round(BLOCK_WAIT_MS * attempt / 1000)}s.`);
     await sleep(BLOCK_WAIT_MS * attempt);
     r = await runGosom(cell, term, dir);
   }
   if (r.blocked) return { places: [], extra: 0, blocked: true };
   blockedStreak = 0;
-  if (r.code !== 0 && !r.places.length) log(`gosom exited with ${r.code}: ${r.stderr.split('\n').slice(-3).join(' | ')}`);
+  if (r.failed) log(`A map search failed ${MAP_TRIES} times (gosom ${r.code}): ${r.stderr.split('\n').filter(Boolean).slice(-1).join('').slice(0, 300)}`);
   let places = r.places, extra = 0;
   if (places.length >= SATURATED && level < MAX_SPLIT_LEVEL) {
     const seen = new Set(places.map(p => p.place_id));
@@ -186,12 +214,13 @@ async function flushChecksNow(force = false) {
   }
 }
 // Real-browser checks are slower, so only a few run at once.
-let browserSlots = +process.env.BROWSER_CHECKS || 6;
+let browserBusy = 0;
 const browserWaiters = [];
+const browserRoom = () => browserBusy < browserSlotsFor(undefined, undefined, +process.env.BROWSER_CHECKS || 0);
 async function withBrowserSlot(fn) {
-  while (browserSlots <= 0) await new Promise(r => browserWaiters.push(r));
-  browserSlots--;
-  try { return await fn(); } finally { browserSlots++; const w = browserWaiters.shift(); if (w) w(); }
+  while (!browserRoom()) await new Promise(r => { browserWaiters.push(r); setTimeout(r, 2000); });   // the load may have eased meanwhile
+  browserBusy++;
+  try { return await fn(); } finally { browserBusy--; const w = browserWaiters.shift(); if (w) w(); }
 }
 async function checkOne([id, website]) {
   const t0 = Date.now();
@@ -204,10 +233,14 @@ async function checkOne([id, website]) {
     const loads = r.site === SITE.LOADS || r.site === SITE.SLOW;
     if (checkOpts.form && ([FORM.NEEDS_BROWSER, FORM.OPEN, FORM.CAPTCHA].includes(r.form) || (r.form === FORM.NONE && loads))) {
       try {
-        const tb = Date.now();
+        const tq = Date.now();
         // A hard time limit per site: one page that never settles must not stall the whole job.
-        const b = await withBrowserSlot(() => Promise.race([browserFormCheck(r.form_url || website), new Promise(res => setTimeout(() => res({ form: FORM.NEEDS_BROWSER }), 60000))]));
-        SM.time('browser_check', Date.now() - tb);
+        const b = await withBrowserSlot(async () => {
+          const tb = Date.now(); let t;
+          SM.time('browser_wait', tb - tq);
+          try { return await Promise.race([browserFormCheck(r.form_url || website), new Promise(res => { t = setTimeout(() => res({ form: FORM.NEEDS_BROWSER }), 60000); })]); }
+          finally { clearTimeout(t); SM.time('browser_check', Date.now() - tb); }
+        });
         if (b.form !== FORM.NEEDS_BROWSER) Object.assign(r, b);
       } catch (e) { log('browser check failed', e.message); }
     }
@@ -233,7 +266,34 @@ function startCheckWorkers() {
 let mapsDone = false;
 
 /* ------------------------------------------------------------ snapshot */
+/** The saved snapshot plus what changed since, so only changed leads are read from the database. Null: build it from scratch. */
+async function updatedSnapshot() {
+  const res = await fetch(`${API}/api/runner/snapshot`, { headers: { authorization: `Bearer ${SECRET}` } });
+  if (res.status !== 200) return null;
+  const snap = JSON.parse(gunzipSync(Buffer.from(await res.arrayBuffer())).toString());
+  const full = +res.headers.get('x-full') || 0;
+  if (!full || Date.now() - full > 7 * 864e5 || !Array.isArray(snap.rows) || !snap.seq) return null;   // a fresh one every week
+  const byId = new Map(snap.rows.map(r => [r[0], r]));
+  // A little overlap: a change that was still being saved when the last snapshot was made is picked up now.
+  let since = Math.max(1, snap.seq - 500), changed = 0;
+  for (;;) {
+    const r = await api('GET', `/api/runner/changes?since=${since}&limit=3000`);
+    if (r.reset || r.cols.join() !== snap.cols.join()) return null;
+    const del = r.cols.indexOf('deleted');
+    for (const x of r.rows) { if (x[del]) byId.delete(x[0]); else byId.set(x[0], x); }
+    changed += r.rows.length; since = Math.max(since, r.seq);
+    if (!r.more) break;
+  }
+  return { cols: snap.cols, rows: [...byId.values()].sort((a, b) => a[0] - b[0]), seq: since, full, changed };
+}
+async function saveSnapshot({ cols, rows, seq, full }) {
+  const gz = gzipSync(Buffer.from(JSON.stringify({ cols, rows, seq })));
+  await api('PUT', '/api/runner/snapshot', gz, { raw: true, headers: { 'x-seq': String(seq), 'x-count': String(rows.length), 'x-full': String(full), 'content-type': 'application/octet-stream' } });
+  return (gz.length / 1024).toFixed(0);
+}
 async function rebuildSnapshot() {
+  const inc = await updatedSnapshot().catch(() => null);
+  if (inc) { const kb = await saveSnapshot(inc); log(`Snapshot saved: ${inc.rows.length} leads, ${kb} KB (${inc.changed} changes read).`); return; }
   const rows = [];
   let after = 0, cols = null;
   while (true) {
@@ -245,9 +305,8 @@ async function rebuildSnapshot() {
   }
   const seqIdx = cols.indexOf('seq');
   const seq = rows.reduce((m, r) => Math.max(m, r[seqIdx] || 0), 0);
-  const gz = gzipSync(Buffer.from(JSON.stringify({ cols, rows, seq })));
-  await api('PUT', '/api/runner/snapshot', gz, { raw: true, headers: { 'x-seq': String(seq), 'x-count': String(rows.length), 'content-type': 'application/octet-stream' } });
-  log(`Snapshot saved: ${rows.length} leads, ${(gz.length / 1024).toFixed(0)} KB.`);
+  const kb = await saveSnapshot({ cols, rows, seq, full: Date.now() });
+  log(`Snapshot saved: ${rows.length} leads, ${kb} KB (built from scratch).`);
 }
 
 /* ------------------------------------------------------------ main */
@@ -283,11 +342,13 @@ async function main() {
     const todo = cells.map((_, i) => i).filter(i => !isDone(i));
     log(`${todo.length} of ${cells.length} map searches left.`);
     const dir = await mkdtemp(join(tmpdir(), 'lh-'));
+    const countsForms = !!job.limit && !!job.params.form && job.params.form !== 'any';
     let stop = false, next = 0, posted = 0, chain = Promise.resolve();
     await Promise.all(Array.from({ length: MAP_CONCURRENCY }, async (_, w) => {
       while (!stop && !stopMaps && next < todo.length && w < mapLimit) {
-        // Don't run far ahead of the website checks (matters when the limit counts leads with a form).
-        while (wantChecks && checkQueue.length > 80 && !stop && !stopMaps) await sleep(500);
+        // With a limit that counts leads with a form, don't run far ahead of the website checks: areas searched past the
+        // limit are wasted. Without one every area is needed anyway, so the map searches never wait.
+        while (wantChecks && countsForms && checkQueue.length > 150 && !stop && !stopMaps) await sleep(500);
         if (stop || stopMaps) break;
         const idx = todo[next++];
         const cell = cells[idx];
@@ -331,7 +392,7 @@ async function main() {
   const st = metrics.stages;
   const sp = SM.counts.split || {};
   if (sp.full || sp.probe_only) log(`Full areas: ${sp.full || 0} split fully, ${sp.probe_only || 0} already covered (1 probe instead of 4 searches).`);
-  if (st.map_search) log(`Timing: map search p50 ${(st.map_search.p50 / 1000).toFixed(1)}s, ${st.map_search.n} searches; site check p50 ${st.check_total ? (st.check_total.p50 / 1000).toFixed(1) : '-'}s.`);
+  if (st.map_search) log(`Timing: map search p50 ${(st.map_search.p50 / 1000).toFixed(1)}s, ${st.map_search.n} searches; site check p50 ${st.check_total ? (st.check_total.p50 / 1000).toFixed(1) : '-'}s${st.browser_check ? ` (browser ${(st.browser_check.p50 / 1000).toFixed(1)}s, waiting for a free one ${(st.browser_wait.p50 / 1000).toFixed(1)}s)` : ''}.`);
   const fin = await api('POST', `/api/runner/jobs/${JOB}/finish`, { error, metrics });
   // Resumed meanwhile: the new run saves its own snapshot, so don't hold it up.
   if (fin && fin.superseded) { log('The search was resumed: the new run takes it from here.'); return; }
