@@ -155,7 +155,7 @@ function campaignsView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'campaigns' && A.render()); return loading(); }
   const cs = OS.campaigns;
   const today = cs.reduce((a, c) => a + c.today, 0), all = cs.reduce((a, c) => a + contacted(c), 0), queued = cs.reduce((a, c) => a + c.counts.queued, 0);
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Campaigns</h1><p>Each campaign sends one message through contact forms, at the pace you set. Sending runs on GitHub, so it costs nothing.</p></div>
+  return `<div class="head"><div><h1>Campaigns</h1></div>
     <div class="row"><button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button></div></div>
   ${!OS.senders.length ? `<div class="note">${A.ic('alert')}<div><b>Start with a sender profile.</b> Forms ask for your name, email and phone, so the campaign needs them before it can send. <button class="linkbtn" data-o="newsender">Create sender profile</button></div></div>` : ''}
   ${cs.length ? `<div class="card ministats ostats">
@@ -1192,7 +1192,7 @@ function manualView() {
     <div class="mqgrid"><div class="card mqlist" id="mq-list">${mqList()}</div><div class="card mqwork" id="mq-detail">${mqDetail()}</div></div>`;
 }
 function mqHead() {
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Manual queue</h1><p>${MQ.items.length ? `<b class="num">${A.fmt(MQ.items.length)}</b> ${MQ.items.length === 1 ? 'task needs' : 'tasks need'} you.` : ''} Calls and manual follow-ups from your sequences, forms with a CAPTCHA, and anything the robot couldn't finish.${MQ.done ? ` <span class="okline">${A.ic('check', 12)}${MQ.done} done this session</span>` : ''}</p></div>
+  return `<div class="head"><div><h1>Manual queue</h1><p>${MQ.items.length ? `<b class="num">${A.fmt(MQ.items.length)}</b> ${MQ.items.length === 1 ? 'task needs' : 'tasks need'} you.` : ''} Forms with a CAPTCHA, calls and follow-ups you do by hand.${MQ.done ? ` <span class="okline">${A.ic('check', 12)}${MQ.done} done this session</span>` : ''}</p></div>
     <div class="row">${hasExt() ? (extOld() ? `<button class="btn" data-o="extguide" title="The new version keeps your sent marks in the browser when LeadsHunter is over its daily limit, and sends them when it's back">${A.ic('download', 14)}Update the form filler</button>` : `<span class="extok">${A.ic('check', 13)}Form filler installed</span>`) : `<button class="btn primary" data-o="extguide">${A.ic('download', 14)}Get the form filler</button>`}</div></div>`;
 }
 function mqBulkHTML() {
@@ -1497,7 +1497,7 @@ function messagesView() {
   if (!NT.loaded) { loadNotes(); return loading(); }
   NT.biz ||= 'all';
   if (NT.folder && !isFolder(NT.notes.find(f => f.id === NT.folder))) NT.folder = null;
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Playbook</h1><p>Message ideas and drafts for each business. When one's ready, use it in a campaign in one click.</p></div>
+  return `<div class="head"><div><h1>Playbook</h1></div>
     <div class="row"><button class="btn" data-o="newfolder">${A.ic('folder', 15)}New folder</button><button class="btn primary" data-o="newnote">${A.ic('plus')}New note</button></div></div>
   ${NT.notes.length ? `<div class="pb-bar"><div class="biztabs" id="nt-biz-tabs">${ntBizTabs()}</div>
       <div class="pb-tools"><select class="input pb-stage" id="nt-stage" aria-label="Stage">${ntTabs()}</select><div class="lsearch">${A.ic('find', 15)}<input id="nt-q" placeholder="Search notes" value="${A.esc(NT.q)}" autocomplete="off"></div></div></div>
@@ -1925,7 +1925,7 @@ const fakePhone = ph => /555[\s.-]?01\d\d\b/.test(String(ph || '').replace(/\D/g
 function sendersView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'senders' && A.render()); return loading(); }
   const total = OS.senders.length;
-  return `<div class="head"><div><div class="eyebrow">Outreach</div><h1>Sender profiles</h1><p>Who your forms come from. Each business has avatars, the people it sends as, and each avatar has its own emails.</p></div>
+  return `<div class="head"><div><h1>Sender profiles</h1></div>
     <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div>
   ${total ? `<div class="sp-stats" id="sp-stats">${spStatsHTML()}</div>` : ''}
   ${total > 6 ? `<div class="card sp-bar" id="sp-bar">${spBar()}</div>` : ''}
@@ -1966,7 +1966,7 @@ function spBulk() {
 }
 const SP_PAGE = 20;
 // Avatar colours: by the avatar's place in its business, so neighbouring cards never share one.
-const AV_HUES = ['#EE6420', '#2F66D8', '#1C8F58', '#7A4FE0', '#0E7490', '#B4236B', '#B57A00', '#4F5B6E'];
+const AV_HUES = ['#1D5B42', '#2C62B8', '#C2440B', '#7A4FE0', '#0E7490', '#B4236B', '#B57A00', '#4F5B6E'];
 const CHEV = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 /** Today's sends and limits, campaigns and placeholder phones, for a set of profiles. */
 function spStats(list, used) {

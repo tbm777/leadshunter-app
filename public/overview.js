@@ -19,39 +19,32 @@ function stats() {
 const greet = () => { const h = ptClock().hour; return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
 const n = v => (v === null || v === undefined ? '<span class="ov-wait">—</span>' : compact(v));
 
-/** The top row, in the campaign page's dashboard style: leads on the left, today's sending in the middle, campaigns on the right. */
-const pct = (v, tot) => (tot ? Math.round(v / tot * 100) : 0);
-function leadsPanel(s) {
-  const row = (col, label, v, tip) => `<a class="dk-kpi ov-row" href="#leads" style="--c:${col}" data-tip="${A.esc(tip)}"><div class="dk-kt"><span class="dk-kl"><i></i>${label}</span><b class="num">${compact(v)}</b><em class="num">${pct(v, s.total)}%</em></div>
-    <div class="dk-kb"><i style="width:${s.total ? Math.max(v ? 1.5 : 0, v / s.total * 100).toFixed(1) : 0}%"></i></div></a>`;
-  return `<div class="dk-panel dk-tele"><div class="dk-h"><span class="dk-k">Leads</span><span class="dk-sub num" data-tip="${A.fmt(s.total)} leads">${compact(s.total)} total</span></div>
-    ${row('var(--accent)', 'With a form', s.withForm, `${A.fmt(s.withForm)} leads whose website has a contact form`)}
-    ${row('var(--info)', 'Ready to contact', s.ready, `${A.fmt(s.ready)} leads still marked New whose website has a contact form`)}
-    ${row('var(--ok)', 'Reached', s.reached, `${A.fmt(s.reached)} leads marked Contacted or Replied`)}</div>`;
-}
+/** Today's sending: how much of the daily limit is used, then where it went. */
 function todayPanel(s) {
-  const have = s.sentToday !== null, p = have && s.cap ? s.sentToday / s.cap : 0;
-  const a1 = -135 + 270 * Math.min(1, Math.max(0, p));
+  const have = s.sentToday !== null, p = have && s.cap ? Math.min(1, s.sentToday / s.cap) : 0;
   const sending = (s.campaigns || []).some(c => c.sending);
-  return `<div class="dk-panel dk-core ov-today ${sending ? 'is-live' : ''}"><div class="dk-h"><span class="dk-k">Today</span><span class="dk-sub num">${have ? `${Math.round(Math.min(1, p) * 100)}% of limit` : ''}</span></div>
-    <a class="dk-gaugewrap ov-gauge" href="#campaigns" data-tip="${have ? `${A.fmt(s.sentToday)} of ${A.fmt(s.cap)} forms sent today (all campaigns, Pacific time)` : 'Loading'}">
-      <svg class="dk-gauge" viewBox="0 0 160 160" aria-hidden="true"><path class="dk-gt" d="${arcPath(80, 80, 64, -135, 135)}"/><path class="dk-gticks" d="${arcPath(80, 80, 74, -135, 135)}"/>${p > 0.004 ? `<path class="dk-gv" d="${arcPath(80, 80, 64, -135, a1)}"/>` : ''}</svg>
-      <div class="dk-gmid"><b class="num">${have ? compact(s.sentToday) : n(null)}</b><span>${have ? `of ${compact(s.cap)} sent` : 'forms sent'}</span></div></a>
-    <span class="dk-state"><i></i>${!s.campaigns ? 'Loading' : sending ? 'Sending now' : 'Not sending'}</span>
-    <p class="cov-note">Resets at midnight PT.</p></div>`;
+  return `<section class="card ov-card"><div class="ov-today">
+      <div class="ov-tl"><h3>Sent today</h3><span class="ov-state ${sending ? 'live' : ''}">${!s.campaigns ? '' : sending ? '<i></i>Sending now' : 'Not sending right now'}</span></div>
+      <div class="ov-tn"><b class="num">${have ? A.fmt(s.sentToday) : n(null)}</b><span>${have ? `of ${A.fmt(s.cap)} forms` : 'forms'}</span></div>
+      <div class="ov-tb" role="img" aria-label="${have ? `${Math.round(p * 100)}% of today's limit used` : 'Loading'}"><i style="width:${(p * 100).toFixed(1)}%"></i></div>
+    </div><div class="ov-list">${campaignsBlock(s)}</div></section>`;
 }
-function campPanel(s, o) {
-  const r = (label, v, small, link) => `<div class="cov-r"><span>${label}</span><b class="num">${v}</b><small>${small}</small>${link}</div>`;
-  return `<div class="dk-panel ov-side"><div class="dk-h"><span class="dk-k">Campaigns</span><a class="linkbtn muted" href="#campaigns">All campaigns</a></div>
-    <div class="cov-rows">
-      ${r('Active', n(s.activeCampaigns), 'Campaigns turned on', '')}
-      ${r('Needs you', o.loaded ? `<span class="${s.manual ? 'ov-hot' : ''}">${compact(s.manual)}</span>` : n(null), 'In the Manual queue', s.manual ? '<a class="linkbtn" href="#manual">Open</a>' : '')}
-      ${r('Sent', s.sentAll !== null ? `<span data-tip="${A.fmt(s.sentAll)} forms">${compact(s.sentAll)}</span>` : n(null), 'Forms, all time', '')}
-      ${r('Added', compact(s.addedToday), 'Leads today (PT)', '')}
-    </div></div>`;
+/** What to do next, most urgent first. Empty means the robot has everything it needs. */
+function todoPanel(s, o) {
+  const items = [];
+  for (const a of (o.alerts || [])) if (a.href !== '#manual') items.push([a.level === 'bad' ? 'bad' : 'warn', a.text, a.href || '#campaigns', 'Open']);
+  if (s.manual) items.unshift(['hot', `<b class="num">${A.fmt(s.manual)}</b> ${s.manual === 1 ? 'lead' : 'leads'} to contact by hand`, '#manual', 'Open queue', true]);
+  const week = Date.now() - 3 * 86400e3;
+  for (const j of (A.ST.searches || []).filter(j => j.kind !== 'outreach' && j.status === 'failed' && (j.finished_at || j.created_at) > week).slice(0, 2)) items.push(['bad', `Search “${j.name}” stopped early`, '#find', 'Resume']);
+  if (o.loaded && !o.senders?.length) items.push(['warn', 'Add a sender profile so campaigns can send', '#senders', 'Add']);
+  if (s.campaigns && !s.activeCampaigns) items.push(['warn', 'No campaign is running', '#campaigns', 'Campaigns']);
+  if (s.ready) items.push(['go', `<b class="num">${A.fmt(s.ready)}</b> new leads with a form, not in a campaign yet`, '#leads', 'Leads', true]);
+  return `<section class="card ov-card"><div class="card-h"><h3>Next up</h3></div><div class="ov-list">${!o.loaded ? '<div class="ov-empty">Loading…</div>'
+    : items.length ? items.slice(0, 6).map(([k, t, href, act, html]) => `<a class="ov-todo ${k}" href="${href}"><i aria-hidden="true"></i><span>${html ? t : A.esc(t)}</span><em>${act}</em></a>`).join('')
+      : '<div class="ov-empty">Nothing needs you right now.</div>'}</div></section>`;
 }
 function funnel(s) {
-  const rows = [['Found', s.total, 'Leads in your list'], ['With a form', s.withForm, 'A contact form was found on their website'], ['Reached', s.reached, 'Leads marked Contacted']];
+  const rows = [['Found', s.total, 'Leads in your list'], ['With a form', s.withForm, 'A contact form was found on their website'], ['Reached', s.reached, 'Leads marked Contacted'], ['Replied', s.replied, 'Leads marked Replied']];
   const max = Math.max(1, s.total);
   return rows.map(([l, v, t], i) => {
     const prev = i ? rows[i - 1][1] : 0;
@@ -77,7 +70,7 @@ function campaignsBlock(s) {
     const lbl = c.status === 'active' ? (c.sending ? 'Sending' : 'Active') : c.status === 'paused' ? 'Paused' : 'Draft';
     const lim = c.limit ? Math.min(1, c.today / c.limit) : 0;
     return `<a class="ov-camp" href="#campaign/${c.id}">
-      <span class="ov-dot ${st}" aria-hidden="true"></span><div class="ov-cn"><b>${A.esc(c.name)}</b><small>${lbl} · ${compact(c.sent)} sent</small></div>
+      <span class="ov-dot ${st}" aria-hidden="true"></span><div class="ov-cn"><b>${A.esc(c.name)}</b><small>${lbl}, ${compact(c.sent)} sent so far</small></div>
       <div class="ov-ct" data-tip="${A.esc(c.limit ? `${A.fmt(c.today)} of ${A.fmt(c.limit)} sent today` : `${A.fmt(c.today)} sent today (automatic daily limit)`)}"><b class="num">${compact(c.today)}</b><small>today</small>${c.limit ? `<div class="ov-mini"><i style="width:${(lim * 100).toFixed(1)}%"></i></div>` : ''}</div></a>`;
   }).join('') + (s.campaigns.length > 5 ? `<a class="ov-more" href="#campaigns">All ${A.fmt(s.campaigns.length)} campaigns ${A.ic('arrow', 13)}</a>` : '');
 }
@@ -91,23 +84,18 @@ function searchesBlock(s) {
 function body() {
   const s = stats(), o = OS();
   return `
-  <section class="dk-row1 ov-top" aria-label="At a glance">${leadsPanel(s)}${todayPanel(s)}${campPanel(s, o)}</section>
-  <div class="ov-grid">
-    <section class="card ov-card"><div class="card-h"><div><h3>Pipeline</h3><p>From found to reached, with the share kept at each step</p></div><a class="linkbtn" href="#leads">Leads ${A.ic('arrow', 13)}</a></div>
-      <div class="ov-funnel">${funnel(s)}</div></section>
-    <section class="card ov-card"><div class="card-h"><div><h3>Leads added</h3><p><b class="num">${compact(s.addedToday)}</b> today · <b class="num">${compact(s.addedWeek)}</b> in the last 7 days</p></div><a class="linkbtn" href="#find">Find leads ${A.ic('arrow', 13)}</a></div>
+  <div class="ov-grid lead">${todayPanel(s)}${todoPanel(s, o)}</div>
+  <div class="ov-grid lead">
+    <section class="card ov-card"><div class="card-h"><div><h3>Leads added</h3><p><b class="num">${compact(s.addedToday)}</b> today, <b class="num">${compact(s.addedWeek)}</b> in the last 7 days</p></div></div>
       <div class="ov-chart">${addedChart(s)}</div></section>
-  </div>
-  <div class="ov-grid">
-    <section class="card ov-card"><div class="card-h"><div><h3>Campaigns</h3><p>Today's sends per campaign</p></div><a class="linkbtn" href="#campaigns">Campaigns ${A.ic('arrow', 13)}</a></div>
-      <div class="ov-list">${campaignsBlock(s)}</div></section>
-    <section class="card ov-card"><div class="card-h"><div><h3>Lead searches</h3><p>Searching Google Maps right now</p></div><a class="linkbtn" href="#find">Search history ${A.ic('arrow', 13)}</a></div>
-      <div class="ov-list">${searchesBlock(s)}</div></section>
+    <section class="card ov-card"><div class="card-h"><h3>From found to reached</h3></div>
+      <div class="ov-funnel">${funnel(s)}</div>
+      ${s.searches.length ? `<div class="ov-list ov-run">${searchesBlock(s)}</div>` : ''}</section>
   </div>`;
 }
 
 function view() {
-  return `<div class="head"><div><div class="eyebrow">Workspace</div><h1>Overview</h1><p>${greet()}. Here's where things stand right now.</p></div>
+  return `<div class="head"><div><h1>${greet()}</h1></div>
     <span class="ov-live" id="ov-live"><i aria-hidden="true"></i>Live · ${timeFmt.format(new Date())} PT</span></div>
   <div id="ov" class="ov">${body()}</div><div class="ov-tip" id="ov-tip" role="tooltip" hidden></div>`;
 }

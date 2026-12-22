@@ -53,6 +53,7 @@ const P = {
   shield: '<path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/>', filter: '<path d="M4 5h16l-6 8v6l-4-2v-4z"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', back: '<path d="M19 12H5M11 6l-6 6 6 6"/>', trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', retry: '<path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/>', play: '<path d="M7 4v16l13-8z"/>', logout: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h11"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', dots: '<circle cx="5.5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18.5" cy="12" r="1.3"/>',
 };
 const ic = (n, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n] || ''}</svg>`;
@@ -224,23 +225,62 @@ const NAV = [
 function shell() {
   $('#root').innerHTML = `<div class="app">
     <aside class="rail">
-      <div class="brand"><div class="brand-mark"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div><div><b>LeadsHunter</b><small>Outreach workspace</small></div></div>
-      <nav class="nav" id="nav"></nav>
-      <div class="usage" style="gap:8px"><h4>This browser</h4><p id="railcount">—</p><button class="railbtn" data-act="logout">${ic('logout', 15)}<span>Sign out</span></button></div>
-      <div class="attrib">Place data © <a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a> (CC BY 4.0)</div>
+      <a class="brand" href="#overview" aria-label="LeadsHunter, go to Overview"><span class="brand-mark"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/></svg></span><b>LeadsHunter</b></a>
+      <button class="jump" data-act="jump">${ic('find', 15)}<span>Search</span><kbd class="kbd">${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'} K</kbd></button>
+      <nav class="nav" id="nav" aria-label="Main"></nav>
+      <div class="railfoot"><div class="iconrow"><span class="clock num" id="clock" title="Pacific time: daily limits reset at midnight"></span><button class="iconbtn" data-act="theme" id="themebtn" aria-label="Switch light or dark theme"></button><button class="iconbtn" data-act="logout" title="Sign out" aria-label="Sign out">${ic('logout', 15)}</button></div></div>
     </aside>
-    <div class="main">
-      <header class="top"><div class="crumbs" id="crumbs"></div><span class="clock num" id="clock" style="margin-left:auto"></span><button class="iconbtn" data-act="theme" id="themebtn" aria-label="Switch light or dark theme"></button></header>
-      <main class="page" id="page"></main>
-    </div></div>`;
+    <div class="main"><main class="page" id="page"></main></div></div>`;
   applyTheme(themeGet());
   tickClock();
 }
+const TABBAR = new Set(['overview', 'leads', 'campaigns', 'manual']);   // the phone's bottom bar; the rest is under More
 function renderNav(active) {
-  $('#nav').innerHTML = `<a href="#overview" class="${active === 'overview' ? 'on' : ''}">${ic('overview')}Overview</a><div class="nav-label">Leads</div>` + NAV.map(([id, label, icon]) => `<a href="#${id}" class="${active === id ? 'on' : ''}">${ic(icon)}${label}${id === 'leads' ? `<span class="count">${ST.leads.length >= 1000 ? (ST.leads.length / 1000).toFixed(ST.leads.length >= 10000 ? 0 : 1) + 'k' : ST.leads.length}</span>` : ''}</a>`).join('')
-    + `<div class="nav-label">Outreach</div>` + outreachNav().map(([id, label, icon, n, dot]) => `<a href="${active !== id && NAV_LAST[id] ? NAV_LAST[id] : '#' + id}" class="${active === id ? 'on' : ''}">${ic(icon)}${label}${n ? `<span class="count hot">${n > 999 ? '999+' : n}</span>` : ''}${dot ? `<i class="navdot ${dot}" title="Needs attention"></i>` : ''}</a>`).join('')
-    + `<div class="nav-label">Workspace</div><a href="#usage" class="${active === 'usage' ? 'on' : ''}">${ic('chart')}Usage</a>`;
-  const rc = $('#railcount'); if (rc) rc.textContent = `${fmt(ST.leads.length)} leads stored here, so filtering is instant and free.`;
+  const n = ST.leads.length, link = ([id, label, icon, count = '', dot], href = '#' + id) => `<a href="${href}" class="${active === id ? 'on' : ''}${TABBAR.has(id) ? '' : ' second'}"${active === id ? ' aria-current="page"' : ''}>${ic(icon)}<span>${label}</span>${count}${dot ? `<i class="navdot ${dot}" title="Needs attention"></i>` : ''}</a>`;
+  const cnt = n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : n;
+  $('#nav').innerHTML = link(['overview', 'Overview', 'overview']) + '<div class="nav-label">Leads</div>'
+    + NAV.map(([id, label, icon]) => link([id, label, icon, id === 'leads' ? `<span class="count">${cnt}</span>` : ''])).join('')
+    + '<div class="nav-label">Outreach</div>'
+    + outreachNav().map(([id, label, icon, c, dot]) => link([id, label, icon, c ? `<span class="count hot">${c > 999 ? '999+' : c}</span>` : '', dot], active !== id && NAV_LAST[id] ? NAV_LAST[id] : '#' + id)).join('')
+    + '<div class="nav-label">Workspace</div>' + link(['usage', 'Usage', 'chart'])
+    + `<button class="navmore" data-act="more" aria-haspopup="dialog">${ic('dots')}<span>More</span></button>`;
+}
+/** Phone: everything that isn't in the bottom bar. */
+function moreMenu() {
+  const rest = [...NAV, ...outreachNav(), ['usage', 'Usage', 'chart']].filter(([id]) => !TABBAR.has(id));
+  $('#overlay').innerHTML = `<div class="scrim sheet-up" data-act="close"><div class="upmenu" data-stop role="dialog" aria-label="More">
+    <button data-act="jump">${ic('find')}Search</button>${rest.map(([id, l, i]) => `<a href="#${id}">${ic(i)}${l}</a>`).join('')}
+    <button data-act="theme">${ic('sun')}Switch theme</button><button data-act="logout">${ic('logout')}Sign out</button></div></div>`;
+}
+
+/* ---- Ctrl/Cmd+K: jump to a page, campaign or lead. Everything it searches is already in the browser. */
+const JK = { q: '', hi: 0, items: [] };
+function jumpItems(q) {
+  const has = (t) => String(t || '').toLowerCase().includes(q);
+  const pages = [['overview', 'Overview', 'overview'], ...NAV, ...outreachNav(), ['usage', 'Usage', 'chart']].filter(p => !q || has(p[1])).map(([id, l, i]) => ({ g: 'Pages', l, i, href: '#' + id }));
+  const camps = (outreachState().campaigns || []).filter(c => !q || has(c.name)).slice(0, q ? 6 : 4).map(c => ({ g: 'Campaigns', l: c.name, i: 'campaigns', sub: c.status === 'active' ? 'Active' : c.status === 'paused' ? 'Paused' : 'Draft', href: '#campaign/' + c.id }));
+  const leads = [];
+  if (q.length > 1) for (const l of ST.leads) { if (has(l.name) || has(l.website) || has(l.phone)) { leads.push({ g: 'Leads', l: l.name, i: 'leads', sub: [l.city, l.state].filter(Boolean).join(', '), lead: l.id }); if (leads.length === 8) break; } }
+  return q ? [...camps, ...leads, ...pages] : [...pages, ...camps];
+}
+function jumpOpen() {
+  JK.q = ''; JK.hi = 0;
+  $('#overlay').innerHTML = `<div class="scrim cmdk-scrim" data-act="close"><div class="cmdk" data-stop role="dialog" aria-label="Search">
+    <div class="cmdk-in">${ic('find', 17)}<input id="jk-q" placeholder="Find a lead, campaign or page" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="jk-list"></div>
+    <div class="cmdk-items" id="jk-list" role="listbox"></div></div></div>`;
+  jumpDraw(); $('#jk-q').focus();
+}
+function jumpDraw() {
+  JK.items = jumpItems(JK.q.trim().toLowerCase()); JK.hi = Math.max(0, Math.min(JK.items.length - 1, JK.hi));
+  let g = '';
+  $('#jk-list').innerHTML = JK.items.map((it, i) => `${it.g !== g ? `<div class="cmdk-grp">${g = it.g}</div>` : ''}<button class="cmdk-it ${i === JK.hi ? 'on' : ''}" role="option" aria-selected="${i === JK.hi}" data-jk="${i}">${ic(it.i)}<span class="cmdk-l">${esc(it.l)}</span>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</button>`).join('')
+    || `<div class="empty"><b>No match</b>Try part of a business name, website or phone number.</div>`;
+  $('#jk-list .on')?.scrollIntoView({ block: 'nearest' });
+}
+function jumpGo(i) {
+  const it = JK.items[i]; if (!it) return;
+  closeOverlay();
+  if (it.lead) leadDrawer(it.lead); else location.hash = it.href;
 }
 function tickClock() { const c = $('#clock'); if (c) c.textContent = timeFmt.format(new Date()) + ' PT'; }
 setInterval(tickClock, 30000);
@@ -289,7 +329,7 @@ function render() {
   CURRENT_VIEW = v; CURRENT_ARG = arg;
   NAV_LAST[NAV_ACTIVE[v] || v] = location.hash || '#' + v;
   renderNav(NAV_ACTIVE[v] || v);
-  $('#crumbs').innerHTML = `<span>Workspace</span><span>›</span>` + (CRUMBS[v] ? CRUMBS[v](arg) : `<b>${TITLES[v]}</b>`);
+  document.title = TITLES[v] ? `${TITLES[v]} | LeadsHunter` : 'LeadsHunter';
   // A page that fails to draw shows an error card, never the previous page under the new menu highlight.
   try { $('#page').innerHTML = V[v](arg); MOUNT[v] && MOUNT[v](arg); }
   catch (e) { console.error(e); $('#page').innerHTML = `<div class="card"><div class="empty"><b>This page couldn't load</b>Refresh to try again. If it keeps happening, tell us what you clicked.</div></div>`; }
@@ -317,7 +357,7 @@ const L$ = { F: defaultF(), view: null, openDD: null, ddq: '', sort: 'reviews', 
 const RV_STOPS = [0, 1, 10, 25, 50, 100, 250, 500, 1000, Infinity];
 const STRKEYS = new Set(['chat', 'ads']);   // dropdown filters whose values are names, not numbers
 const YR_STOPS = [0, 5, 10, 15, 20, 30, 50, Infinity];   // years in business buckets: 0–4, 5–9, … 50+
-const ROWH = 54;
+const ROWH = 50;
 
 function facetArrays() {
   return { 0: new Map(), 1: new Int32Array(LOCS.length), 2: new Int32Array(8), 3: new Int32Array(9), 4: new Int32Array(2), 5: new Int32Array(8), 6: new Int32Array(5), 7: new Int32Array(PF.length), 8: new Int32Array(2), 9: new Int32Array(3), 10: new Int32Array(5), 12: new Map(), 15: new Map(), 16: new Map(), 17: new Int32Array(7), 18: new Int32Array(1) };
@@ -379,7 +419,7 @@ function runFilter() {
 }
 
 V.leads = () => `
-  <div class="head"><div><div class="eyebrow">CRM</div><h1>Leads</h1><p>Every business you've found and checked. Filtering runs in your browser, so it's instant and doesn't touch your Cloudflare limits.</p></div>
+  <div class="head"><div><h1>Leads</h1></div>
     <div class="row"><button class="syncbtn" data-act="sync" id="syncbtn"><i></i><span>Synced</span></button><button class="btn" data-act="export">${ic('download')}Export</button><a class="btn primary" href="#find">${ic('find')}Find leads</a></div></div>
   <div class="views" id="lv-views"></div>
   <div class="lgrid">
@@ -389,7 +429,7 @@ V.leads = () => `
       <div class="ltool"><button class="btn sm fbtn" data-act="fopen">${ic('filter', 14)}Filters</button>
         <div class="lsearch">${ic('find', 15)}<input id="lq" placeholder="Search by name, website or phone" value="${esc(L$.F.q)}" autocomplete="off"></div>
         <div class="row" style="gap:6px;color:var(--muted);font-size:12.5px"><span>Sort</span>${fxsHTML('sort')}</div>
-        <span class="lperf" id="lperf"></span></div>
+        </div>
       <div id="lf-selbar"></div>
       <div class="vt" id="vt"><div class="vt-in">
         <div class="vrow vhead"><div><span class="cb" data-act="selall" id="cb-all"></span></div><div><button class="sorth" data-sortcol="name">Business<i></i></button></div><div><button class="sorth" data-sortcol="rating">Rating<i></i></button></div><div>Website</div><div>Form</div><div class="c-ph">Phone</div><div class="c-st">Status</div></div>
@@ -560,7 +600,7 @@ function summaryParts() {
 function renderSum() {
   const p = summaryParts();
   $('#lf-sum').innerHTML = `<span><b class="big num">${fmt(L$.res.length)}</b> of ${fmt(ST.leads.length)} leads</span><span class="lsum-t">${esc(p.length ? p.join(' · ') : 'No filters applied')}</span>${p.length ? `<span class="row" style="margin-left:auto;gap:4px"><button class="btn ghost sm" data-act="saveview">${ic('plus', 13)}Save as view</button><button class="btn ghost sm" data-act="reset">Clear all</button></span>` : ''}`;
-  $('#lperf').textContent = ST.leads.length ? `Filtered ${fmt(ST.leads.length)} leads in ${Math.max(1, Math.round(L$.ms))} ms` : '';
+  const lp = $('#lperf'); if (lp) lp.textContent = ST.leads.length ? `Filtered ${fmt(ST.leads.length)} leads in ${Math.max(1, Math.round(L$.ms))} ms` : '';
   const fb = document.querySelector('.fbtn'); if (fb) fb.innerHTML = ic('filter', 14) + 'Filters' + (activeCount() ? ` (${activeCount()})` : '');
 }
 function renderSel() {
@@ -588,7 +628,7 @@ function renderRows() {
       <div class="cell2"><div class="biz">${esc(L.name)}${L.closed ? ' <span class="tagc">Closed</span>' : ''}</div><div class="sub">${esc(LOCS[L.li])} <span class="dotsep">·</span> ${esc(industryName(L.industry_id))}</div></div>
       <div class="cell2 num">${L.rating == null ? '<span class="none">No reviews</span>' : `<div><span class="stars">★</span> <b>${L.rating.toFixed(1)}</b></div><div class="sub">${fmt(L.reviews)}<span class="rvw"> review${L.reviews === 1 ? '' : 's'}</span></div>`}</div>
       <div class="cell2">${L.website ? `<div class="dom">${esc(L.dom)}</div><div class="sub st-${SS_C[L.site_status]}"><i class="sdot"></i>${SS_SHORT[L.site_status]}</div>` : '<span class="none">No website</span>'}</div>
-      <div>${L.form_status === 0 ? '<span class="pill c-ok">Open form</span>' : L.form_status === 1 ? `<span class="pill c-manual">${esc(L.captcha || 'CAPTCHA')}</span>` : L.form_status === 4 ? '<span class="pill c-idle">Needs browser</span>' : L.form_status === 3 ? '<span class="none">Not checked</span>' : '<span class="none">None</span>'}</div>
+      <div>${L.form_status === 0 ? '<span class="pill c-ok">Open form</span>' : L.form_status === 1 ? `<span class="pill c-idle">${esc(L.captcha || 'CAPTCHA')}</span>` : L.form_status === 4 ? '<span class="pill c-idle">Needs browser</span>' : L.form_status === 3 ? '<span class="none">Not checked</span>' : '<span class="none">None</span>'}</div>
       <div class="num c-ph">${L.phone ? esc(L.phone) : '<span class="none">—</span>'}</div>
       <div class="c-st">${L.status === 0 ? '<span class="none">New</span>' : `<span class="stxt st-${LS_C[L.status]}"><i class="sdot"></i>${LS[L.status]}</span>`}</div></div>`;
   }
@@ -627,7 +667,7 @@ function leadDrawer(id) {
   DRAWER_ID = id;
   const idx = L$.res.findIndex(x => x.id === id), total = L$.res.length;
   const fs = L.form_status, ss = L.site_status;
-  const formPill = fs === 0 ? '<span class="pill c-ok">Open form</span>' : fs === 1 ? `<span class="pill c-manual">${esc(L.captcha || 'CAPTCHA')}</span>` : fs === 4 ? '<span class="pill c-warn">Needs browser check</span>' : fs === 3 ? '<span class="pill c-idle">Not checked</span>' : '<span class="pill c-idle">No form found</span>';
+  const formPill = fs === 0 ? '<span class="pill c-ok">Open form</span>' : fs === 1 ? `<span class="pill c-idle">${esc(L.captcha || 'CAPTCHA')}</span>` : fs === 4 ? '<span class="pill c-warn">Needs browser check</span>' : fs === 3 ? '<span class="pill c-idle">Not checked</span>' : '<span class="pill c-idle">No form found</span>';
   const siteTxt = !L.website ? 'No website' : ss === 0 || ss === 1 ? `${SS_SHORT[ss]} · ${((L.site_ms || 0) / 1000).toFixed(1)} s` : SS[ss];
   const formHelp = fs === 0 ? 'No CAPTCHA detected.' : fs === 1 ? 'The form uses a CAPTCHA, so it needs a person to send it.' : fs === 4 ? 'The form is built with JavaScript and couldn’t be confirmed.' : fs === 3 ? (L.website ? 'Run a check to look for a contact form.' : 'This business has no website.') : 'No contact form was found on the home page or contact pages.';
   const row = (k, v) => `<div class="dk"><dt>${k}</dt><dd>${v}</dd></div>`;
@@ -966,7 +1006,7 @@ V.find = () => {
   if (FS.ind != null && !ST.industries.find(i => i.id === FS.ind && !i.archived)) { FS.ind = null; FS.terms = new Set(); FS.extra = []; }
   const cfg = ST.config || {};
   return `
-  <div class="head"><div><div class="eyebrow">Google Maps</div><h1>Find leads</h1></div></div>
+  <div class="head"><div><h1>Find leads</h1></div></div>
   ${!cfg.github ? `<div class="banner">${ic('alert', 18)}<div><b>Searches can't start yet</b>Add the <code>GH_TOKEN</code> secret in GitHub and run Deploy again.</div></div>` : ''}
   <div class="card fx">
     <div class="fx-bar">
@@ -993,7 +1033,8 @@ V.find = () => {
     ${FS.paste ? `<div class="pastebox fx-paste"><textarea class="input" id="fs-paste" placeholder="One location per line&#10;Austin, TX&#10;78704&#10;Toronto&#10;Dubai" style="min-height:110px"></textarea><div class="row" style="justify-content:space-between"><span class="help" id="paste-msg">${esc(FS.pasteMsg)}</span><div class="row" style="gap:6px"><button class="btn sm ghost" data-fsx="pastetoggle">Cancel</button><button class="btn sm primary" data-fsx="pasteapply">Add locations</button></div></div></div>` : ''}
   </div>
   <div class="card"><div class="card-h"><div><h3>Search history</h3></div><div class="row" style="gap:6px" id="jobs-head">${jobsHeadHTML()}</div></div>
-    <div id="jobs">${jobsHTML()}</div></div>`;
+    <div id="jobs">${jobsHTML()}</div></div>
+  <p class="attrib">Place data © <a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a> (CC BY 4.0)</p>`;
 };
 MOUNT.find = () => {
   loadPlaces().then(() => { const w = $('#fs-where'); if (w) w.innerHTML = whereHTML(); refreshFind([]); }).catch(e => toast(e.message, 'alert'));
@@ -1211,7 +1252,7 @@ function loadIntoForm(j) {
 const IP = { q: '', sort: 'mine', showRemoved: false, menu: null };
 const byPos = (a, b) => (a.position || 0) - (b.position || 0) || a.name.localeCompare(b.name);
 V.industries = () => `
-  <div class="head"><div><div class="eyebrow">Setup</div><h1>Industries</h1><p>The trades you search for, and the terms each one uses on Google Maps.</p></div>
+  <div class="head"><div><h1>Industries</h1><p>The trades you search for, and the terms each one uses on Google Maps.</p></div>
     <button class="btn primary" data-act="indnew">${ic('plus')}Add industry</button></div>
   <div class="indtools">
     <div class="lsearch">${ic('find', 15)}<input id="ind-q" placeholder="Search industries or terms" value="${esc(IP.q)}" autocomplete="off"></div>
@@ -1318,7 +1359,7 @@ async function saveIndustry() {
 /* ================================================================ usage */
 let USAGE = null, USAGE_ERR = '', SCORE = null;
 V.usage = () => `
-  <div class="head"><div><div class="eyebrow">Workspace</div><h1>Usage</h1><p>Cloudflare's free daily limits reset at 4:00 PM PT (midnight UTC). Numbers can lag a few minutes.</p></div>
+  <div class="head"><div><h1>Usage</h1><p>Cloudflare's free daily limits reset at 4:00 PM PT (midnight UTC). Numbers can lag a few minutes.</p></div>
     <button class="btn" data-act="usagerefresh">${ic('retry', 14)}Refresh</button></div>
   <div id="usage">${usageHTML()}</div>`;
 MOUNT.usage = () => loadUsage();
@@ -1594,8 +1635,11 @@ document.addEventListener('click', async (e) => {
     }
     return;
   }
+  if (t.closest?.('[data-jk]')) { jumpGo(+t.closest('[data-jk]').dataset.jk); return; }
   const a = ds('act'); if (!a) return;
   switch (a) {
+    case 'jump': jumpOpen(); break;
+    case 'more': moreMenu(); break;
     case 'logout':
       $('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Sign out" style="width:min(400px,100%)">
         <div class="card-h"><div><h2>Sign out?</h2><p>You'll need the app password to sign back in. Campaigns keep sending on schedule while you're signed out.</p></div></div>
@@ -1760,6 +1804,13 @@ function applyView(id) {
 }
 document.addEventListener('keydown', (e) => {
   const t = e.target;
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && $('#nav')) { e.preventDefault(); if ($('#jk-q')) closeOverlay(); else if (!document.querySelector('#overlay .scrim')) jumpOpen(); return; }
+  if (t.id === 'jk-q') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); JK.hi += e.key === 'ArrowDown' ? 1 : -1; jumpDraw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); jumpGo(JK.hi); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeOverlay(); }
+    return;
+  }
   if (t.id === 'lm-edit' && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); e.stopPropagation(); if (e.key === 'Enter') listRename(); else { LM.editing = null; listModal(LM.ids); } return; }
   if (t.id === 'xname' && e.key === 'Enter') { e.preventDefault(); if (!$('[data-xact="go"]')?.disabled) doExport('go'); return; }
   if (t.id === 'lm-name' && e.key === 'Enter') { e.preventDefault(); document.querySelector(LM.ids.length ? '[data-act="listgo"]' : '[data-act="listcreate"]')?.click(); return; }
@@ -1790,6 +1841,7 @@ document.addEventListener('keydown', (e) => {
 let noteTimer = 0;
 document.addEventListener('input', (e) => {
   const t = e.target;
+  if (t.id === 'jk-q') { JK.q = t.value; JK.hi = 0; jumpDraw(); return; }
   if (t.id === 'lq') { L$.F.q = t.value; changed(); return; }
   if (t.id === 'cj-confirm') { $('#cj-go').disabled = t.value.trim() !== 'DELETE'; return; }
   if (t.id === 'lm-name' && LM.ids.length && LM.pick !== 'new') { lmPick('new', false); return; }
