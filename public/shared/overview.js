@@ -48,7 +48,7 @@ export function overviewStats({ leads = [], searches = [], campaigns = null, lim
   const camps = campaigns ? campaigns.filter(c => c.status !== 'archived') : null;
   const sentOf = c => SENT_KEYS.reduce((n, k) => n + (c.counts?.[k] || 0), 0);
   const campRows = camps ? camps
-    .map(c => ({ id: c.id, name: c.name, status: c.status, today: c.today || 0, limit: +c.daily_limit > 0 ? +c.daily_limit : 0, sent: sentOf(c), replied: c.counts?.replied || 0, queued: c.counts?.queued || 0, sending: !!(c.job && ['queued', 'running'].includes(c.job.status)) }))
+    .map(c => ({ id: c.id, name: c.name, status: c.status, today: c.today || 0, limit: +c.daily_limit > 0 ? +c.daily_limit : 0, sent: sentOf(c), replied: c.counts?.replied || 0, queued: c.counts?.queued || 0, total: c.counts?.total || 0, manual: c.counts?.manual || 0, sending: !!(c.job && ['queued', 'running'].includes(c.job.status)) }))
     .sort((a, b) => (b.status === 'active') - (a.status === 'active') || b.today - a.today || b.sent - a.sent) : null;
   const active = (searches || []).filter(s => s.kind !== 'outreach' && (s.status === 'queued' || s.status === 'running'));
   return {
@@ -57,6 +57,7 @@ export function overviewStats({ leads = [], searches = [], campaigns = null, lim
     added, addedDays: starts, addedToday: added[days - 1], addedWeek: added.slice(-7).reduce((a, b) => a + b, 0),
     sentToday: limits?.tool ? limits.tool.today || 0 : null, cap: limits?.tool ? limits.tool.cap || 0 : null,
     manual: manual || 0,
+    waiting: campRows ? campRows.filter(c => c.status === 'active').reduce((n, c) => n + c.queued, 0) : null,   // leads the robot will write to next
     campaigns: campRows, activeCampaigns: campRows ? campRows.filter(c => c.status === 'active').length : null,
     // every campaign, archived ones too, so it matches "Sent all time" on the Campaigns page
     sentAll: campaigns ? campaigns.reduce((n, c) => n + sentOf(c), 0) : null,

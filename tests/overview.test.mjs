@@ -63,6 +63,7 @@ test('campaigns: sent forms, today, active first; archived left out of the list 
   assert.equal(s.campaigns[0].sending, true);
   assert.equal(s.sentAll, 121 + 999, 'all time counts archived campaigns too, like the Campaigns page');
   assert.equal(s.activeCampaigns, 1);
+  assert.equal(s.waiting, 0, 'only active campaigns have leads about to go out');
   assert.deepEqual([s.sentToday, s.cap, s.manual], [12, 2000, 7]);
   const loading = overviewStats({ now: NOW });
   assert.deepEqual([loading.campaigns, loading.sentToday, loading.activeCampaigns, loading.sentAll], [null, null, null, null]);
