@@ -63,6 +63,7 @@ export function startServer(port = 8899) {
       if (u.pathname === '/') return send(200, `<ul>${FIXTURES.map(f => `<li><a href="/f/${f.id}">${f.id}</a> — ${f.note}</li>`).join('')}</ul>`);
       if (u.pathname === '/__results') return send(200, JSON.stringify(results), 'application/json');
       if (u.pathname === '/__reset') { for (const k of Object.keys(results)) delete results[k]; return send(200, 'ok'); }
+      if (parts[0] === 'f' && byId[parts[1]]?.status) return send(byId[parts[1]].status, byId[parts[1]].html());
       if (parts[0] === 'f' && byId[parts[1]]) return send(200, byId[parts[1]].html().replace('<!--ERR-->', ''));
       if (parts[0] === 'embed' && byId[parts[1]]) return send(200, byId[parts[1]].inner().replace('<!--ERR-->', ''));
       if (parts[0] === 'api403') return send(403, '{"error":"denied"}', 'application/json');

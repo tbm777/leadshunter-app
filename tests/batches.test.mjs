@@ -184,3 +184,19 @@ test('a lead that never failed costs no extra write when its campaign is deleted
   await runnerResult(env, { id: 900 }, { mode: 'send', campaign_id: 2 }, { oid: rows(db, 'SELECT id FROM outreach')[0].id, status: 'confirmed' });
   assert.equal(rows(db, 'SELECT robot_fail FROM leads WHERE id = 1')[0].robot_fail, null);
 });
+
+test('a form the robot never reached gets one more visit in a later run, then goes to Manual', async () => {
+  const { db, env } = setup();
+  await addLeads(env, 1, { ids: [1, 2, 3] });   // 1 and 3 have a known form, 2 was never checked
+  const send = async (lead, reason, job) => {
+    db.prepare("INSERT INTO searches (id, name, params, kind, campaign_id, status, created_at) VALUES (?, 'x', '{}', 'outreach', 1, 'running', 1)").run(job);
+    db.prepare("UPDATE outreach SET status = 'sending', job_id = ?, attempt_at = 1 WHERE lead_id = ?").run(job, lead);
+    await runnerResult(env, { id: job }, { mode: 'send', campaign_id: 1 }, { oid: rows(db, 'SELECT id FROM outreach WHERE lead_id = ?', lead)[0].id, status: 'failed', reason });
+    const o = rows(db, 'SELECT status, reason FROM outreach WHERE lead_id = ?', lead)[0]; return `${o.status}/${o.reason}`;
+  };
+  assert.equal(await send(1, 'site-blocked', 801), 'queued/second-try');
+  assert.equal(await send(1, 'no-form', 802), 'manual/no-form');            // second visit: believe it
+  assert.equal(await send(2, 'no-form', 803), 'manual/no-form');            // no form was ever seen there
+  assert.equal(await send(3, 'gave-up-after-retries', 804), 'manual/gave-up-after-retries');   // it was filled in: never repeated
+  assert.equal(rows(db, 'SELECT checked FROM searches WHERE id = 801')[0].checked, 1);
+});

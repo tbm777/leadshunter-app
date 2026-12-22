@@ -603,6 +603,20 @@ FIXTURES.push(
       <input name="name"><input type="email" name="email"><textarea name="message"></textarea><button type="submit">Send</button></form></div>`),
   },
   {
+    id: 'visit-refused', visit: true, industry: 'Law firm', note: 'The site refuses the visit: says so instead of "no form"', mode: 'html', expect: 'failed', reason: 'site-blocked', status: 403,
+    req: ['message'], html: () => '<!doctype html><title>403 Forbidden</title><h1>Forbidden</h1><p>Access to this resource was denied.</p>',
+  },
+  {
+    id: 'holding-page', visit: true, industry: 'Law firm', note: 'A holding page that never moves on, answered as a normal page', mode: 'html', expect: 'failed', reason: 'site-blocked',
+    req: ['message'], html: () => '<!doctype html><title>Example</title><p>One moment, please.</p>',
+  },
+  {
+    id: 'holding-then-form', visit: true, industry: 'Law firm', note: 'A holding page that moves on by itself after 3 seconds: wait for it', mode: 'html',
+    req: ['name', 'email', 'message'], html: () => '<!doctype html><title>Example</title><p>One moment, please.</p><script>setTimeout(function(){location.replace("/embed/holding-then-form")},3000)</script>',
+    inner: () => layout('Harbor Law', `<form method="post" action="/submit/holding-then-form"><!--ERR--><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>`),
+  },
+  {
     id: 'contact-subpage', industry: 'Roofing', note: 'No form on the home page; the Contact Us page has one (the website check must find it)', mode: 'html', expect: 'noform', embed: true,
     req: ['name', 'email', 'message'],
     html: () => layout('Ridgeline Roofing', `<p>Family owned. <a href="/embed/contact-subpage">Contact Us</a></p>`),

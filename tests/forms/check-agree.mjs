@@ -24,5 +24,5 @@ await Promise.all(Array.from({ length: 4 }, async () => { while (list.length) {
 } }));
 await closeBrowser(); close();
 console.log(bad.join('\n'));
-console.log(`\nWebsite check agrees with the robot on ${agree}/${FIXTURES.length} fixtures`);
+console.log(`\nWebsite check agrees with the robot on ${agree}/${FIXTURES.filter(f => !f.visit).length} fixtures`);
 process.exit(bad.length ? 1 : 0);

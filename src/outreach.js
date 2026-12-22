@@ -610,7 +610,7 @@ async function setLeadStatus(env, ids, status, onlyFrom = null) {
 
 // The robot tried this form and couldn't send it, for a reason that will still be there next time. Passing trouble (a slow
 // or broken page, a stopped run) and your own choices don't count: those leads get a fresh try in the next campaign.
-const PASSING = ['interrupted', 'site-too-slow', 'page-error', 'site-error', 'site did not load', 'skipped by you', 'do not contact', 'replied', 'already contacted', 'manual', 'call', 'email', 'sms', 'voicedrop'];
+const PASSING = ['interrupted', 'site-blocked', 'site-unreachable', 'browser-crashed', 'site-too-slow', 'page-error', 'site-error', 'site did not load', 'skipped by you', 'do not contact', 'replied', 'already contacted', 'manual', 'call', 'email', 'sms', 'voicedrop'];
 const ROBOT_FAILED = `attempt_at IS NOT NULL AND sent_at IS NULL AND status IN ('manual','failed','skipped') AND reason IS NOT NULL AND reason NOT IN (${PASSING.map(r => `'${r}'`).join(',')})`;
 const robotFailed = o => !!o.attempt_at && !o.sent_at && ['manual', 'failed', 'skipped'].includes(o.status) && !!o.reason && !PASSING.includes(o.reason);
 /** Before rows leave a campaign: note on each lead why the robot couldn't send it (one write per failed lead, none for the rest). */
@@ -1558,6 +1558,10 @@ export async function runnerItems(env, s, params) {
 }
 // Skips that are a decision, not a problem: these stay skipped. Every other robot failure or skip goes to the Manual queue.
 // Skips that stay skipped: the team's own choices (do not contact, replied, contacted, skipped or site down by hand).
+// The robot never got to the form (nothing was filled or sent), at a site whose form was seen when it was scraped: that's
+// about this visit, not the site. The lead waits in the queue for one more visit in a later run, then it's yours.
+const VISIT_FAILED = ['no-form', 'site-blocked', 'site-too-slow', 'site-unreachable', 'browser-crashed'];
+const SECOND_TRY = 'second-try';
 // Everything else the robot couldn't send, a "no solicitation" notice included, goes to the Manual queue with its reason.
 const FINAL_SKIPS = ['do not contact', 'replied', 'already contacted', 'skipped by you', 'site did not load'];
 const toYou = (st, reason) => st === 'failed' || st === 'ready' || (st === 'skipped' && !FINAL_SKIPS.includes(reason));
@@ -1587,7 +1591,7 @@ export async function runnerResult(env, s, params, b) {
       env.DB.prepare('UPDATE searches SET checked = checked + 1, heartbeat_at = ? WHERE id = ?').bind(t, s.id),
     ]);
   } else {
-    const o = await env.DB.prepare("SELECT lead_id, step, prev_status FROM outreach WHERE id = ? AND job_id = ? AND status = 'sending'").bind(oid, s.id).first();
+    const o = await env.DB.prepare("SELECT lead_id, step, prev_status, reason FROM outreach WHERE id = ? AND job_id = ? AND status = 'sending'").bind(oid, s.id).first();
     if (o && o.step > 1 && !SENT.includes(st)) {
       // A follow-up that didn't go out: to the Manual queue (CAPTCHA, a failure, a skip), unless the site asks not to be pitched.
       const toManual = st === 'manual' || toYou(st, b.reason);
@@ -1596,8 +1600,14 @@ export async function runnerResult(env, s, params, b) {
         env.DB.prepare('UPDATE searches SET checked = checked + 1, heartbeat_at = ? WHERE id = ?').bind(t, s.id),
       ]);
       await logEvent(env, { id: oid, lead_id: o.lead_id, campaign_id: params.campaign_id, step: o.step }, toManual ? 'manual' : 'failed', reason);
+    } else if (o && st === 'failed' && VISIT_FAILED.includes(b.reason) && o.reason !== SECOND_TRY
+      && await env.DB.prepare('SELECT 1 FROM leads WHERE id = ? AND form_status = 0 AND status NOT IN (3,4)').bind(o.lead_id).first()) {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE outreach SET status = 'queued', reason = ?, job_id = NULL, attempt_at = NULL, updated_at = ? WHERE id = ?").bind(SECOND_TRY, t, oid),
+        env.DB.prepare('UPDATE searches SET checked = checked + 1, heartbeat_at = ? WHERE id = ?').bind(t, s.id),
+      ]);
     } else if (o) {
-      // Failed or skipped by the robot: it's yours to send from the Manual queue (no automatic retry, so no extra runs).
+      // Failed or skipped by the robot: it's yours to send from the Manual queue (no other automatic retry, so no extra runs).
       // A lead marked do not contact (or replied) while it was being sent never goes to Manual.
       const stop = !SENT.includes(st) && await env.DB.prepare('SELECT status FROM leads WHERE id = ? AND status IN (3,4)').bind(o.lead_id).first();
       const final = stop ? 'skipped' : toYou(st, b.reason) ? 'manual' : st;

@@ -415,6 +415,14 @@ export async function findFormOnPage(page) {
   return r;
 }
 
+/** A stand-in page (a refusal, a browser check, an empty shell) instead of the business's own page: hardly any text, links or fields. */
+const standIn = (page) => evalIn(page.mainFrame(), () => {
+  if (/just a moment|attention required|access denied|forbidden|request blocked|checking your browser|are you (a )?(human|robot)|security check|too many requests/i.test(document.title)) return true;
+  const links = [...document.querySelectorAll('a[href]')];
+  if (links.some(a => /contact|quote|touch|consult|appointment|book/i.test(`${a.innerText} ${a.getAttribute('href')}`))) return false;   // a small site of its own: follow its link
+  return links.length < 3 && (document.body?.innerText || '').trim().length < 500 && !document.querySelector('textarea, input[type=email], iframe[src*="form" i]');
+}).catch(() => false);
+
 /** Which form tool the page uses (for accuracy stats by tool). Runs in the page. */
 export function detectFormTool() {
   const h = document.documentElement.innerHTML.slice(0, 400000);
@@ -452,12 +460,13 @@ export async function submitForm(page, url, profile, opts = {}) {
   page.on('dialog', (d) => { dialogs.push({ text: String(d.message() || '').slice(0, 200), at: Date.now() }); (d.type() === 'prompt' ? d.dismiss() : d.accept()).catch(() => {}); });
   mk('start');
   // A site that drops the first connection often answers the second: one more try, before anything was filled.
-  try { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeout, Math.max(5000, left() - 30000)) }); }
+  let answer = null;
+  try { answer = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeout, Math.max(5000, left() - 30000)) }); }
   catch (e) {
     if (!/net::|ERR_|Timeout|timeout/.test(e.message) || left() < 45000) throw e;
     note('page did not load, trying once more');
     await page.waitForTimeout(1500);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeout, left() - 30000) });
+    answer = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeout, left() - 30000) });
   }
   const domAt = Date.now();
   mk('dom');
@@ -483,6 +492,19 @@ export async function submitForm(page, url, profile, opts = {}) {
   await rescan();
   // No form in view: it may sit in a pop-up behind a "Get a quote" button.
   if (!scan && await revealForm(page)) { note('opened a pop-up form'); await rescan(); }
+  // No form because this isn't the business's page at all: the site refused the visit, or shows a holding page first. Some
+  // holding pages move on by themselves in a few seconds, as they do for anyone; if not, say so instead of "no form".
+  if (!scan && !login) {
+    const refused = [401, 403, 406, 429].includes(answer?.status()) || answer?.status() >= 500;
+    let away = refused || await standIn(page);
+    for (const end = Date.now() + Math.min(8000, Math.max(0, left() - 45000)); away && Date.now() < end;) {
+      await page.waitForTimeout(1000);
+      if (await standIn(page)) continue;
+      await settle(page); await rescan();
+      if (scan || !refused) away = false; else break;
+    }
+    if (away) { mk('scanned'); return { status: 'failed', reason: 'site-blocked', evidence: refused ? `The site refused the visit (HTTP ${answer.status()})` : 'The site showed a holding page instead of its own', log }; }
+  }
   mk('scanned');
   if (opts.marks) opts.marks.tool = await evalIn(page.mainFrame(), detectFormTool).catch(() => null);
   if (!scan) return login ? { status: 'manual', reason: 'login-required', log } : { status: 'failed', reason: 'no-form', log };

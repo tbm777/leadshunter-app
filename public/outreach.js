@@ -25,7 +25,7 @@ const ST_LABEL = { queued: 'Queued', sending: 'Sending', sent: 'Sent', submitted
 const ST_COLOR = { queued: 'var(--idle)', sending: 'var(--warn)', sent: 'var(--ok)', submitted: 'var(--ok)', sent_manual: 'var(--ok)', manual: 'var(--manual)', failed: 'var(--bad)', skipped: 'var(--idle)' };
 const REASON = {
   captcha: 'The form has a CAPTCHA', 'login-required': 'The form needs a login', 'no-solicitation': 'The business asks not to be pitched through its form', interrupted: 'The run stopped mid-send. Check whether it went through.',
-  'no-form': 'No contact form found on the site', 'site-too-slow': 'The site was too slow to load', 'site-unreachable': 'The site could not be reached',
+  'no-form': 'No contact form found on the site', 'site-blocked': 'The site didn’t let the robot open its page', 'second-try': 'The robot couldn’t open the form. It tries once more in a later run.', 'site-too-slow': 'The site was too slow to load', 'site-unreachable': 'The site could not be reached',
   'page-error': 'The page broke while filling the form', 'no-submit-button': 'The form has no send button', 'fields-still-invalid': 'The form kept rejecting a field',
   'gave-up-after-retries': 'The site kept rejecting the form', 'sent-no-confirmation': 'Sent, but the site showed no confirmation', 'no-response': 'The site did not respond to the send',
   'no-confirmation': 'The site showed no confirmation', 'validation-error': 'The form kept rejecting a field', 'file-type': 'The form only accepts Word files', 'file-required': 'The form requires a file, and this campaign’s attachment is off',
