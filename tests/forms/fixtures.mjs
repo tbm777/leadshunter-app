@@ -736,6 +736,51 @@ FIXTURES.push(
     html: () => layout('SunPath Solar', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
       <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>${ajax('slow-ajax')}`),
   },
+  {
+    id: 'late-scripts', industry: 'Spa', note: 'Wix/React style: the form shows as plain HTML, then the scripts take over 2.5 s later, empty it and only then connect the button', mode: 'json',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Lumen Day Spa', `<div id="SITE_CONTAINER"><div id="lf"><label for="a">Name *</label><input id="a" name="name" type="text" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="button" id="go">Send</button><p id="ty" style="display:none">Thanks for submitting!</p></div></div>
+      <script>setTimeout(function(){var q=document.querySelectorAll('#lf input,#lf textarea');q.forEach(function(x){x.value='';x['__reactProps$ab1']={}});
+      document.getElementById('go').addEventListener('click',function(){var o={};q.forEach(function(x){o[x.name]=x.value});
+      fetch('/submit/late-scripts',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)}).then(function(r){return r.json()}).then(function(j){if(j.ok)document.getElementById('ty').style.display='block'})})},2500);</script>`),
+  },
+  {
+    id: 'emptied-fields', industry: 'Bakery', note: 'An unknown framework empties the form 1.8 s after it shows: the robot notices and fills it again', mode: 'redirect',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Crumb & Co', `<form method="post" action="/submit/emptied-fields" novalidate>
+      <label for="a">Name *</label><input id="a" name="name"><label for="b">Email *</label><input id="b" type="email" name="email">
+      <label for="m">Message *</label><textarea id="m" name="message"></textarea><button type="submit">Send</button></form>
+      <script>setTimeout(function(){document.querySelectorAll('form input,form textarea').forEach(function(x){x.value=''})},1800);</script>`),
+  },
+  {
+    id: 'tracker-refused', industry: 'Florist', note: 'A tracker and a site API are refused (403) on the same click: the form itself went through, so it is sent, not "blocked"', mode: 'json', delay: 1500,
+    req: ['name', 'email', 'message'],
+    html: () => layout('Petal & Stem', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>
+      <script>document.getElementById('f').addEventListener('submit',function(){fetch('/api403/telemetry',{method:'POST',body:'{"ev":"click"}'});fetch('/api403/token',{method:'POST',body:'{"visitor":"1"}'})});</script>${ajax('tracker-refused')}`),
+  },
+  {
+    id: 'tracker-accepted', industry: 'Notary', note: 'The page only reports the click to its own API (accepted) and never sends the form: must not count as sent', mode: 'json', expect: 'failed', maxPosts: 0,
+    req: ['name', 'email', 'message'],
+    html: () => layout('Seal Notary', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>
+      <script>document.getElementById('f').addEventListener('submit',function(e){e.preventDefault();fetch('/api200/token',{method:'POST',body:'{"visitor":"1"}'})});</script>`),
+  },
+  {
+    id: 'form-refused', industry: 'Vet', note: 'The form itself is refused (403): a real "no", reported as blocked and never retried', mode: 'refuse', expect: 'failed', reason: 'blocked-by-spam-check',
+    req: ['name', 'email', 'message', 'never'],
+    html: () => layout('Paws Vet', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form>
+      <script>document.getElementById('f').addEventListener('submit',function(e){e.preventDefault();var o={};new FormData(this).forEach(function(v,k){o[k]=v});fetch('/submit/form-refused',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)})});</script>`),
+  },
+  {
+    id: 'endless-reply', industry: 'Gym', note: 'The reply to the send never finishes (a stream), the thank-you shows a moment later: must not hang', mode: 'stream',
+    req: ['name', 'email', 'message'],
+    html: () => layout('Forge Gym', `<form id="f"><label for="a">Name *</label><input id="a" name="name" required><label for="b">Email *</label><input id="b" type="email" name="email" required>
+      <label for="m">Message *</label><textarea id="m" name="message" required></textarea><button type="submit">Send</button></form><p id="ty" style="display:none">Thank you! We received your message.</p>
+      <script>document.getElementById('f').addEventListener('submit',function(e){e.preventDefault();fetch('/submit/endless-reply',{method:'POST',body:new URLSearchParams(new FormData(this))});setTimeout(function(){document.getElementById('ty').style.display='block'},2500)});</script>`),
+  },
 );
 
 export const byId = Object.fromEntries(FIXTURES.map(f => [f.id, f]));

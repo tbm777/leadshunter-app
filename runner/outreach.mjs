@@ -58,7 +58,7 @@ export async function attempt(ctx, item, profile, dryRun, stat = {}, deadline = 
       // Never report a plain failure for a form whose send button was already pressed: it may have gone out.
       if ((marks.clicked || marks.pressing) && !dryRun) last = marks.accepted ? { status: 'submitted', reason: 'sent-no-confirmation', evidence: 'The site accepted the request, then the page stopped responding' } : { status: 'failed', reason: 'unsure-if-sent' };
       return { r: last, done: !!(marks.clicked || marks.pressing) };
-    } finally { await page.close().catch(() => {}); }
+    } finally { await withTimeout(page.close(), 4000).catch(() => {}); }
   };
   const queue = [...candidates];
   while (queue.length && tried.size < 5) {
@@ -89,6 +89,8 @@ function record(M, r, stat, totalMs) {
   const tool = k.tool || 'unknown';
   M.group('tool', tool, 'n');
   M.group('tool', tool, r.status);
+  if (r.reason) M.group('tool_reason', tool, r.reason);   // which form builder fails, and why
+  if (r.reason === 'blocked-by-spam-check') M.count('refused_by', /HTTP \d+/.exec(r.evidence || '')?.[0] || 'message');
 }
 
 export async function runOutreach({ api, JOB, log, isCancelled }) {
@@ -151,7 +153,7 @@ export async function runOutreach({ api, JOB, log, isCancelled }) {
     }
     record(M, r, stat, Date.now() - t0);
     if (dryRun && stat.shot) chain = chain.then(() => api('PUT', `/api/runner/jobs/${JOB}/shot?oid=${item.oid}`, stat.shot, { raw: true, headers: { 'content-type': 'image/jpeg' } })).catch(e => log('Could not save a screenshot:', e.message));
-    if (ctx) await ctx.close().catch(() => {});
+    if (ctx) await withTimeout(ctx.close(), 6000).catch(() => {});
     // A busy or briefly broken site (nothing was sent): one more try at the end of the run, before the result is saved.
     if (!retry && r.status === 'failed' && RETRYABLE.has(r.reason) && !(stat.marks || {}).pressing) { held.set(item.oid, r); retries.push(item); M.count('retry', r.reason); return; }
     if (retry) M.count('retry_result', r.status);

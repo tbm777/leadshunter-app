@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 let pw; try { pw = require('playwright'); } catch { pw = createRequire('/opt/node22/lib/node_modules/')('playwright'); }
 
 const args = process.argv.slice(2), debug = args.includes('--debug'), only = args.filter(a => !a.startsWith('--'));
-const PORT = 8899, BASE = `http://localhost:${PORT}`;
+const PORT = +process.env.FORMS_PORT || 8899, BASE = `http://localhost:${PORT}`;
 export const PROFILE = {
   firstName: 'Dustin', lastName: 'Morgan', email: 'hello@thebatmarketing.com', phone: '+1 512 555 0142',
   company: 'The Bat Marketing', website: 'thebatmarketing.com', city: 'Austin', state: 'TX', stateName: 'Texas', zip: '78701', country: 'United States',

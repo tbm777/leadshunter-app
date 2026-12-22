@@ -65,6 +65,8 @@ export function startServer(port = 8899) {
       if (u.pathname === '/__reset') { for (const k of Object.keys(results)) delete results[k]; return send(200, 'ok'); }
       if (parts[0] === 'f' && byId[parts[1]]) return send(200, byId[parts[1]].html().replace('<!--ERR-->', ''));
       if (parts[0] === 'embed' && byId[parts[1]]) return send(200, byId[parts[1]].inner().replace('<!--ERR-->', ''));
+      if (parts[0] === 'api403') return send(403, '{"error":"denied"}', 'application/json');
+      if (parts[0] === 'api200') return send(200, '{"success":true}', 'application/json');
       if (parts[0] === 'beacon') return send(204, '');
       if (parts[0] === 'thanks') return send(200, '<!doctype html><h1>Thank you!</h1><p>We received your request and will contact you within one business day.</p>');
       if (u.pathname === '/newsletter' || u.pathname === '/search') { const ref = (req.headers.referer || '').split('/').pop(); rec(ref).wrongForm++; return send(200, '<p>Thanks for subscribing!</p>'); }
@@ -77,6 +79,8 @@ export function startServer(port = 8899) {
         if (errs.some(e => e.trap)) r.trap = true;
         if (!errs.length) r.valid++; else r.errors.push(errs.map(e => e.message).join('; '));
         const msg = errs.map(e => e.message).join(' ');
+        if (fx.mode === 'refuse') return send(403, '{}', 'application/json');
+        if (fx.mode === 'stream') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: 1\n\n'); return; }
         if (fx.mode === 'json') return send(200, JSON.stringify(errs.length ? { ok: false, error: msg } : { ok: true }), 'application/json');
         if (fx.mode === 'text') return send(200, errs.length ? '0' : '1', 'text/plain');
         if (fx.mode === 'cf7' && fx.mailFailed && !errs.length) { r.valid--; r.errors.push('mail failed'); return send(200, JSON.stringify({ status: 'mail_failed', message: 'There was an error trying to send your message. Please try again later.' }), 'application/json'); }
@@ -93,7 +97,7 @@ export function startServer(port = 8899) {
       send(404, 'not found');
     } catch (e) { send(500, String(e.stack)); }
   });
-  return new Promise(ok => server.listen(port, () => ok({ server, results, close: () => server.close() })));
+  return new Promise(ok => server.listen(port, () => ok({ server, results, close: () => { server.closeAllConnections?.(); server.close(); } })));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) startServer(+process.argv[2] || 8899).then(() => console.log('Fixtures on http://localhost:8899'));

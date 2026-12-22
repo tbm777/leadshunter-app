@@ -3,6 +3,7 @@
 import { brandedFile } from './files.mjs';
 import { captchaInPage, usableFrames, evalIn } from './captcha-probe.mjs';
 import { personalize, cleanCompanyName } from './personalize.mjs';
+import { requestKind, sendMarks } from './requests.mjs';
 
 const SUCCESS = /(thank\s?(you|s)\b|message (has been |was )?(sent|received|delivered)|we('ll| will) (be in touch|get back|contact you|respond|reach out)|successfully (sent|submitted|received)|(sent|submitted|received) successfully|submission (has been |was |is )?(received|successful|complete)|request (has been |was )?(received|sent|submitted)|we (have|'ve) (received|got)|form (has been |was )?(submitted|sent)|thanks for (reaching|contacting|getting|your|submitting|the message)|your (message|inquiry|enquiry|request|submission) (has been|was|is) |got your (message|request|inquiry)|message received|someone (from our team )?will (be in touch|contact you|get back|reach out)|(a|one of our) (team member|representative|specialist)s? will (be in touch|contact you|get back|reach out))/i;
 const SUBMIT_TEXT = /^(send|submit|send message|send now|submit (form|request|message|inquiry)|request|get (a |my |your )?(free )?(quote|estimate)|request (a )?(quote|estimate|call|callback|appointment|service)|contact( us| me)?|book( now)?|schedule|get started|send request|let'?s talk|get in touch|reach out|go)\b/i;
@@ -342,7 +343,7 @@ export function noSolicitation() {
  * ones that stay on this page, never links to other pages) and report whether a visible form appeared.
  */
 export async function revealForm(page) {
-  const ids = await page.evaluate(() => {
+  const ids = await evalIn(page.mainFrame(), () => {
     const RE = /\b((get|request|free|instant)\b.{0,20}\b(quote|estimate|consultation|inspection)|contact us|message us|send (us )?a message|book (now|online|an? )|schedule (a |an |your )?(free )?(service|estimate|appointment|consultation|inspection))/i;
     const vis = (el) => { const r = el.getBoundingClientRect(), st = getComputedStyle(el); return r.width > 20 && r.height > 12 && st.visibility !== 'hidden' && st.display !== 'none'; };
     const out = [];
@@ -357,15 +358,15 @@ export async function revealForm(page) {
       if (out.length >= 3) break;
     }
     return out;
-  }).catch(() => []);
-  const visibleForm = () => page.evaluate(() => [...document.querySelectorAll('textarea')].some(t => { const r = t.getBoundingClientRect(), st = getComputedStyle(t); return r.width > 40 && r.height > 20 && st.visibility !== 'hidden' && st.display !== 'none'; })).catch(() => false);
+  }, null, 4000).catch(() => []);
+  const visibleForm = () => evalIn(page.mainFrame(), () => [...document.querySelectorAll('textarea')].some(t => { const r = t.getBoundingClientRect(), st = getComputedStyle(t); return r.width > 40 && r.height > 20 && st.visibility !== 'hidden' && st.display !== 'none'; }), null, 3000).catch(() => false);
   if (await visibleForm()) return false;
   for (const id of ids) {
     await page.locator(`[data-lh-reveal="${id}"]`).first().click({ timeout: 3000, noWaitAfter: true }).catch(() => {});
     await page.waitForTimeout(900);
     if (await visibleForm()) return true;
     // Embedded builders open in a frame: count a new form frame as revealed too.
-    if (page.frames().length > 1 && await page.evaluate(() => !!document.querySelector('iframe[src*="form" i]:not([data-lh-seen])')).catch(() => false)) return true;
+    if (page.frames().length > 1 && await evalIn(page.mainFrame(), () => !!document.querySelector('iframe[src*="form" i]:not([data-lh-seen])')).catch(() => false)) return true;
   }
   return false;
 }
@@ -374,6 +375,22 @@ export async function revealForm(page) {
  * The robot's own test for a usable form on the current page (visible, fillable, with a message box), opening a pop-up
  * form if needed. The website check uses it too, so "has a form" means the robot can actually send. Returns { frame, scan }.
  */
+/**
+ * Sites built with React or Vue (Wix, GoDaddy, Next.js…) show their form as plain HTML before their scripts take it over.
+ * Anything typed before that is lost, and the send button does nothing. Wait until the fields are connected.
+ * Pages without such a framework return at once.
+ */
+export async function hydrated(page, max = 8000) {
+  const state = () => evalIn(page.mainFrame(), () => {
+    const live = (el) => Object.keys(el).some(k => /^__react(Props|Fiber|InternalInstance|EventHandlers)|^__vue|^_vei|^__vnode/.test(k)) || !!el._vei;
+    const fields = [...document.querySelectorAll('textarea, input[type=email], input[type=tel], input[type=text]')].slice(0, 12);
+    if (!fields.length || fields.some(live) || document.querySelector('#__nuxt')?.__vue_app__) return 'ready';
+    return document.querySelector('#SITE_CONTAINER, #__next, #__nuxt, [data-reactroot], [data-server-rendered], [data-hydrate], [data-ux="Form"]') || window.wixBiSession || window.__NEXT_DATA__ ? 'waiting' : 'ready';
+  }, null, 2000).catch(() => 'waiting');
+  for (const end = Date.now() + max; Date.now() < end;) { if (await state() === 'ready') return true; await page.waitForTimeout(200); }
+  return false;
+}
+
 export async function findFormOnPage(page) {
   await settle(page);
   const look = async () => {
@@ -441,6 +458,7 @@ export async function submitForm(page, url, profile, opts = {}) {
   // Scripts often add a CAPTCHA a moment after the form appears: give them at least 2.5 s before the final check.
   const dwell = async () => { const left = 2500 - (Date.now() - domAt); if (left > 0) await page.waitForTimeout(left); };
   await settle(page);
+  if (!await hydrated(page, Math.min(8000, Math.max(0, left() - 40000)))) note('the page\'s scripts did not take over the form in time');
   mk('loaded');
 
   // Find the best contact container across the page and its frames.
@@ -460,13 +478,13 @@ export async function submitForm(page, url, profile, opts = {}) {
   // No form in view: it may sit in a pop-up behind a "Get a quote" button.
   if (!scan && await revealForm(page)) { note('opened a pop-up form'); await rescan(); }
   mk('scanned');
-  if (opts.marks) opts.marks.tool = await page.evaluate(detectFormTool).catch(() => null);
+  if (opts.marks) opts.marks.tool = await evalIn(page.mainFrame(), detectFormTool).catch(() => null);
   if (!scan) return login ? { status: 'manual', reason: 'login-required', log } : { status: 'failed', reason: 'no-form', log };
   if (scan.captcha) return { status: 'manual', reason: 'captcha', captcha: scan.captchaType || 'reCAPTCHA', log };
   // A form that opens the visitor's mail app (action="mailto:") sends nothing by itself.
   if (scan.mailto) return { status: 'manual', reason: 'email-only-form', log };
   // The business asks not to be pitched through this form: respect it (and avoid the spam reports it would bring).
-  const noPitch = await evalIn(frame, noSolicitation).catch(() => null) || (frame !== page.mainFrame() ? await page.evaluate(noSolicitation).catch(() => null) : null);
+  const noPitch = await evalIn(frame, noSolicitation).catch(() => null) || (frame !== page.mainFrame() ? await evalIn(page.mainFrame(), noSolicitation).catch(() => null) : null);
   if (noPitch) { note(`skipped: the page says “${noPitch}”`); return { status: 'skipped', reason: 'no-solicitation', evidence: `The page says “${noPitch}”`, log }; }
   maxId = scan.maxId;
 
@@ -494,6 +512,9 @@ export async function submitForm(page, url, profile, opts = {}) {
         await el.setInputFiles(file); filled.set(f.id, file.name); answers.set('File attached', file.name); note(`file → ${file.name}`); return;
       }
       if (f.tag === 'select') {
+        // Options that arrived after the first look (many builders load them late): read the list as it is now.
+        const live = await el.evaluate(n => [...n.options].map(o => ({ value: o.value, text: o.text.trim(), disabled: o.disabled })), null, { timeout: 2000 }).catch(() => null);
+        if (live && live.length) f.options = live;
         const o = override ? f.options.find(x => x.value === override || x.text === override) : chooseOption(f, cls, f.options, profile);
         if (!o) return;
         await el.selectOption(o.value, hiddenSelect ? { force: true } : undefined).catch(async () => { await el.evaluate((n, v) => { n.value = v; n.dispatchEvent(new Event('input', { bubbles: true })); n.dispatchEvent(new Event('change', { bubbles: true })); }, o.value); });
@@ -669,15 +690,34 @@ export async function submitForm(page, url, profile, opts = {}) {
     return { status: 'ready', evidence: `Filled ${count} field${count === 1 ? '' : 's'}, ready to send with “${btn.text || 'Submit'}”`, answers: answersText(), log };
   }
 
+  // Scripts that took over late may have emptied fields the robot had filled: fill those again before sending.
+  const refillLost = async () => {
+    const ids = [...filled].filter(([k, v]) => !String(k).includes(':') && String(v).length > 1).map(([k]) => k);
+    const lost = await evalIn(frame, (list) => list.filter(id => { const e = document.querySelector(`[data-lh="${id}"]`); return e && (e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && /^(text|email|tel|url|)$/.test(e.type || ''))) && !e.value; }), ids, 3000).catch(() => []);
+    if (!lost.length) return;
+    note(`${lost.length} field(s) were emptied by the page, filling again`);
+    for (const id of lost) { const f = scan.fields.find(x => x.id === id), v = filled.get(id); if (f) await fillField(f, String(v)); }
+  };
+
   // What the page sends after the click. Requests are counted as they START: a slow site may not answer before the click times out.
-  const responses = [], pending = new Set();
+  // Only the form's own request says how the send went (see requests.mjs): trackers and API calls of the page don't.
+  const responses = [], pending = new Set(), kinds = new WeakMap(), marksOf = sendMarks(profile);
+  let formRequests = 0;
+  const kindOf = (r) => {
+    if (!kinds.has(r)) { let body = null; try { body = r.postData(); } catch { /* binary */ } kinds.set(r, requestKind({ url: r.url(), type: r.resourceType(), body }, marksOf)); }
+    return kinds.get(r);
+  };
   let posts = 0, activity = 0, clickAt = 0;
   page.on('request', (r) => {
     const m = r.method();
     if (clickAt && ['xhr', 'fetch', 'document', 'ping', 'other', 'eventsource', 'websocket'].includes(r.resourceType())) activity++;
-    if (m === 'POST' || m === 'PUT') { posts++; pending.add(r); if (clickAt && opts.marks) opts.marks.posted = Date.now(); }
+    if ((m === 'POST' || m === 'PUT') && kindOf(r) !== 'noise') {
+      posts++; pending.add(r);
+      if (clickAt && kindOf(r) === 'form') formRequests++;
+      if (clickAt && opts.marks) opts.marks.posted = Date.now();
+    }
   });
-  page.on('response', (r) => { const q = r.request(), m = q.method(); if (m === 'POST' || m === 'PUT') { responses.push(r); pending.delete(q); if (clickAt && opts.marks && r.status() < 400) opts.marks.accepted = Date.now(); } });
+  page.on('response', (r) => { const q = r.request(), m = q.method(); if ((m === 'POST' || m === 'PUT') && kindOf(q) !== 'noise') { responses.push(r); pending.delete(q); if (clickAt && opts.marks && kindOf(q) !== 'other' && r.status() < 400) opts.marks.accepted = Date.now(); } });
   page.on('requestfailed', (r) => pending.delete(r));
   const beforeFrame = frame !== page.mainFrame() ? await evalIn(frame, () => document.body ? document.body.innerText : '', null, 3000).catch(() => '') : '';
   const errCount = async () => { try { return (await visibleErrors()).length + (await invalidFields()).length; } catch { return 0; } };
@@ -714,9 +754,9 @@ export async function submitForm(page, url, profile, opts = {}) {
     // Never call that a failure, or the lead lands in the Manual queue and gets the message twice.
     if (!btn && acceptedOnce) return done('submitted', 'sent-no-confirmation', 'The site accepted the message, then hid the form’s button');
     if (!btn) return done('failed', 'no-submit-button');
-    if (attempt === 0) { await dwell(); if (await captchaNow()) return { status: 'manual', reason: 'captcha', captcha: captchaNow.type, answers: answersText(), log }; }
+    if (attempt === 0) { await dwell(); await refillLost(); if (await captchaNow()) return { status: 'manual', reason: 'captcha', captcha: captchaNow.type, answers: answersText(), log }; }
     if (left() < 15000) return done('failed', 'site-too-slow', 'The site was too slow: the robot stopped before pressing send');
-    const from = responses.length, dialogsFrom = dialogs.length, errBefore = await errCount();
+    const from = responses.length, formsBefore = formRequests, dialogsFrom = dialogs.length, errBefore = await errCount();
     const activityBefore = activity, postsBefore = posts, urlBefore = page.url();
     note(`submit (${btn.text || btn.type})${direct ? ' via the form itself' : ''}${attempt ? ` attempt ${attempt + 1}` : ''}`);
     const nav = page.waitForNavigation({ timeout: 10000 }).catch(() => null);
@@ -724,7 +764,7 @@ export async function submitForm(page, url, profile, opts = {}) {
     const pressed = await press(btn, direct);
     if (!pressed) return done('failed', 'submit-not-clickable');
     mk('clicked');
-    const outcome = await waitOutcome({ page, frame, before, beforeFrame, startUrl, responses, from, dialogs, dialogsFrom, nav, pending, deadline, method: scan.method, successBefore: baseline.success,
+    const outcome = await waitOutcome({ page, frame, before, beforeFrame, startUrl, responses, from, kindOf, formSent: () => formRequests > formsBefore, dialogs, dialogsFrom, nav, pending, deadline, method: scan.method, successBefore: baseline.success,
       newErrors: async () => (await errCount()) > errBefore, formCleared });
     if (outcome.captcha) return { status: 'manual', reason: 'captcha', captcha: outcome.captcha, evidence: 'A CAPTCHA appeared after pressing send', answers: answersText(), log };
     if (outcome.success) return { ...done('confirmed', null, outcome.evidence), filled: [...filled.entries()].filter(([k]) => !String(k).includes(':')).length };
@@ -733,13 +773,16 @@ export async function submitForm(page, url, profile, opts = {}) {
     let errorsSeen = 0;
     try {
       const errs = await visibleErrors();
-      lastErrors = errs.map(e => e.text).filter(t => t !== 'invalid');
+      const said = errs.map(e => e.text).filter(t => t !== 'invalid');
+      const stuck = attempt >= 2 && said.length && said.join('|') === lastErrors.join('|');   // the same complaint after two fixes: more tries won't help
+      lastErrors = said;
       // Messages about the whole form (not one field), and pop-ups: a spam filter's no or a broken mail system is never retried.
       const general = errs.filter(e => !e.fieldId).map(e => e.text).concat(dialogs.slice(dialogsFrom).map(d => d.text));
       const spam = general.find(t => SPAM_REJECT.test(t));
       if (spam) return done('failed', 'blocked-by-spam-check', `The site said “${spam.slice(0, 140)}”`);
       const broken = general.find(t => SITE_FAIL.test(t) && !/required|invalid|please (enter|fill|provide|select|complete|correct|check)/i.test(t));
       if (broken) return done('failed', 'site-error', `The site said “${broken.slice(0, 140)}”`);
+      if (stuck) break;
       // The site already accepted a send: only a visible error message justifies sending again (empty fields after a reset do not).
       if (outcome.submittedOk && !errs.length) return done('submitted', 'sent-no-confirmation', outcome.evidence);
       // Nothing at all happened (no request, no new page, no error): the click didn't reach the form. Nothing was sent, so
@@ -780,7 +823,7 @@ export function pickSubmit(buttons) {
 
 /** Reads one reply to the form's POST: success, a spam filter's no, a broken mail system, or nothing decisive. Cached per response. */
 const replies = new WeakMap();
-async function readReply(r, pageUrl) {
+async function readReply(r, pageUrl, kind = 'form') {
   if (replies.has(r)) return replies.get(r);
   const out = {};
   try {
@@ -793,7 +836,8 @@ async function readReply(r, pageUrl) {
     }
     if (st >= 200 && st < 300 && (type === 'xhr' || type === 'fetch')) {
       const ct = r.headers()['content-type'] || '';
-      const body = (await r.text().catch(() => '')).slice(0, 20000);
+      // A reply that never ends (a stream) must not hold up the form.
+      const body = (await Promise.race([r.text().catch(() => ''), new Promise(ok => setTimeout(ok, 3000, ''))])).slice(0, 20000);
       let j = null; if (ct.includes('json') || /^\s*[{[]/.test(body)) { try { j = JSON.parse(body); } catch { /* not json */ } }
       if (j && typeof j === 'object' && !Array.isArray(j)) {
         const msg = [j.message, j.msg, j.data && j.data.message, j.error, typeof j.errors === 'string' ? j.errors : null, j.data && typeof j.data === 'string' ? j.data : null].filter(x => typeof x === 'string').join(' ').replace(/<[^>]+>/g, ' ').trim();
@@ -808,6 +852,8 @@ async function readReply(r, pageUrl) {
       }
     }
   } catch { /* the page moved on */ }
+  // An API call of the site itself: its refusal isn't the form's, and only a clear thank-you counts as a yes.
+  if (kind === 'other') { delete out.stop; if (!SUCCESS.test(out.evidence || '')) out.ok = false; }
   replies.set(r, out);
   return out;
 }
@@ -816,7 +862,9 @@ const NOT_SUCCESS = /error|invalid|required|please (fill|enter|complete|correct|
 async function waitOutcome(w) {
   const { page, frame } = w;
   const started = Date.now();
-  const mine = () => w.responses.slice(w.from);
+  // The form's own replies when one was seen leaving, else the ones that could be.
+  const mine = () => { const all = w.responses.slice(w.from); return w.formSent() ? all.filter(r => w.kindOf(r.request()) === 'form') : all; };
+  const accepted = (r, max) => r.status() >= 200 && r.status() < max && w.kindOf(r.request()) !== 'other';
   await Promise.race([w.nav, page.waitForTimeout(700)]);
   let busyAt = 0;
   for (;;) {
@@ -842,7 +890,7 @@ async function waitOutcome(w) {
       const boxes = (await successTexts(page)).filter(t => !w.successBefore.has(t) && !NOT_SUCCESS.test(t));
       if (boxes.length) return { success: true, evidence: boxes[0].slice(0, 160) };
       for (const r of mine()) {
-        const v = await readReply(r, w.startUrl);
+        const v = await readReply(r, w.startUrl, w.kindOf(r.request()));
         if (v.ok) return { success: true, evidence: v.evidence };
         if (v.stop) return { success: false, stop: v.stop, evidence: v.evidence };
       }
@@ -852,16 +900,16 @@ async function waitOutcome(w) {
         if (p && p.kind === 'visible' && (p.challenge || (fr === frame && await evalIn(frame, () => !!document.querySelector('[data-lh-root]')).catch(() => false)))) return { success: false, captcha: p.type };
       }
       // The site accepted the send (2xx) and the form emptied itself or went away: that's how many forms confirm.
-      if (w.formCleared && el > 1200 && mine().some(r => r.status() >= 200 && r.status() < 300)) {
+      if (w.formCleared && el > 1200 && mine().some(r => accepted(r, 300))) {
         const how = await w.formCleared(); if (how) return { success: true, evidence: how === 'cleared' ? 'The site accepted the message and cleared the form' : 'The site accepted the message and closed the form' };
       }
       // The page now shows a new validation or server error: stop waiting and go fix it.
       if (el > 1200 && w.newErrors && await w.newErrors()) return { success: false, submittedOk: false, reason: 'validation-error' };
-      if (w.dialogs.length > w.dialogsFrom && el > 1200) return { success: false, submittedOk: mine().some(r => r.status() < 400), reason: 'validation-error' };
+      if (w.dialogs.length > w.dialogsFrom && el > 1200) return { success: false, submittedOk: mine().some(r => accepted(r, 400)), reason: 'validation-error' };
     } catch { /* navigating */ }
     await page.waitForTimeout(400);
   }
   // A plain GET form moves to a new address when it's sent; any other form counts as sent once its POST was accepted.
-  const ok = mine().some(r => r.status() >= 200 && r.status() < 400) || (w.method === 'get' && page.url() !== w.startUrl);
+  const ok = mine().some(r => accepted(r, 400)) || (w.method === 'get' && page.url() !== w.startUrl);
   return { success: false, submittedOk: ok, reason: ok ? 'sent-no-confirmation' : 'no-response', evidence: ok ? 'The site accepted the request but showed no confirmation' : '' };
 }
