@@ -14,6 +14,12 @@ const runs = await q(`SELECT s.id, s.campaign_id, s.status, s.to_check, s.checke
   FROM searches s LEFT JOIN job_metrics m ON m.job_id = s.id WHERE s.kind = 'outreach' AND s.created_at >= ${SINCE} ORDER BY s.id`);
 table('Searches, last 14 days (search | kind | status | areas done/all | new leads | minutes | error)', (await q(`SELECT id, kind, status, done_tasks, total_tasks, new_count, started_at, finished_at, error FROM searches WHERE kind != 'outreach' AND created_at >= ${Date.now() - 14 * 864e5} ORDER BY id DESC LIMIT 40`))
   .map(r => ({ a: r.id, b: r.kind, c: r.status, d: `${r.done_tasks}/${r.total_tasks}`, e: r.new_count, f: r.finished_at && r.started_at ? Math.round((r.finished_at - r.started_at) / 6e4) : '-', g: r.error ? mask(r.error) : '' })));
+table('Every campaign (campaign | status | mode | pace | daily limit | hours | days | first profile set | message length | subject length | start date set | created)', (await q('SELECT id, status, mode, pace, daily_limit, window_start, window_end, weekdays, sender_id, LENGTH(message) ml, LENGTH(subject) sl, start_at, created_at FROM campaigns ORDER BY id'))
+  .map(r => ({ a: r.id, b: r.status, c: r.mode, d: r.pace, e: r.daily_limit, f: `${r.window_start}-${r.window_end}`, g: r.weekdays, h: r.sender_id ? 'yes' : 'no', i: r.ml, j: r.sl, k: at(r.start_at), l: new Date(r.created_at).toISOString().slice(0, 16) })));
+table('Leads in every campaign (campaign | status | leads)', await q("SELECT campaign_id, k, n FROM outreach_counts WHERE n > 0 ORDER BY 1, 3 DESC"));
+table('Batches of every campaign (campaign | batch | held | added)', await q('SELECT campaign_id, id, held, added FROM campaign_batches ORDER BY 1, 2'));
+table('Industries of leads in campaigns other than 1 (campaign | industry | state | status | leads)', await q("SELECT o.campaign_id, i.name, l.region, o.status, COUNT(*) n FROM outreach o JOIN leads l ON l.id = o.lead_id LEFT JOIN industries i ON i.id = l.industry_id WHERE o.campaign_id != 1 GROUP BY 1, 2, 3, 4 ORDER BY n DESC LIMIT 20"));
+table('Daily limit of the whole tool', await q("SELECT v FROM meta WHERE k = 'outreach_settings'"));
 const cids = [...new Set(runs.map(r => r.campaign_id))].map(Number).filter(Boolean);
 table('Runs (run | campaign | status | forms given/tried | created | started | finished | spread min | outcome | reasons | error)', runs.map(r => {
   const d = JSON.parse(r.data || '{}'), c = d.counts || {}, f = o => Object.entries(o || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
