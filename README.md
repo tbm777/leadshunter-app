@@ -20,23 +20,9 @@ Browser ──► Cloudflare Worker (API + app) ──► D1 (leads, searches) /
 - **Jobs resume**: every map search is tracked, so a crashed or cancelled job continues where it stopped when you press Retry.
 - All times are shown in Los Angeles time (PT). Cloudflare’s free daily limits reset at 4:00 PM PT.
 
-## One-time setup
+## Set up
 
-Step-by-step guide (new Cloudflare account, secrets, extension, data backup): [SETUP.md](SETUP.md).
-
-Add these **repository secrets** (Settings → Secrets and variables → Actions → New repository secret):
-
-| Secret | What it is |
-|---|---|
-| `CLOUDFLARE_API_TOKEN` | Cloudflare → My Profile → API Tokens → Create Token → Custom. Permissions: *Account · Workers Scripts · Edit*, *Account · D1 · Edit*, *Account · Workers KV Storage · Edit*, *Account · Account Settings · Read*, *User · User Details · Read*. |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare dashboard → Workers & Pages → right sidebar “Account ID”. |
-| `APP_PASSWORD` | The password you’ll use to sign in to the app. Use something long. |
-| `RUNNER_SECRET` | Any long random string (e.g. from a password manager). Shared by the app and the runner. |
-| `GH_TOKEN` | GitHub → Settings → Developer settings → Fine-grained tokens → Generate. Repository access: only this repo. Permission: *Actions: Read and write*. Lets the app start search jobs. |
-
-Then run **Actions → Deploy → Run workflow** (it also runs on every push to `main`). The first deploy creates the D1 database and KV namespace, downloads place data from GeoNames, and prints your app URL (`https://leadshunter.<your-subdomain>.workers.dev`).
-
-> If this is a brand-new Cloudflare account, open **Workers & Pages** once in the dashboard so your `workers.dev` subdomain exists.
+Follow [SETUP.md](SETUP.md): accounts, keys, first deploy, extension, and what to do when a step fails.
 
 ## Development
 

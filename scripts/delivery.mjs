@@ -4,10 +4,10 @@
 import http from 'node:http';
 import { submitForm } from '../runner/forms/filler.mjs';
 import { getBrowser, closeBrowser } from '../runner/browser.mjs';
+import { API } from './app-url.mjs';
 
 const FORM = process.env.TEST_FORM_URL, SENDS = Math.min(5, +process.env.SENDS || 3);
 const inbox = (process.env.SEED_INBOXES || '').split(',').map(s => s.trim()).filter(Boolean)[0];
-const API = (process.env.LH_API || 'https://leadshunter.thebatsystems.workers.dev').replace(/\/$/, '');
 const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
 const results = [];
 

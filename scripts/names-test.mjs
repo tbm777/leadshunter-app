@@ -1,6 +1,8 @@
 // Tries the live name model on INVENTED business names (never real leads: GitHub logs on a public repo are public),
 // then prints how many saved leads have a cleaned name (counts only).
-const API = (process.env.LH_API || 'https://leadshunter.thebatsystems.workers.dev').replace(/\/$/, ''), KEY = process.env.RUNNER_SECRET;
+import { API } from './app-url.mjs';
+
+const KEY = process.env.RUNNER_SECRET;
 const names = [
   ['Bluebird Plumbing Services San Antonio', 'San Antonio', 'TX', 'bluebirdplumbingsvcs.com'],
   ['Anyday Plumbing 247, Drain Cleaning & Repair', 'Irving', 'TX', 'anydayplumbing247.com'],

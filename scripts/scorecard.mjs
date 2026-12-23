@@ -2,8 +2,8 @@
 // Aggregates only (counts, durations, percentages): GitHub logs on a public repo are public.
 // Env: LH_API, RUNNER_SECRET (scorecard), CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (usage, optional), DAYS.
 import { appendFileSync } from 'node:fs';
+import { API } from './app-url.mjs';
 
-const API = (process.env.LH_API || 'https://leadshunter.thebatsystems.workers.dev').replace(/\/$/, '');
 const DAYS = +process.env.DAYS || 7;
 const out = [];
 const say = (s = '') => { console.log(s); out.push(s); };
