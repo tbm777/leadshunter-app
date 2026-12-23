@@ -17,7 +17,20 @@
       document.dispatchEvent(new CustomEvent('lh-ext-pending'));
     };
     pending(); send({ type: 'flushOutbox' });
-    chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.lhOutbox) pending(); });
+    // Forms the extension sent and LeadsHunter took: the page takes them off its queue without asking LeadsHunter.
+    const sent = async () => {
+      const l = await send({ type: 'getSent', api: location.origin });
+      document.documentElement.dataset.lhSent = (Array.isArray(l) ? l : []).join(',');
+      document.dispatchEvent(new CustomEvent('lh-ext-sent'));
+    };
+    sent();
+    chrome.storage.onChanged.addListener((ch, area) => { if (area !== 'local') return; if (ch.lhSent) sent(); if (ch.lhOutbox) pending(); });
+    // Next form: the page puts the next form's link in lhNext, if it has one.
+    chrome.runtime.onMessage.addListener((m, _s, reply) => {
+      if (m.type !== 'nextForm') return;
+      sent().then(() => { const d = document.documentElement.dataset; delete d.lhNext; document.dispatchEvent(new CustomEvent('lh-ext-next')); reply(d.lhNext || null); delete d.lhNext; });
+      return true;
+    });
     return;
   }
 
@@ -198,7 +211,7 @@
     return false;
   }
   function check(el) { if (!el.checked) { el.click(); if (!el.checked) { el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); } } }
-  const mark = (el) => { const t = el.type === 'checkbox' || el.type === 'radio' ? (el.closest('label') || el) : el; t.style.outline = '2px solid #1C8F58'; t.style.outlineOffset = '1px'; if (t === el && el.type !== 'file') t.style.backgroundColor = 'rgba(28,143,88,.07)'; };
+  const mark = (el) => { const t = el.type === 'checkbox' || el.type === 'radio' ? (el.closest('label') || el) : el; t.style.outline = '2px solid #0B7A53'; t.style.outlineOffset = '1px'; if (t === el && el.type !== 'file') t.style.backgroundColor = 'rgba(11,122,83,.07)'; };
 
   /* ---------------------------------------------------------- branded PDF for required uploads */
   function pdfFile(P) {
@@ -249,7 +262,7 @@
       const f = { label: labelOf(el), name: el.name || '', id: el.id || '', ph: el.getAttribute('placeholder') || '', ac: el.getAttribute('autocomplete') || '' };
       // Spam traps: honeypot names, or inputs hidden from screen readers and skipped by Tab. Filling one gets the message thrown away.
       if (/honey|hpot|^hp[_-]?|leave.*(blank|empty)|do not fill|bot.?check|^url2 ?$|^website2 ?$|^fax_only ?$|^confirm_url ?$/i.test(`${f.name || f.id} ${f.label}`) || (el.closest('[aria-hidden="true"]') && el.tabIndex === -1) || (/^(text|email|tel|url|number|textarea)$/.test(el.type) && +getComputedStyle(el).zIndex < 0)) continue;
-      if (isQuestion(el, f, root)) { if (!el.value) { ask = ask || el; el.style.outline = '3px solid #C2440B'; el.style.outlineOffset = '2px'; } continue; }   // "What is 3 + 4?": yours to answer
+      if (isQuestion(el, f, root)) { if (!el.value) { ask = ask || el; el.style.outline = '3px solid #96664B'; el.style.outlineOffset = '2px'; } continue; }   // "What is 3 + 4?": yours to answer
       const cls = classify(el, f);
       const req = el.required || el.getAttribute('aria-required') === 'true' || /\*/.test(f.label);
       try {
@@ -295,16 +308,16 @@
       document.documentElement.appendChild(panel);
     }
     panel.shadowRoot.innerHTML = `<style>
-      .p{font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;color:#14161b;background:#fff;border:1px solid #e3e5ea;border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.18);padding:14px 16px;width:300px}
-      .h{display:flex;align-items:center;gap:8px;font-weight:650;margin-bottom:6px}.h i{width:22px;height:22px;border-radius:6px;background:#1D5B42;display:grid;place-items:center;color:#fff;font-style:normal;font-size:12px}
-      .x{margin-left:auto;border:0;background:none;font-size:16px;cursor:pointer;color:#8b919d}
-      p{margin:0 0 10px;color:#5f6674}.r{display:flex;gap:6px;flex-wrap:wrap}
-      button.b{border:1px solid #e3e5ea;background:#fff;border-radius:8px;padding:6px 10px;font:inherit;font-weight:550;cursor:pointer}
-      button.pr{background:#1D5B42;border-color:#1D5B42;color:#fff}.ok{color:#1C8F58;font-weight:600}.bad{color:#CF3F37}
-      .who{display:flex;align-items:center;gap:8px;margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#f6f7f9;border:1px solid #eceef2;font-size:12.5px;color:#14161b}
-      .who b{font-weight:600}.who em{font-style:normal;color:#8b919d;display:block;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .who i{flex:none;width:24px;height:24px;border-radius:7px;background:#14161b;color:#fff;display:grid;place-items:center;font-style:normal;font-weight:650;font-size:12px}</style>
-      <div class="p"><div class="h"><i>LH</i>LeadsHunter<button class="x" data-a="close" aria-label="Close">×</button></div>${who(CUR)}${html}</div>`;
+      .p{font:14px/1.45 Geist,system-ui,-apple-system,Segoe UI,sans-serif;color:#14201B;background:#fff;border:1px solid #E4E8E6;border-radius:16px;box-shadow:0 14px 40px rgba(15,47,37,.18);padding:16px 18px 18px;width:310px}
+      .h{display:flex;align-items:center;gap:9px;font-weight:620;margin-bottom:12px}.h i{width:26px;height:26px;border-radius:8px;background:#7BE8BA;display:grid;place-items:center}
+      .x{margin:-4px -6px -4px auto;width:30px;height:30px;border:0;border-radius:8px;background:none;font-size:19px;line-height:1;cursor:pointer;color:#52605A}.x:hover{background:#F1F4F2}
+      p{margin:0 0 12px;color:#52605A}p b{color:#14201B;font-weight:620}.r{display:flex;gap:8px;flex-wrap:wrap}
+      button.b{border:1px solid #CDD5D1;background:#fff;color:#14201B;border-radius:9px;padding:8px 13px;font:inherit;font-weight:550;cursor:pointer}button.b:hover{background:#F7F9F8}
+      button.pr{background:#0B7A53;border-color:#0B7A53;color:#fff}button.pr:hover{background:#0A6B49}button:focus-visible{outline:2px solid #0B7A53;outline-offset:2px}.ok{color:#0A6B49;font-weight:600}.bad{color:#C9302C}
+      .who{display:flex;align-items:center;gap:10px;margin:0 0 12px;padding:10px 12px;border-radius:11px;background:#F1F7F4;font-size:13.5px;color:#14201B}.who div{min-width:0}
+      .who b{font-weight:600}.who em{font-style:normal;color:#52605A;display:block;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .who i{flex:none;width:28px;height:28px;border-radius:50%;background:#DFF3E9;color:#0A6B49;display:grid;place-items:center;font-style:normal;font-weight:620;font-size:13px}</style>
+      <div class="p"><div class="h"><i><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#0F2F25" stroke-width="2.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/></svg></i>LeadsHunter<button class="x" data-a="close" aria-label="Close">×</button></div>${who(CUR)}${html}</div>`;
     panel.shadowRoot.querySelectorAll('[data-a]').forEach(b => b.addEventListener('click', () => actions[b.dataset.a] && actions[b.dataset.a]()));
   }
   let CUR = null;
@@ -313,19 +326,22 @@
   function who(P) {
     if (!P || !(P.firstName || P.email)) return '';
     const name = [P.firstName, P.lastName].filter(Boolean).join(' ');
-    return `<div class="who">${P.variant ? `<i title="Message variant">${esc(P.variant)}</i>` : ''}<div><b>As ${esc(name || P.email)}</b><em>${esc([P.email, P.campaign].filter(Boolean).join(' · '))}</em></div></div>`;
+    return `<div class="who">${P.variant ? `<i title="Message variant">${esc(P.variant)}</i>` : ''}<div><b>As ${esc(name || P.email)}</b><em>${esc([P.email, P.campaign].filter(Boolean).join(', '))}</em></div></div>`;
   }
   const actions = {
     close: () => { panel && panel.remove(); panel = null; },
     refill: () => { run(CUR, true); send({ type: 'refillFrames' }); },
-    captcha: () => { const c = document.querySelector(CAPTCHA); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.style.outline = '3px solid #7A4FE0'; c.style.outlineOffset = '4px'; } },
+    captcha: () => { const c = document.querySelector(CAPTCHA); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.style.outline = '3px solid #96664B'; c.style.outlineOffset = '4px'; } },
     sent: () => report(CUR, 'Marked sent from the extension'),
     done: () => send({ type: 'closeTab' }),
+    next: () => { if (NEXT) location.href = NEXT; },
   };
+  let NEXT = null;
+  const doneButtons = async (P) => { NEXT = await send({ type: 'nextForm', api: P.api, oid: P.oid }); return NEXT ? '<div class="r"><button class="b pr" data-a="next">Next form</button><button class="b" data-a="done">Back to the queue</button></div>' : '<div class="r"><button class="b pr" data-a="done">Back to the queue</button></div>'; };
   async function report(P, evidence) {
     const r = await send({ type: 'markSent', api: P.api, oid: P.oid, token: P.token, evidence });
-    if (r && r.ok && r.queued) { await send({ type: 'clearPending' }); showPanel(`<p class="ok">✓ Saved as sent in this browser.</p><p>LeadsHunter is over its daily limit or can't be reached right now, so the mark goes through when it's back. It's hidden from your queue until then.</p><div class="r"><button class="b pr" data-a="done">Close tab, back to the queue</button></div>`); }
-    else if (r && r.ok) { await send({ type: 'clearPending' }); showPanel(`<p class="ok">✓ Marked as sent in LeadsHunter.</p>${evidence ? `<p>${esc(evidence)}</p>` : ''}<div class="r"><button class="b pr" data-a="done">Close tab, back to the queue</button></div>`); }
+    if (r && r.ok && r.queued) { await send({ type: 'clearPending' }); showPanel(`<p class="ok">✓ Saved as sent</p><p>LeadsHunter can’t sync right now. It catches up by itself.</p>${await doneButtons(P)}`); }
+    else if (r && r.ok) { await send({ type: 'clearPending' }); showPanel(`<p class="ok">✓ Marked as sent</p>${evidence ? `<p>${esc(evidence)}</p>` : ''}${await doneButtons(P)}`); }
     else showPanel(`<p class="bad">${(r && r.error) || 'Could not update LeadsHunter.'}</p><div class="r"><button class="b" data-a="sent">Try again</button></div>`);
   }
   function watchForSuccess(P) {
@@ -407,7 +423,7 @@
     return txt(pick);
   }
   function filledPanel(r, cap = captchaKind()) {
-    showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${r.ask ? 'Answer the question outlined in orange, then press the form’s send button.' : cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
+    showPanel(`<p><b>${r.count} field${r.count === 1 ? '' : 's'} filled</b> (outlined in green). ${r.ask ? 'Answer the question outlined in brown, then press the form’s send button.' : cap === 'visible' ? 'Solve the CAPTCHA, then press the form’s send button.' : cap === 'invisible' ? 'This form only has an invisible CAPTCHA check, so there’s nothing to solve: just press the form’s send button.' : 'Check them, then press the form’s send button.'}</p>
       ${r.skipped && r.skipped.length ? `<p class="bad">Fill yourself: ${[...new Set(r.skipped)].join(', ')}.</p>` : ''}
       <p>It’s marked sent here automatically when the site confirms.</p>
       <div class="r">${cap === 'visible' ? '<button class="b pr" data-a="captcha">Go to CAPTCHA</button>' : ''}<button class="b" data-a="refill">Fill again</button><button class="b" data-a="sent">I sent it</button></div>`);
@@ -433,7 +449,7 @@
     toForm(r.root);
     filledPanel(r, cap);
     if (r.ask && !again) { const at = r.ask; setTimeout(() => at.focus({ preventScroll: true }), 700); }
-    if (!again) { watchForSuccess(P); if (cap === 'visible') { const c = document.querySelector(CAPTCHA); if (c) { c.style.outline = '3px solid #7A4FE0'; c.style.outlineOffset = '4px'; } } }
+    if (!again) { watchForSuccess(P); if (cap === 'visible') { const c = document.querySelector(CAPTCHA); if (c) { c.style.outline = '3px solid #96664B'; c.style.outlineOffset = '4px'; } } }
   }
 
   // Messages relayed by the extension's background: Fill again reaches forms inside frames; frames report what they filled.

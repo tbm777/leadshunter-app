@@ -1084,7 +1084,7 @@ export async function bulkItems(env, b) {
   const ids = [...new Set((b.ids || []).map(Number).filter(Number.isInteger))].slice(0, 100);
   if (!ids.length || !['sent', 'skip', 'retry', 'dnc', 'replied'].includes(b.action)) throw new HttpError(400, 'Select items and an action.');
   let done = 0, failed = 0;
-  for (const id of ids) { try { await itemAction(env, id, { action: b.action }); done++; } catch { failed++; } }
+  for (const id of ids) { try { await itemAction(env, id, { action: b.action }); done++; } catch (e) { if (!(e instanceof HttpError)) throw e; failed++; } }   // the database can't answer: say so, the browser keeps them
   return json({ ok: true, done, failed });
 }
 

@@ -74,7 +74,7 @@ const closeOverlay = () => { $('#overlay').innerHTML = ''; };
 /* ================================================================ API */
 class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 async function api(method, path, body) {
-  if (method !== 'GET' && path !== '/api/sprint' && !/^\/api\/outreach\/\d+$/.test(path)) api.wroteAt = Date.now();   // something changed: the Manual queue reads itself again on the next visit
+  if (method !== 'GET' && path !== '/api/sprint' && !/^\/api\/outreach\/(\d+|bulk)$/.test(path)) { api.wroteAt = Date.now(); try { localStorage.setItem('lh-wrote', api.wroteAt); } catch { /* ignore */ } }   // something changed: the Manual queue reads itself again on the next visit
   let res;
   try {
     res = await fetch(path, { method, credentials: 'same-origin', headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -196,6 +196,7 @@ async function sync({ quiet = true } = {}) {
     if (total) { saveCacheSoon(); onLeadsChanged(); bc && bc.postMessage('changed'); }
     if (!quiet) toast(total ? `${fmt(total)} lead${total === 1 ? '' : 's'} updated` : 'Up to date');
     setSync('ok');
+    if (ST.saved) recover();
   } catch (e) {
     setSync('error', e.message);
     if (!quiet) toast(e.message, 'alert');
@@ -344,6 +345,7 @@ window.addEventListener('hashchange', () => {
   else SCROLL.set(LAST_HASH, window.scrollY);
   LAST_HASH = location.hash;
   closeOverlay(); render();
+  if (ST.syncDue && CURRENT_VIEW !== 'manual') { ST.syncDue = false; sync(); }   // what you did in the Manual queue, once
   if (CURRENT_VIEW !== 'leads') { const y = SCROLL.get(location.hash) || 0; window.scrollTo(0, y); requestAnimationFrame(() => window.scrollTo(0, y)); setTimeout(() => window.scrollTo(0, y), 250); }
 });
 function onLeadsChanged() {
@@ -856,6 +858,7 @@ async function poll() {
   const active = ST.searches.filter(ACTIVE);
   if (!active.length) { stopPolling(); await sync(); return; }
   pollTick++;
+  if (CURRENT_VIEW === 'manual' && pollTick % 8) return;   // sending forms by hand: only look now and then
   try {
     for (const s of active.slice(0, 5)) {
       const r = await api('GET', `/api/searches/${s.id}`);
@@ -883,7 +886,7 @@ function jobsHeadHTML() {
   return `${done ? `<button class="btn ghost sm" data-act="${all ? 'jselnone' : 'jselall'}">${all ? 'Deselect all' : 'Select all'}</button>` : ''}<button class="btn ghost sm" data-act="refreshjobs" id="jrefresh">${ic('retry', 13)}Refresh</button>`;
 }
 function renderJobsHead() { const el = $('#jobs-head'); if (el) el.innerHTML = jobsHeadHTML(); }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#root .app')) { if (Date.now() - (ST.lastSync || 0) > 60e3) sync(); if (ST.searches.some(ACTIVE)) startPolling(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#root .app')) { if (CURRENT_VIEW !== 'manual' && Date.now() - (ST.lastSync || 0) > 60e3) sync(); if (ST.searches.some(ACTIVE)) startPolling(); } });
 
 /* ================================================================ find leads */
 const RAD = { mi: [[0, 'City only'], [10, '+ 10 mi'], [25, '+ 25 mi'], [50, '+ 50 mi']], km: [[0, 'City only'], [15, '+ 15 km'], [40, '+ 40 km'], [80, '+ 80 km']] };
@@ -1641,7 +1644,7 @@ document.addEventListener('click', async (e) => {
         <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close" autofocus>Stay signed in</button><button class="btn primary" data-act="logoutok">${ic('logout', 14)}Sign out</button></div></div></div>`;
       setTimeout(() => document.querySelector('[data-act="logoutok"]')?.focus(), 0);
       break;
-    case 'logoutok': closeOverlay(); await sprintSignOut(); await api('POST', '/api/logout').catch(() => {}); showLogin(); break;
+    case 'logoutok': closeOverlay(); await sprintSignOut(); await api('POST', '/api/logout').catch(() => {}); for (const k of ['boot', 'outreach', 'mq']) await cacheSet(k, null); showLogin(); break;
     case 'theme': { const n = effectiveTheme() === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('lh-theme', n); } catch { /* ignore */ } applyTheme(n); break; }
     case 'sync': sync({ quiet: false }); break;
     case 'reset': L$.F = defaultF(); L$.view = null; if ($('#lq')) $('#lq').value = ''; leadsUpdate(); break;
@@ -1915,20 +1918,32 @@ function bootFail(e) {
   const card = sprintCard();
   $('#root').innerHTML = `<div class="boot ${card ? 'withsn' : ''}"><div class="banner">${ic('alert', 18)}<div><b>LeadsHunter could not load</b>${esc(e.message)} <button class="linkbtn" onclick="location.reload()">Try again</button></div></div>${card ? `<div id="sn-wrap">${card}</div>` : ''}</div>`;
 }
+/** LeadsHunter can't answer (its daily Cloudflare allowance is used up, or no connection): open from the copy in this browser. */
+const isDown = e => !e.status || e.status === 429 || e.status >= 500;
 async function boot() {
   let data;
-  try { data = await api('GET', '/api/bootstrap'); } catch (e) { if (e.status !== 401) bootFail(e); return; }
-  ST.industries = data.industries; ST.searches = data.searches; ST.leads = visibleLeads(); ST.hiddenNames = data.hiddenNames || {}; ST.config = data.config; ST.cols = data.cols;
-  try { ST.views = (await api('GET', '/api/views')).views; } catch { ST.views = []; }
+  try { data = await api('GET', '/api/bootstrap'); cacheSet('boot', data); }
+  catch (e) { if (e.status === 401) return; data = isDown(e) && await cacheGet('boot'); if (!data) return bootFail(e); ST.saved = true; }
+  takeBoot(data);
+  if (!ST.saved) try { ST.views = (await api('GET', '/api/views')).views; } catch { ST.views = []; }
   shell(); render();
-  loadOutreach(); loadLists();
+  loadOutreach(); if (!ST.saved) loadLists();
   await initLeads();
   if (ST.searches.some(ACTIVE)) startPolling();
-  setInterval(() => { if (!document.hidden && !pollTimer) sync(); }, 60000);
+  let tick = 0;
+  // The Manual queue doesn't need the leads kept in step while you send. From the copy: ask every 5 minutes if it's back.
+  setInterval(() => { tick++; if (document.hidden || pollTimer) return; if (ST.saved ? tick % 5 === 0 : CURRENT_VIEW !== 'manual') sync(); }, 60000);
+}
+function takeBoot(data) { ST.industries = data.industries; ST.searches = data.searches; ST.leads = visibleLeads(); ST.hiddenNames = data.hiddenNames || {}; ST.config = data.config; ST.cols = data.cols; }
+/** It answers again after opening from the copy: load the rest. */
+async function recover() {
+  ST.saved = false;
+  try { const d = await api('GET', '/api/bootstrap'); cacheSet('boot', d); takeBoot(d); ST.views = (await api('GET', '/api/views')).views; await loadOutreach(); loadLists(); if (!document.querySelector('#overlay > *') && !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) render(); }
+  catch (e) { if (isDown(e)) ST.saved = true; }
 }
 installSelects();
 installOutreach({
-  $, esc, fmt, ic, api, toast, closeOverlay, whenPT, ST, V, MOUNT, TITLES, CRUMBS, NAV_ACTIVE, render, renderNav, sync: () => sync(),
+  $, esc, fmt, ic, api, toast, closeOverlay, whenPT, ST, V, MOUNT, TITLES, CRUMBS, NAV_ACTIVE, render, renderNav, sync: () => sync(), syncLater: () => { if (CURRENT_VIEW === 'manual') ST.syncDue = true; else sync(); }, cache: { get: cacheGet, set: cacheSet },
   openLead: (id) => { if (ST.byId.has(id)) leadDrawer(id); else toast('This lead is no longer in your list.', 'alert'); },
   onOutreach: () => { sprintFrom(outreachState().sprint); refreshOverview(); },
   selection: () => [...L$.sel], currentView: () => CURRENT_VIEW, currentArg: () => CURRENT_ARG, clearSelection: () => { L$.sel.clear(); if ($('#vt')) { renderSel(); renderRows(); } },

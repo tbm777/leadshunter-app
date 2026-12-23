@@ -3,8 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { post, add, flush, after } from '../extension/outbox.js';
-import { listItems, extSent, itemAction, sentAt } from '../src/outreach.js';
+import { post, add, flush, after, addSent } from '../extension/outbox.js';
+import { listItems, extSent, itemAction, bulkItems, sentAt } from '../src/outreach.js';
 
 const T = Date.now(), future = `${T + 864e5}.sig`;
 const mark = (oid, o = {}) => ({ api: 'https://app', oid, token: future, evidence: '', at: T - 1000, ...o });
@@ -61,4 +61,18 @@ test('a mark sent hours later counts at the time it was sent, and a second one c
   assert.equal(db.prepare("SELECT at FROM outreach_events WHERE outreach_id = 1").get().at, at);
   await itemAction(env, 2, { action: 'sent', at });
   assert.equal(db.prepare('SELECT sent_at FROM outreach WHERE id = 2').get().sent_at, at);
+});
+
+test('the extension notes what went through, so the queue page can drop it without asking LeadsHunter', async () => {
+  const f = async (_u, o) => { const oid = JSON.parse(o.body).oid; return oid === 2 ? { ok: false, status: 404, json: async () => ({}) } : oid === 3 ? { ok: false, status: 503, json: async () => ({}) } : { ok: true, status: 200, json: async () => ({}) }; };
+  const r = await flush(f, [mark(1), mark(2), mark(3), mark(4)]);
+  assert.deepEqual([r.sent.map(m => m.oid), r.done.map(m => m.oid), r.stuck.oid], [[1], [1, 2], 3]);   // a refused mark isn't a sent one
+  const l = addSent(addSent([{ api: 'https://app', oid: 9, at: T - 15 * 864e5 }], [mark(1)], T - 5), [mark(1), mark(4)], T);
+  assert.deepEqual(l, [{ api: 'https://app', oid: 1, at: T }, { api: 'https://app', oid: 4, at: T }]);   // no codes kept, old ones dropped
+});
+
+test('a bulk action while the database can’t answer is an error, never “0 done”, so the browser keeps it', async () => {
+  const { env } = d1();
+  await assert.rejects(bulkItems({ ...env, DB: { prepare() { throw new Error('D1_ERROR: exceeded maximum daily limit'); } } }, { ids: [1], action: 'skip' }), /D1_ERROR/);
+  assert.deepEqual(await (await bulkItems(env, { ids: [999999], action: 'skip' })).json(), { ok: true, done: 0, failed: 1 });
 });

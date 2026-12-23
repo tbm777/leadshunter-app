@@ -1,13 +1,15 @@
 // Holds the fill data per tab (so forms inside iframes can get it too) and talks to LeadsHunter (no CORS limits here).
-import { KEY, RETRY_MINUTES, post, add, flush, after } from './outbox.js';
+import { KEY, SENT, RETRY_MINUTES, post, add, flush, after, addSent } from './outbox.js';
 const S = chrome.storage.session, L = chrome.storage.local;
 const key = (t, k) => `${k}:${t}`;
 const box = async () => (await L.get(KEY))[KEY] || [];
+// What went through, so the LeadsHunter page can take it off its queue without asking LeadsHunter.
+const noteSent = async ms => { if (ms.length) await L.set({ [SENT]: addSent((await L.get(SENT))[SENT], ms) }); };
 // Marks LeadsHunter couldn't take yet: try again now and then, one flush at a time.
 let flushing = null;
 function flushOutbox() {
   return flushing ||= (async () => {
-    try { const b = await box(); if (b.length) { const r = await flush(fetch, b); await L.set({ [KEY]: after(await box(), r) }); } }
+    try { const b = await box(); if (b.length) { const r = await flush(fetch, b); await noteSent(r.sent); await L.set({ [KEY]: after(await box(), r) }); } }
     finally { flushing = null; }
   })();
 }
@@ -31,11 +33,19 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const r = await post(fetch, m);
       // LeadsHunter is over its daily limit or can't be reached: keep the mark here and send it when it's back.
       if (r.keep) { await L.set({ [KEY]: add(await box(), m) }); return reply({ ok: true, queued: true }); }
+      if (r.ok) await noteSent([m]);
       if (r.ok) flushOutbox();   // it answers again: send anything still waiting
       return reply({ ok: r.ok, error: r.error });
     }
     // The LeadsHunter page asks which of its forms are marked sent here but not yet in LeadsHunter (it hides them).
     if (msg.type === 'getOutbox') { return reply((await box()).filter(x => x.api === msg.api).map(x => x.oid)); }
+    if (msg.type === 'getSent') { return reply(((await L.get(SENT))[SENT] || []).filter(x => x.api === msg.api).map(x => `${x.oid}:${x.at}`)); }
+    // After a send: does the queue page (open in another tab) have a next form to go to? It answers with that form's link.
+    if (msg.type === 'nextForm') {
+      let url = null;
+      for (const t of await chrome.tabs.query({ url: `${msg.api}/*` })) url ||= await chrome.tabs.sendMessage(t.id, { type: 'nextForm', oid: msg.oid }, { frameId: 0 }).catch(() => null);
+      return reply(typeof url === 'string' && /^https?:/.test(url) ? url : null);
+    }
     if (msg.type === 'flushOutbox') { flushOutbox(); return reply({ ok: true }); }
     reply(null);
   })();
