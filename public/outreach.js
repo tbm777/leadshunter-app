@@ -1465,11 +1465,11 @@ function paperHTML(n, opt = {}) {
       <span class="fname"><b class="ptitle">${A.esc(noteLabel(n))}</b><small>${kids.length} note${kids.length === 1 ? '' : 's'}</small></span></div>`;
   }
   const [, l, c] = tagOf(n.tag), f = opt.where ? folderOf(n) : null;
-  return `<div class="paper ${n.pinned ? 'pinned' : ''}" data-note="${n.id}" role="button" tabindex="0" aria-label="${A.esc(noteLabel(n))}" title="Click to open · drag to reorder · hold it over another note to make a folder">${n.pinned ? '<span class="pin"></span>' : `<span class="tape" style="--tape:${c}"></span>`}
+  return `<div class="paper ${n.pinned ? 'pinned' : ''}" data-note="${n.id}" role="button" tabindex="0" aria-label="${A.esc(noteLabel(n))}" title="Click to open. Drag to reorder, or to another business. Hold it over a note to make a folder.">${n.pinned ? '<span class="pin"></span>' : `<span class="tape" style="--tape:${c}"></span>`}
       <span class="pacts"><button class="pact" data-ndup="${n.id}" aria-label="Duplicate ${A.esc(noteLabel(n))}" title="Duplicate">${A.ic('copy', 14)}</button><button class="pact" data-nmenu="${n.id}" aria-label="More for ${A.esc(noteLabel(n))}" title="More">${A.ic('dots', 15)}</button></span>
       <b class="ptitle">${A.esc(noteLabel(n))}</b>
       ${n.subject ? `<span class="psubj" title="${A.esc(n.subject)}">${previewHTML(n.subject, 200)}</span>` : ''}
-      <p class="pbody">${previewHTML(n.body) || '<span class="faint">Empty page</span>'}</p>
+      <p class="pbody">${previewHTML(String(n.body || '').replace(/\r/g, '').replace(/\n\s*\n/g, '\n')) || '<span class="faint">Empty page</span>'}</p>
       ${n.memo ? `<span class="pmemo" title="${A.esc(n.memo)}">${A.esc(n.memo.slice(0, 90))}</span>` : ''}
       <span class="pfoot"><span class="stamp" style="--c:${c}">${l}</span>${n.variations?.length ? `<span class="pvars" title="This page has ${n.variations.length + 1} variations">${n.variations.length + 1} variations</span>` : ''}${f ? `<span class="pwhere">${A.ic('folder', 12)}${A.esc(noteLabel(f))}</span>` : ''}<small>${A.esc(ago(n.updated_at))}</small></span></div>`;
 }
@@ -1486,7 +1486,7 @@ function ntList() {
   if (NT.biz !== 'all') return desk(`biz:${NT.biz}`, list) + tip;
   // All businesses: one section per business, so each brand's angles stay together.
   return byBusiness(list).filter(g => g.items.length || (g.id != null && !filt)).map(g => { const n = g.items.filter(x => !isFolder(x)).length, fs = g.items.length - n;
-    return `<section class="nt-sec"><div class="nt-sec-h"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><h3>${A.esc(g.name)}</h3>${g.id == null ? '<small>For any business</small>' : ''}<span class="n">${[n ? `${n} note${n === 1 ? '' : 's'}` : '', fs ? `${fs} folder${fs === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')}</span>${g.id != null ? `<button class="iconbtn sm nt-sec-more" data-bizmenu="${g.id}" aria-label="Rename or delete ${A.esc(g.name)}" title="Rename or delete">${A.ic('edit', 13)}</button>` : ''}${g.items.length ? `<button class="linkbtn nt-add" data-o="newnote" data-bid="${g.id ?? ''}">${A.ic('plus', 13)}New note</button>` : ''}</div>
+    return `<section class="nt-sec" data-ntsec="${g.id ?? 'none'}"><div class="nt-sec-h"><i class="bizav">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><h3>${A.esc(g.name)}</h3>${g.id == null ? '<small>For any business</small>' : ''}<span class="n">${[n ? `${n} note${n === 1 ? '' : 's'}` : '', fs ? `${fs} folder${fs === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')}</span>${g.id != null ? `<button class="iconbtn sm nt-sec-more" data-bizmenu="${g.id}" aria-label="Rename or delete ${A.esc(g.name)}" title="Rename or delete">${A.ic('dots', 15)}</button>` : ''}${g.items.length ? `<button class="linkbtn nt-add" data-o="newnote" data-bid="${g.id ?? ''}">${A.ic('plus', 13)}New note</button>` : ''}</div>
     ${g.items.length ? desk(`biz:${g.id ?? 'none'}`, g.items) : `<div class="nt-empty"><span>No notes for ${A.esc(g.name)} yet.</span><button class="linkbtn" data-o="newnote" data-bid="${g.id}">${A.ic('plus', 13)}New note</button></div>`}</section>`; }).join('') + tip;
 }
 /** Inside a folder: its name (edit in place), its notes, and a way back. */
@@ -1621,6 +1621,32 @@ async function ntDuplicate(id) {
   catch (e) { A.toast(e.message, 'alert'); return null; }
 }
 /** Move a note into a folder (or out, with fid null). */
+/** The business a card belongs to (null: General). */
+const ntBizOf = n => (n.business_id && bizName(n.business_id) ? n.business_id : null);
+/** The cards on a business's board, in order. */
+const ntBoard = bid => NT.notes.filter(n => ntBizOf(n) === bid && (isFolder(n) || !folderOf(n))).sort(byOrder).map(n => n.id);
+/** Put a card on a business's board: at a place (ids: that board in its new order), or first. A folder brings its notes. One request; Undo puts it back. */
+async function ntToBiz(id, bid, ids) {
+  const n = NT.notes.find(x => x.id === id); if (!n) return;
+  if (NT.sel === id) await ntFlush();
+  const from = { business_id: ntBizOf(n), folder_id: n.folder_id || null }, was = from.folder_id ? inFolder(from.folder_id).map(x => x.id) : ntBoard(from.business_id);
+  try {
+    const r = await A.api('PUT', '/api/notes/order', { ids, move: { id, business_id: bid } });
+    ntPut(r.note); ntPlace(ids); if (isFolder(n)) for (const k of NT.notes) if (k.folder_id === id) k.business_id = bid;
+    NT.moved = { id, from, ids: was }; ntRefresh();
+    ntActionToast(`Moved to ${bid ? bizName(bid) : 'General'}`, [['Undo', 'ntmundo', id]]);
+  } catch (e) { A.toast(e.message, 'alert'); ntRefresh(); }
+}
+const ntPlace = ids => { (ids || []).forEach((nid, i) => { const n = NT.notes.find(x => x.id === nid); if (n) n.position = i; }); NT.notes.sort(byOrder); };
+/** Undo a move: back to its business or folder, in its old place. */
+async function ntUndoMove() {
+  const u = NT.moved; if (!u) return; NT.moved = null;
+  try {
+    const r = await A.api('PUT', '/api/notes/order', { ids: u.ids, move: { id: u.id, ...u.from } });
+    ntPut(r.note); ntPlace(u.ids); for (const k of NT.notes) if (k.folder_id === u.id) k.business_id = u.from.business_id;
+    ntRefresh(); A.toast('Moved back');
+  } catch (e) { A.toast(e.message, 'alert'); }
+}
 async function ntMove(id, fid) {
   const n = NT.notes.find(x => x.id === id); if (!n || isFolder(n) || (n.folder_id || null) === (fid || null)) return;
   if (id === NT.sel) await ntFlush();
@@ -1685,10 +1711,13 @@ function ntMenuOpen(btn, html) {
 function noteMenu(btn, id) {
   const n = NT.notes.find(x => x.id === id); if (!n) return;
   const mi = (act, icon, label, extra = '') => `<button role="menuitem" data-nmact="${act}" data-nid="${id}" ${extra}>${A.ic(icon, 14)}${label}</button>`;
-  if (isFolder(n)) { ntMenuOpen(btn, mi('open', 'folder', 'Open') + mi('rename', 'edit', 'Rename') + mi('pin', 'pin', n.pinned ? 'Unpin' : 'Pin to the top') + `<button role="menuitem" class="danger" data-nmact="delfolder" data-nid="${id}">${A.ic('trash', 14)}Delete folder</button>`); return; }
+  // The other businesses this card can go to: the same as dragging it there.
+  const at = ntBizOf(n), to = [...(OS.businesses || []).map(b => [b.id, b.name]), [null, 'General']].filter(([k]) => k !== at);
+  const biz = (OS.businesses || []).length ? `<span class="menu-lbl">Move to business</span>${to.map(([k, l]) => mi(`biz:${k ?? ''}`, 'building', A.esc(l))).join('')}` : '';
+  if (isFolder(n)) { ntMenuOpen(btn, mi('open', 'folder', 'Open') + mi('rename', 'edit', 'Rename') + mi('pin', 'pin', n.pinned ? 'Unpin' : 'Pin to the top') + biz + `<button role="menuitem" class="danger" data-nmact="delfolder" data-nid="${id}">${A.ic('trash', 14)}Delete folder</button>`); return; }
   const fs = folderOpts(n).filter(f => f.id !== n.folder_id);
   ntMenuOpen(btn, mi('open', 'edit', 'Open') + mi('dup', 'copy', 'Duplicate') + mi('pin', 'pin', n.pinned ? 'Unpin' : 'Pin to the top')
-    + `<span class="menu-lbl">Move to folder</span>${fs.map(f => mi(`move:${f.id}`, 'folder', A.esc(noteLabel(f)))).join('')}${n.folder_id ? mi('out', 'back', 'Take out of the folder') : ''}${mi('newfolder', 'plus', 'New folder with this note')}`
+    + `<span class="menu-lbl">Move to folder</span>${fs.map(f => mi(`move:${f.id}`, 'folder', A.esc(noteLabel(f)))).join('')}${n.folder_id ? mi('out', 'back', 'Take out of the folder') : ''}${mi('newfolder', 'plus', 'New folder with this note')}` + biz
     + `<button role="menuitem" class="danger" data-nmact="del" data-nid="${id}">${A.ic('trash', 14)}Delete</button>`);
 }
 function bizMenu(btn, bid) {
@@ -1701,6 +1730,7 @@ async function noteMenuAct(act, id) {
   if (act === 'dup') return ntDuplicate(id);
   if (act === 'pin') { try { ntPut((await A.api('PUT', `/api/notes/${id}`, { pinned: !n.pinned })).note); ntRefresh(); } catch (e) { A.toast(e.message, 'alert'); } return; }
   if (act === 'out') return ntMove(id, null);
+  if (act.startsWith('biz:')) return ntToBiz(id, +act.slice(4) || null);
   if (act.startsWith('move:')) return ntMove(id, +act.slice(5));
   if (act === 'newfolder') return ntNewFolder(n.business_id, id);
   if (act === 'rename') { if (NT.folder !== id) openFolder(id); setTimeout(() => { const i = A.$('#nt-fname'); i?.focus(); i?.select(); }, 0); return; }
@@ -1724,29 +1754,41 @@ function noteToCampaignModal(n0) {
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="notetocampok">Use this message</button></div></div></div>`;
 }
 
-/* drag to reorder cards, drop a note on a folder, or rest it on another note to make a folder (mouse and touch) */
+/* drag to reorder cards, to move one to another business (its section or its tab), to drop a note on a folder, or to rest it on
+ * another note to make a folder (mouse and touch) */
 const ntDrag = { justDropped: false };
 function ntPointerDown(e) {
   const card = e.target.closest('.desk .paper[data-note]');
-  if (!card || e.button > 0 || e.target.closest('.pacts, button, input, a') || ntFiltering()) return;   // reorder the full board only
+  if (!card || e.button > 0 || e.target.closest('.pacts, button, input, a')) return;
   Object.assign(ntDrag, { card, x: e.clientX, y: e.clientY, started: false, touch: e.pointerType === 'touch', armed: e.pointerType !== 'touch', target: null, merge: null, mergeReady: false });
   if (ntDrag.touch) ntDrag.timer = setTimeout(() => { ntDrag.armed = true; card.classList.add('paper-lift'); navigator.vibrate?.(8); }, 280);   // long-press on phones, so the page still scrolls
 }
 function ntStart(e) {
-  const r = ntDrag.card.getBoundingClientRect();
-  const g = ntDrag.card.cloneNode(true); g.classList.add('paper-ghost'); g.style.width = r.width + 'px'; g.style.height = r.height + 'px';
+  const r = ntDrag.card.getBoundingClientRect(), offX = e.clientX - r.left, offY = e.clientY - r.top;
+  const g = ntDrag.card.cloneNode(true); g.classList.add('paper-ghost'); g.style.width = r.width + 'px'; g.style.height = r.height + 'px'; g.style.transformOrigin = `${offX}px ${offY}px`;
   document.body.appendChild(g);
-  const deskEl = ntDrag.card.parentNode;
-  Object.assign(ntDrag, { started: true, ghost: g, offX: e.clientX - r.left, offY: e.clientY - r.top, isNote: ntDrag.card.dataset.kind !== 'folder',
+  const home = ntDrag.card.parentNode;
+  home.style.minHeight = home.offsetHeight + 'px';   // the page keeps its shape while its last card is away
+  Object.assign(ntDrag, { started: true, ghost: g, offX, offY, home, isNote: ntDrag.card.dataset.kind !== 'folder', sorts: !ntFiltering(),   // a filtered board isn't the whole order: cards only change business there
     // Folders don't nest, so cards only merge on the board, not inside a folder.
-    canMerge: ntDrag.card.dataset.kind !== 'folder' && /^biz:/.test(deskEl.dataset.desk || ''),
-    order: [...deskEl.querySelectorAll(':scope > .paper[data-note]')].map(x => +x.dataset.note) });   // to put things back on Undo
+    canMerge: !ntFiltering() && ntDrag.card.dataset.kind !== 'folder' && /^biz:/.test(home.dataset.desk || ''),
+    order: ntDeskIds(home) });   // to put things back on Undo
   ntDrag.card.classList.add('paper-placeholder'); ntDrag.card.classList.remove('paper-lift'); document.body.classList.add('dragging-notes');
-  ntMenuClose();
+  ntMenuClose(); ntDrag.raf = requestAnimationFrame(ntScroll);
+}
+const ntDeskIds = d => [...d.querySelectorAll(':scope > .paper[data-note]')].map(x => +x.dataset.note);
+/** Near the top or bottom edge the page keeps scrolling, also while the pointer rests. */
+function ntScroll() {
+  if (!ntDrag.card || !ntDrag.started) return;
+  const y = ntDrag.cy, bar = document.querySelector('.pb-bar')?.getBoundingClientRect(), top = Math.max(0, bar && bar.top <= 1 ? bar.bottom : 0), edge = 80;
+  const rail = document.querySelector('.rail')?.getBoundingClientRect(), end = rail && rail.top > 1 ? rail.top : innerHeight;   // on phones the menu sits at the bottom
+  const v = y > end - edge ? Math.min(20, (y - end + edge) / 5) : y >= top && y < top + edge ? (y - top - edge) / 5 : 0, was = scrollY;
+  if (v) { scrollBy(0, v); if (scrollY !== was) ntOver(ntDrag.cx, y); }
+  ntDrag.raf = requestAnimationFrame(ntScroll);
 }
 /** Slide the other cards to their new places instead of letting them jump. */
 function ntFlip(parent, move) {
-  const els = [...parent.children].filter(el => el !== ntDrag.card), before = new Map(els.map(el => [el, el.getBoundingClientRect()]));
+  const els = [...new Set([...parent.children, ...ntDrag.card.parentNode.children])].filter(el => el !== ntDrag.card), before = new Map(els.map(el => [el, el.getBoundingClientRect()]));
   move();
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   for (const el of els) { const a = before.get(el), b = el.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top; if (dx || dy) el.animate?.([{ transform: `translate(${dx}px,${dy}px)` }, { transform: 'none' }], { duration: 180, easing: 'cubic-bezier(.2,.7,.3,1)' }); }
@@ -1779,42 +1821,73 @@ function ntPointerMove(e) {
     if (d < 6) return;
     ntStart(e);
   }
-  ntDrag.ghost.style.transform = `translate(${e.clientX - ntDrag.offX}px, ${e.clientY - ntDrag.offY}px) rotate(2deg) scale(${ntDrag.mergeReady ? .9 : 1.03})`;
-  const under = document.elementFromPoint(e.clientX, e.clientY);
-  // A note over the middle of a folder goes into it; over "Playbook" (inside a folder) it comes out.
-  const fold = ntDrag.isNote && under?.closest('.desk .paper[data-kind="folder"]');
-  if (fold && fold !== ntDrag.card) { const r = fold.getBoundingClientRect(); if (e.clientX > r.left + r.width * 0.2 && e.clientX < r.right - r.width * 0.2) { ntSetMerge(null); ntSetTarget(fold); return; } }
-  const out = ntDrag.isNote && under?.closest('[data-ntdrop="out"]');
-  if (out) { ntSetMerge(null); ntSetTarget(out); return; }
-  ntSetTarget(null);
-  const over = under?.closest('.desk .paper[data-note]');
-  if (over && over !== ntDrag.card && over.parentNode === ntDrag.card.parentNode) {
-    const zone = dropZone(over.getBoundingClientRect(), e.clientX, e.clientY, ntDrag.canMerge && over.dataset.kind !== 'folder');
-    if (zone === 'merge') ntSetMerge(over);
-    else {
-      ntSetMerge(null);
-      const before = zone === 'after' ? over.nextSibling : over;
-      if (before !== ntDrag.card && before !== ntDrag.card.nextSibling) ntFlip(over.parentNode, () => over.parentNode.insertBefore(ntDrag.card, before));
-    }
-  } else ntSetMerge(null);
-  const edge = 70; if (e.clientY < edge) scrollBy(0, -12); else if (e.clientY > innerHeight - edge) scrollBy(0, 12);
+  ntOver(e.clientX, e.clientY);
+}
+/** What the card is over: a business tab, a folder, another note, or another business's section. */
+function ntOver(x, y) {
+  Object.assign(ntDrag, { cx: x, cy: y });
+  const under = document.elementFromPoint(x, y), home = ntDrag.home, card = ntDrag.card;
+  ntAim();
+  const small = ntDrag.target?.matches('.biztab, [data-ntdrop]');
+  ntDrag.ghost.classList.toggle('ghost-tab', !!small);
+  const [gx, gy] = small ? [ntDrag.offX * .4 + 14, ntDrag.offY * .4 + 18] : [0, 0];   // small, and beside the pointer: the tab's name stays readable
+  ntDrag.ghost.style.transform = `translate(${x - ntDrag.offX + gx}px, ${y - ntDrag.offY + gy}px) rotate(2deg) scale(${small ? .4 : ntDrag.mergeReady ? .9 : 1.03})`;
+  function ntAim() {
+    const only = t => { ntSetMerge(null); ntSetTarget(t); };
+    // A business tab: the card goes to that business.
+    const tab = under?.closest('.biztab[data-ntbiz]');
+    if (tab) return only(tab.dataset.ntbiz !== 'all' && (tab.dataset.ntbiz !== ntHomeBiz() || /^folder:/.test(home.dataset.desk)) ? tab : null);
+    // A note over the middle of a folder goes into it; over "Playbook" (inside a folder) it comes out.
+    const fold = ntDrag.isNote && under?.closest('.desk .paper[data-kind="folder"]');
+    if (fold && fold !== card) { const r = fold.getBoundingClientRect(); if (x > r.left + r.width * 0.2 && x < r.right - r.width * 0.2) return only(fold); }
+    const out = ntDrag.isNote && under?.closest('[data-ntdrop="out"]');
+    if (out) return only(out);
+    const sec = under?.closest('[data-ntsec]'), away = sec && sec.dataset.ntsec !== ntHomeBiz(), over = under?.closest('.desk .paper[data-note]');
+    // Another business with no cards on show, or a filtered board: the whole section takes it, and it lands first.
+    if (sec && (!ntDrag.sorts || !sec.querySelector('.desk'))) return only(away ? sec : null);
+    ntSetTarget(null);
+    if (!ntDrag.sorts) return ntSetMerge(null);
+    const put = (desk, before) => { ntSetMerge(null); if (before !== card && (desk !== card.parentNode || before !== card.nextElementSibling)) ntFlip(desk, () => desk.insertBefore(card, before)); };
+    if (over && over !== card && (over.parentNode === card.parentNode || over.parentNode === home || away)) {
+      const zone = dropZone(over.getBoundingClientRect(), x, y, ntDrag.canMerge && over.parentNode === home && over.dataset.kind !== 'folder');
+      if (zone === 'merge') ntSetMerge(over);
+      else put(over.parentNode, zone === 'after' ? over.nextElementSibling : over);
+    } else if (sec && !over && sec.querySelector('.desk') !== card.parentNode) {
+      // Over a section's title or its empty space: first or last there.
+      const d = sec.querySelector('.desk'); put(d, y < d.getBoundingClientRect().top ? d.firstElementChild : null);
+    } else ntSetMerge(null);
+  }
+}
+/** The business whose board the card was picked up from: 'none' for General. */
+const ntHomeBiz = () => { const n = NT.notes.find(x => x.id === +ntDrag.card.dataset.note); return String((n && ntBizOf(n)) ?? 'none'); };
+/** Put the card down without moving it (Escape, or the browser took the pointer). */
+function ntCancel() {
+  clearTimeout(ntDrag.timer); if (!ntDrag.card) return;
+  ntDrag.card.classList.remove('paper-lift');
+  if (ntDrag.started) { ntEnd(); ntRefresh(); }
+  ntDrag.card = null;
+}
+function ntEnd() {
+  cancelAnimationFrame(ntDrag.raf); ntSetMerge(null); ntSetTarget(null); ntDrag.ghost.remove(); ntDrag.home.style.minHeight = '';
+  ntDrag.card.classList.remove('paper-placeholder'); document.body.classList.remove('dragging-notes');
+  ntDrag.justDropped = true; setTimeout(() => { ntDrag.justDropped = false; }, 60);
 }
 async function ntPointerUp() {
   clearTimeout(ntDrag.timer);
   const d = ntDrag; if (!d.card) return;
   d.card.classList.remove('paper-lift');
   if (!d.started) { d.card = null; return; }
-  const merge = d.mergeReady ? d.merge : null; ntSetMerge(null);
-  d.ghost.remove(); d.card.classList.remove('paper-placeholder'); document.body.classList.remove('dragging-notes');
-  ntDrag.justDropped = true; setTimeout(() => { ntDrag.justDropped = false; }, 60);
-  const id = +d.card.dataset.note, deskEl = d.card.parentNode, tgt = d.target; ntSetTarget(null); d.card = null;
+  const merge = d.mergeReady ? d.merge : null, tgt = d.target, id = +d.card.dataset.note, deskEl = d.card.parentNode, home = d.home;
+  ntEnd(); d.card = null;
   if (merge) { await ntMergeNotes(+merge.dataset.note, id, d.order); return; }
-  if (tgt) { await ntMove(id, tgt.dataset.ntdrop === 'out' ? null : +tgt.dataset.note); return; }
+  const key = tgt && (tgt.dataset.ntbiz || tgt.dataset.ntsec);
+  if (key) { await ntToBiz(id, key === 'none' ? null : +key); return; }
+  if (tgt) { if (deskEl !== home) ntRefresh(); await ntMove(id, tgt.dataset.ntdrop === 'out' ? null : +tgt.dataset.note); return; }
+  const ids = ntDeskIds(deskEl);
+  if (deskEl !== home) { const k = deskEl.dataset.desk.slice(4); await ntToBiz(id, k === 'none' ? null : +k, ids); return; }
   // Only this board's (or folder's) cards get new places; the server writes only the ones that moved.
-  const ids = [...deskEl.querySelectorAll(':scope > .paper[data-note]')].map(x => +x.dataset.note);
   if (ids.join() === d.order.join()) return;   // dropped back where it was: nothing to save
-  ids.forEach((nid, i) => { const n = NT.notes.find(x => x.id === nid); if (n) n.position = i; });
-  NT.notes.sort(byOrder); ntRefresh();   // pinned cards stay first
+  ntPlace(ids); ntRefresh();   // pinned cards stay first
   try { await A.api('PUT', '/api/notes/order', { ids }); } catch (e) { A.toast(e.message, 'alert'); }
 }
 /** Two notes dropped on each other become a folder in the place of the one dropped on. One request; Undo puts them back. */
@@ -2616,6 +2689,7 @@ async function onClick(e) {
     case 'pinnote': { const n = NT.notes.find(x => x.id === NT.sel); const m = await ntFlush({ pinned: !n.pinned }); if (m) { b.classList.toggle('on', m.pinned); b.setAttribute('aria-pressed', m.pinned); b.title = m.pinned ? 'Unpin' : 'Pin to the top'; A.toast(m.pinned ? 'Pinned to the top' : 'Unpinned'); } break; }
     case 'dupnote': { const c = await ntDuplicate(NT.sel); if (c) openNote(c.id); break; }
     case 'newfolder': { const bid = NT.biz && NT.biz !== 'all' && NT.biz !== 'none' ? NT.biz : (OS.businesses || []).length === 1 ? OS.businesses[0].id : ''; await ntNewFolder(+bid || null); break; }
+    case 'ntmundo': A.$('#toast')?.classList.remove('show'); await ntUndoMove(); break;
     case 'ntfundo': A.$('#toast')?.classList.remove('show'); await ntUndoFolder(+b.dataset.fid); break;
     case 'ntfrename': A.$('#toast')?.classList.remove('show'); await noteMenuAct('rename', +b.dataset.fid); break;
     case 'ntback': if (ntDrag.justDropped) break; NT.folder = null; A.render(); break;
@@ -2937,7 +3011,8 @@ export function install(ctx) {
   document.addEventListener('pointerdown', ntPointerDown);
   document.addEventListener('pointermove', ntPointerMove);
   document.addEventListener('pointerup', ntPointerUp);
-  document.addEventListener('pointercancel', ntPointerUp);
+  document.addEventListener('pointercancel', ntCancel);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && ntDrag.card && ntDrag.started) { e.preventDefault(); e.stopPropagation(); ntCancel(); } }, true);
   document.addEventListener('touchmove', (e) => { if (ntDrag.started || ntDrag.armed && ntDrag.card) e.preventDefault(); }, { passive: false });
   window.addEventListener('hashchange', () => { stopPoll(); flushSave(); ntFlush(); flushSteps(); ntMenuClose(); });
   addEventListener('scroll', () => document.querySelector('.pbmenu') && ntMenuClose(), { passive: true });

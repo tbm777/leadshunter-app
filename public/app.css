@@ -2155,6 +2155,11 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .fname .ptitle{flex:1;min-width:0;padding-right:0;-webkit-line-clamp:1}
 .fname small{font-size:11.5px;color:var(--muted);white-space:nowrap}
 .paper.drop-on{box-shadow:0 0 0 3px var(--accent),0 16px 30px -8px rgba(40,30,10,.3)!important;transform:translateY(-3px) scale(1.02)!important}
+.biztab.drop-on{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 2px var(--accent)}.biztab.drop-on b{color:var(--accent-text)}
+.nt-sec.drop-on .nt-empty,.nt-sec.drop-on .desk{border-radius:12px;outline:2px solid var(--accent);outline-offset:4px;background:var(--accent-soft)}
+.paper-ghost.ghost-tab{opacity:.9;transition:transform .14s ease!important}
+/* While a card is in hand, the business tabs stay in view to drop it on. */
+@media (min-width:761px){.dragging-notes .pb-bar{position:sticky;top:0;z-index:20;padding:8px 0;margin-block:-8px -4px;background:var(--bg)}}
 .fback.drop-on{outline:2px solid var(--accent);outline-offset:2px;background:color-mix(in srgb,var(--accent) 10%,transparent)}
 /* rest a note on another to make a folder: the card grows, then shows it will become a folder */
 .paper.merge-arm{transform:scale(1.04)!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 55%,transparent),0 16px 30px -10px rgba(40,30,10,.3)!important;transition:transform .16s ease,box-shadow .16s ease}
@@ -2540,6 +2545,7 @@ button.sps-t.warn:hover{border-color:var(--warn)}
   box-shadow:0 0 0 1px rgba(60,50,20,.08),0 1px 1px rgba(60,50,20,.08),0 6px 14px -6px rgba(60,50,20,.22)}
 .paper:not(.folder):not(.paper-new)::after,.sheet::after{content:"";position:absolute;top:0;bottom:0;left:23px;width:1px;background:var(--margin);pointer-events:none}
 .paper[data-note]:hover{transform:translateY(-3px);box-shadow:0 0 0 1px rgba(60,50,20,.08),0 14px 26px -8px rgba(60,50,20,.32)}
+.paper .psubj{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;line-height:1.5}
 .paper .pbody{line-height:24px;-webkit-line-clamp:5;background:repeating-linear-gradient(transparent 0 23px,var(--rule) 23px 24px)}
 .paper .tape,.sheet .tape,.sticky::before{display:none}
 .paper .pin{display:block;top:-6px;left:auto;right:18px;width:13px;height:13px;margin:0;background:radial-gradient(circle at 35% 30%,#3DBB88,#0B7A53 65%);box-shadow:0 2px 3px rgba(0,0,0,.28)}

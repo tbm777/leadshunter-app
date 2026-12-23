@@ -1151,14 +1151,28 @@ export async function duplicateNote(env, id) {
   if (!r) throw new HttpError(404, 'Note not found.');
   return json({ note: noteOut(r) });
 }
-/** Save a new order for the cards of one board or folder: ids in order. Only cards whose position changes are written. */
+/**
+ * Save a new order for the cards of one board or folder: ids in order. Only cards whose position changes are written.
+ * With move: { id, business_id, folder_id } the card first goes to that business (a folder takes its notes along), and
+ * without ids it lands first on that board.
+ */
 export async function orderNotes(env, b) {
+  let note;
+  if (b.move) {
+    const cur = await noteById(env, +b.move.id || 0); if (!cur) throw new HttpError(404, 'Note not found.');
+    let bid = await businessId(env, b.move.business_id), fid = cur.kind === 'note' ? +b.move.folder_id || null : null;
+    if (fid) { const f = await noteById(env, fid); if (f?.kind === 'folder') bid = f.business_id ?? null; else fid = null; }
+    const first = b.ids?.length ? null : ((await env.DB.prepare('SELECT MIN(position) AS p FROM notes WHERE business_id IS ? AND folder_id IS ?').bind(bid, fid).first())?.p ?? 1) - 1;
+    note = await env.DB.prepare('UPDATE notes SET business_id = ?, folder_id = ?, position = COALESCE(?, position) WHERE id = ? RETURNING *').bind(bid, fid, first, cur.id).first();
+    if (cur.kind === 'folder' && bid !== (cur.business_id ?? null)) await env.DB.prepare('UPDATE notes SET business_id = ? WHERE folder_id = ?').bind(bid, cur.id).run();
+    note = noteOut(note);
+  }
   const ids = [...new Set((b.ids || []).map(Number).filter(Number.isInteger))].slice(0, 1000);
-  if (!ids.length) return json({ ok: true, updated: 0 });
+  if (!ids.length) return json({ ok: true, updated: 0, note });
   const cur = new Map((await env.DB.prepare('SELECT id, position FROM notes WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all()).results.map(r => [r.id, r.position]));
   const changed = ids.map((id, i) => [id, i]).filter(([id, i]) => cur.has(id) && cur.get(id) !== i);
   for (const part of chunk(changed.map(([id, i]) => env.DB.prepare('UPDATE notes SET position = ? WHERE id = ?').bind(i, id)), 100)) await env.DB.batch(part);
-  return json({ ok: true, updated: changed.length });
+  return json({ ok: true, updated: changed.length, note });
 }
 /** Delete a note. Deleting a folder keeps its notes (they move out, next to where it was) unless opts.notes = 'delete'. */
 export async function deleteNote(env, id, opts = {}) {

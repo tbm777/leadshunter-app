@@ -81,6 +81,26 @@ test('reordering writes only the cards that moved', async () => {
   assert.equal((await body(await orderNotes(env, { ids: swapped }))).updated, 0);
 });
 
+test('moving a card to another business: at a place or first, a folder brings its notes, and it can go back', async () => {
+  const { env } = d1();
+  const biz = async name => (await body(await saveBusiness(env, { name }))).business.id, A = await biz('Move A'), B = await biz('Move B');
+  const mk = (title, business_id) => note(env, { title, business_id }), at = async bid => (await notes(env)).filter(n => n.business_id === bid && !n.folder_id).map(n => n.title);
+  const a1 = await mk('a1', A), b2 = await mk('b2', B), b1 = await mk('b1', B);
+  const r = await body(await orderNotes(env, { ids: [b1.id, a1.id, b2.id], move: { id: a1.id, business_id: B } }));
+  assert.equal(r.note.business_id, B); assert.deepEqual(await at(B), ['b1', 'a1', 'b2']); assert.deepEqual(await at(A), []);
+  await orderNotes(env, { ids: [a1.id], move: { id: a1.id, business_id: A } });
+  await orderNotes(env, { move: { id: a1.id, business_id: B } });   // no place given: first
+  assert.deepEqual(await at(B), ['a1', 'b1', 'b2']);
+  const f = await note(env, { kind: 'folder', title: 'F', business_id: B }); await note(env, { folder_id: f.id }, b1.id);
+  await orderNotes(env, { move: { id: f.id, business_id: null } });
+  assert.equal((await notes(env)).find(n => n.id === b1.id).business_id, null);
+  await orderNotes(env, { move: { id: b1.id, business_id: A } });   // out of its folder, to another business
+  let n = (await notes(env)).find(x => x.id === b1.id); assert.deepEqual([n.business_id, n.folder_id], [A, null]);
+  await orderNotes(env, { ids: [b1.id], move: { id: b1.id, business_id: null, folder_id: f.id } });   // undo
+  n = (await notes(env)).find(x => x.id === b1.id); assert.deepEqual([n.business_id, n.folder_id], [null, f.id]);
+  await assert.rejects(orderNotes(env, { move: { id: b1.id, business_id: 9999 } }), /no longer exists/);
+});
+
 test('deleting a business: notes move to General, or go with it; profiles only when asked', async () => {
   const { env } = d1();
   const all = await notes(env), bid = all[0].business_id, mine = all.filter(n => n.business_id === bid).map(n => n.id);
