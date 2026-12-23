@@ -21,19 +21,27 @@ function stats() {
 const greet = () => { const h = ptClock().hour; return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
 const n = v => (v === null || v === undefined ? '<span class="ov-wait">—</span>' : compact(v));
 
+/** How much of today's limit is used, as a ring. Round ends only once the arc is longer than they are. */
+const RING = 2 * Math.PI * 65;
+const ring = p => `<svg viewBox="0 0 148 148" aria-hidden="true"><circle cx="74" cy="74" r="65"/>${p > 0 ? `<circle class="on" cx="74" cy="74" r="65" stroke-linecap="${p > 0.03 && p < 1 ? 'round' : 'butt'}" stroke-dasharray="${(RING * p).toFixed(1)} ${RING.toFixed(1)}" transform="rotate(-90 74 74)"/>` : ''}</svg>`;
+/** New leads on each of the last 7 days; today is the strong one. */
+function weekBars(s) {
+  const v = s.added.slice(-7), at = s.addedDays.slice(-7), top = Math.max(1, ...v);
+  return `<div class="ov-wk" role="img" aria-label="New leads a day: ${v.map((x, i) => `${wdFmt.format(at[i] + 432e5)} ${A.fmt(x)}`).join(', ')}">${v.map((x, i) => `<i class="${i === 6 ? 't' : ''}" title="${i === 6 ? 'Today' : dayFmt.format(at[i] + 432e5)}: ${A.fmt(x)}"><u style="height:${x ? Math.max(6, x / top * 100).toFixed(0) : 0}%"></u></i>`).join('')}</div>`;
+}
 /** Today, in one strip: what went out, what goes next, what came in, and what needs a person. */
 function todayStrip(s) {
   const have = s.sentToday !== null, p = have && s.cap ? Math.min(1, s.sentToday / s.cap) : 0;
+  const pct = p > 0 && p < 0.01 ? 'Under 1%' : `${Math.floor(p * 100 + 1e-9)}%`;   // never says 100% before it is
   const sending = (s.campaigns || []).some(c => c.sending);
-  const cell = (href, label, v, note, cls = '') => `<a class="ov-cell ${cls}" href="${href}"><span>${label}</span><b class="num">${v}</b><small>${note}</small></a>`;
+  const cell = (href, label, v, note, cls = '', mid = '') => `<a class="ov-cell ${cls}" href="${href}"><span>${label}</span><b class="num">${v}</b>${mid}${note}</a>`;
+  const small = t => `<small>${t}</small>`;
   return `<section class="ov-strip" aria-label="Today">
-    <a class="ov-cell main" href="#campaigns"><span>Sent today${sending ? '<em class="ov-now"><i></i>Sending now</em>' : ''}</span>
-      <b class="num">${have ? A.fmt(s.sentToday) : n(null)}</b>
-      <div class="ov-tb" role="img" aria-label="${have ? `${Math.round(p * 100)}% of today's limit used` : 'Loading'}"><i style="width:${(p * 100).toFixed(1)}%"></i></div>
-      <small>${have ? `${A.fmt(Math.max(0, s.cap - s.sentToday))} left of today's ${A.fmt(s.cap)}` : 'Loading'}</small></a>
-    ${cell('#campaigns', 'Waiting to send', n(s.waiting), s.activeCampaigns === null ? '' : s.activeCampaigns ? `in ${A.fmt(s.activeCampaigns)} active campaign${s.activeCampaigns === 1 ? '' : 's'}` : 'no active campaign')}
-    ${cell('#leads', 'New leads today', compact(s.addedToday), `${compact(s.addedWeek)} in the last 7 days`)}
-    ${cell('#manual', 'Need you', s.campaigns ? n(s.manual) : n(null), s.manual ? '<u>Open queue</u>' : 'queue is clear', s.manual ? 'hot' : '')}
+    <a class="ov-cell main" href="#campaigns"><div class="ov-ring">${ring(p)}<div><b class="num">${have ? A.fmt(s.sentToday) : n(null)}</b><small>sent today</small></div></div>
+      <div class="ov-of">${!have ? small('Loading') : s.cap ? `<b class="num">${pct}</b><small>of today's ${A.fmt(s.cap)}</small><small class="lf">${s.cap > s.sentToday ? `${A.fmt(s.cap - s.sentToday)} left` : 'Limit reached'}</small>` : small('No daily limit yet')}${sending ? '<em class="ov-now"><i></i>Sending now</em>' : ''}</div></a>
+    ${cell('#campaigns', 'Waiting to send', n(s.waiting), small(s.activeCampaigns === null ? '' : s.activeCampaigns ? `in ${A.fmt(s.activeCampaigns)} active campaign${s.activeCampaigns === 1 ? '' : 's'}` : 'no active campaign'))}
+    ${cell('#leads', 'New leads today', compact(s.addedToday), small(`${compact(s.addedWeek)} in the last 7 days`), '', s.addedWeek ? weekBars(s) : '')}
+    ${cell('#manual', 'Need you', s.campaigns ? n(s.manual) : n(null), s.manual ? '<em class="btn sm">Open queue</em>' : small('queue is clear'), s.manual ? 'hot' : '')}
   </section>`;
 }
 /** What to do next, most urgent first, as tiles (the Manual queue is in the strip above). Nothing to do: one quiet line. */
