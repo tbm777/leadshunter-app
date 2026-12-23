@@ -8,6 +8,7 @@ import { defaultExportName, exportFileName } from './shared/filename.js';
 import { installSelects } from './nselect.js';
 import { install as installOutreach, loadOutreach, addToCampaign, outreachNav, leadOutreachInto, outreachState } from './outreach.js';
 import { install as installOverview, refreshOverview } from './overview.js';
+import { installSprint, sprintFrom, sprintCard, sprintSignOut } from './sprint.js';
 import { compact } from './shared/overview.js';
 
 /* ================================================================ basics */
@@ -72,7 +73,7 @@ const closeOverlay = () => { $('#overlay').innerHTML = ''; };
 /* ================================================================ API */
 class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 async function api(method, path, body) {
-  if (method !== 'GET' && !/^\/api\/outreach\/\d+$/.test(path)) api.wroteAt = Date.now();   // something changed: the Manual queue reads itself again on the next visit
+  if (method !== 'GET' && path !== '/api/sprint' && !/^\/api\/outreach\/\d+$/.test(path)) api.wroteAt = Date.now();   // something changed: the Manual queue reads itself again on the next visit
   let res;
   try {
     res = await fetch(path, { method, credentials: 'same-origin', headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -1639,7 +1640,7 @@ document.addEventListener('click', async (e) => {
         <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close" autofocus>Stay signed in</button><button class="btn primary" data-act="logoutok">${ic('logout', 14)}Sign out</button></div></div></div>`;
       setTimeout(() => document.querySelector('[data-act="logoutok"]')?.focus(), 0);
       break;
-    case 'logoutok': closeOverlay(); await api('POST', '/api/logout').catch(() => {}); showLogin(); break;
+    case 'logoutok': closeOverlay(); await sprintSignOut(); await api('POST', '/api/logout').catch(() => {}); showLogin(); break;
     case 'theme': { const n = effectiveTheme() === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('lh-theme', n); } catch { /* ignore */ } applyTheme(n); break; }
     case 'sync': sync({ quiet: false }); break;
     case 'reset': L$.F = defaultF(); L$.view = null; if ($('#lq')) $('#lq').value = ''; leadsUpdate(); break;
@@ -1908,9 +1909,14 @@ async function saveLead(id, patch, done) {
 }
 
 /* ================================================================ boot */
+/** The app couldn't load (usually: over the daily Cloudflare allowance). The sprint lives in this browser too, so it still works. */
+function bootFail(e) {
+  const card = sprintCard();
+  $('#root').innerHTML = `<div class="boot ${card ? 'withsn' : ''}"><div class="banner">${ic('alert', 18)}<div><b>LeadsHunter could not load</b>${esc(e.message)} <button class="linkbtn" onclick="location.reload()">Try again</button></div></div>${card ? `<div id="sn-wrap">${card}</div>` : ''}</div>`;
+}
 async function boot() {
   let data;
-  try { data = await api('GET', '/api/bootstrap'); } catch (e) { if (e.status !== 401) $('#root').innerHTML = `<div class="boot"><div class="banner">${ic('alert', 18)}<div><b>LeadsHunter could not load</b>${esc(e.message)} <button class="linkbtn" onclick="location.reload()">Try again</button></div></div></div>`; return; }
+  try { data = await api('GET', '/api/bootstrap'); } catch (e) { if (e.status !== 401) bootFail(e); return; }
   ST.industries = data.industries; ST.searches = data.searches; ST.leads = visibleLeads(); ST.hiddenNames = data.hiddenNames || {}; ST.config = data.config; ST.cols = data.cols;
   try { ST.views = (await api('GET', '/api/views')).views; } catch { ST.views = []; }
   shell(); render();
@@ -1923,8 +1929,9 @@ installSelects();
 installOutreach({
   $, esc, fmt, ic, api, toast, closeOverlay, whenPT, ST, V, MOUNT, TITLES, CRUMBS, NAV_ACTIVE, render, renderNav, sync: () => sync(),
   openLead: (id) => { if (ST.byId.has(id)) leadDrawer(id); else toast('This lead is no longer in your list.', 'alert'); },
-  onOutreach: () => refreshOverview(),
+  onOutreach: () => { sprintFrom(outreachState().sprint); refreshOverview(); },
   selection: () => [...L$.sel], currentView: () => CURRENT_VIEW, currentArg: () => CURRENT_ARG, clearSelection: () => { L$.sel.clear(); if ($('#vt')) { renderSel(); renderRows(); } },
 });
+installSprint({ $, esc, fmt, ic, api, toast, closeOverlay, whenPT });
 installOverview({ $, esc, fmt, ic, ST, V, MOUNT, TITLES, loadOutreach, currentView: () => CURRENT_VIEW }, outreachState);
 boot();

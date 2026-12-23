@@ -1,5 +1,6 @@
 // Outreach: sender profiles, campaigns, the send queue, the manual queue and the runner endpoints for form sending.
 import { isSocialHost } from '../public/shared/normalize.js';
+import { SPRINT_SQL, readSprint } from './sprint.js';
 import { normPhone, normEmail, senderErrors, parseEmailList } from '../public/shared/senders.js';
 import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_COLS } from './worker.js';
 
@@ -111,7 +112,7 @@ export async function stopSequences(env, leadIds, why) {
 /* ------------------------------------------------------------------ overview */
 export async function outreachOverview(env) {
   const today = ptMidnight();
-  const [biz, snd, avs, cmp, cnt, todayQ, jobs, live, stp, sq, vr] = await env.DB.batch([
+  const [biz, snd, avs, cmp, cnt, todayQ, jobs, live, stp, sq, vr, spr] = await env.DB.batch([
     env.DB.prepare('SELECT id, name, position FROM businesses ORDER BY position, id'),
     env.DB.prepare('SELECT * FROM senders WHERE archived = 0 ORDER BY id'),
     env.DB.prepare('SELECT * FROM avatars ORDER BY business_id, position, id'),
@@ -125,6 +126,7 @@ export async function outreachOverview(env) {
     env.DB.prepare('SELECT * FROM campaign_steps ORDER BY campaign_id, step'),
     env.DB.prepare(SEQ_SQL('')),
     env.DB.prepare('SELECT * FROM campaign_variants ORDER BY campaign_id, variant'),
+    env.DB.prepare(SPRINT_SQL),
   ]);
   const varBy = {}; for (const r of vr.results) (varBy[r.campaign_id] ||= []).push(r);
   const stepsBy = {}; for (const r of stp.results) (stepsBy[r.campaign_id] ||= []).push(r);
@@ -143,6 +145,7 @@ export async function outreachOverview(env) {
     campaigns: cmp.results.map(c => campaignOut(c, by[c.id] || {}, td[c.id] || 0, jb[c.id] || null, stepsBy[c.id] || [], seqBy[c.id] || {}, varBy[c.id] || [], [])),
     manual,
     limits: await limitsSummary(env),
+    sprint: readSprint(spr.results[0]),
     alerts: await healthAlerts(env, manual, { campaigns: cmp.results, counts: by }),
   });
 }

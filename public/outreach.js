@@ -114,7 +114,7 @@ export async function loadOutreach() {
     const r = await A.api('GET', '/api/outreach');
     // Results per variant come only with a campaign's own page: keep the ones already loaded.
     for (const c of r.campaigns) { const was = OS.campaigns.find(x => x.id === c.id); if (was?.vstats && !Object.keys(c.vstats || {}).length) c.vstats = was.vstats; }
-    OS.businesses = r.businesses || []; OS.senders = r.senders; OS.avatars = r.avatars || []; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.loaded = true; OS.loadedAt = Date.now();
+    OS.businesses = r.businesses || []; OS.senders = r.senders; OS.avatars = r.avatars || []; OS.campaigns = r.campaigns; OS.manual = r.manual; OS.limits = r.limits || null; OS.alerts = r.alerts || []; OS.sprint = r.sprint; OS.loaded = true; OS.loadedAt = Date.now();
     A.renderNav(A.currentView());
     A.onOutreach?.();
   } catch (e) { if (e.status !== 401) console.warn('Outreach unavailable', e); }

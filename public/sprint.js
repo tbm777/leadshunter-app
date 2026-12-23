@@ -1,0 +1,208 @@
+// The sprint at the top of the Overview: the main target, a goal for each week, and what came in.
+// Every change is kept in this browser first and then sent. When LeadsHunter can't take it (over its daily Cloudflare
+// allowance, or offline) it stays here and goes out with the next Campaigns refresh, so this never needs its own polling.
+import { merge, same, saveSprint, saveWeek, addEntry, removeEntry, sprintView, addDays, mondayOf, DEFAULT_HANDS } from './shared/sprint.js';
+
+let A, S = null, sending = false, failed = false, known = false;   // S = { doc, dirty }; known: we heard from the server
+const KEY = 'lh-sprint', WORDS = { hand: 'YES', customer: 'BOOM' };
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const dFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }), dLong = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric' });
+const day = (d, f = dFmt) => f.format(new Date(d + 'T12:00:00Z'));
+const usd = n => '$' + A.fmt(n), plural = (n, w) => `${A.fmt(n)} ${w}${n === 1 ? '' : 's'}`;
+const $ = s => A.$(s), esc = s => A.esc(s);
+
+/* ---- keep and send */
+function read() { try { const b = JSON.parse(localStorage.getItem(KEY) || 'null'); if (b?.doc) return { doc: merge(b.doc, null), dirty: +b.dirty || 0 }; } catch { /* storage blocked */ } return null; }
+function load() {   // another tab may have saved since: take both
+  const b = read(); if (!b) return S ||= { doc: { sprints: [] }, dirty: 0 };
+  return S = S ? { doc: merge(b.doc, S.doc), dirty: Math.max(b.dirty, S.dirty) } : b;
+}
+function store() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* kept in memory until it is sent */ } }
+function change(f) { load(); S = { doc: f(S.doc), dirty: Date.now() }; store(); draw(); push(); }
+async function push() {
+  if (sending || !S?.dirty) return;
+  sending = true; const was = S.dirty;
+  try {
+    const r = await A.api('POST', '/api/sprint', S.doc);
+    load(); S.doc = merge(S.doc, r.sprint); if (S.dirty === was) S.dirty = 0;
+    // The other tab's copy is the one marked "to send": clear that mark too, but only for what was just sent.
+    store(); failed = false;
+  } catch { failed = true; }
+  sending = false; draw();
+  if (!failed && S.dirty) push();   // changed again while sending
+}
+/** What the server has, with every Campaigns refresh. It answered, so anything waiting here can go out now. */
+export function sprintFrom(doc) {
+  if (doc === undefined) return;
+  load(); known = true;
+  if (doc && !same(doc, S.doc)) { S.doc = merge(S.doc, doc); store(); }
+  draw(); push();
+}
+/** Signing out: nothing about the sprint stays in this browser, unless it was never sent. */
+export async function sprintSignOut() { load(); await push(); if (!S.dirty) { try { localStorage.removeItem(KEY); } catch { /* ignore */ } S = null; known = false; } }
+
+/* ---- the card */
+const view = () => sprintView(load().doc.sprints.at(-1), today());
+const bar = (n, of) => `<div class="sn-bar" aria-hidden="true"><i style="width:${of > 0 ? Math.min(100, n / of * 100).toFixed(1) : 0}%"></i></div>`;
+function weekCell(w, v) {
+  const past = w.closed || w.i < v.cur;
+  return `<button class="sn-wk ${past ? 'past' : ''}" data-sn="week" data-i="${w.i}"><span>Week ${w.n}${w.hit ? A.ic('check', 14) : ''}</span>
+    ${w.goal ? `<b>${esc(w.goal)}</b>` : `<b class="none">${past ? 'No goal was set' : 'Set a goal'}</b>`}
+    <small>${past ? `${A.fmt(w.got)} interested${w.customers ? `, ${plural(w.customers, 'customer')}` : ''}` : `${day(w.from)} to ${day(w.to)}`}</small></button>`;
+}
+export function sprintCard(force) {
+  if (!A) return '';
+  const v = view();
+  if (!v) return known || force ? `<section class="sn sn-none"><div><b>What are you aiming for?</b><span>Set one target for the next few weeks, and a goal for each week.</span></div><button class="btn primary" data-sn="plan">Set a target</button></section>` : '';
+  const w = v.week, others = v.weeks.filter(x => v.done || x.i !== v.cur);
+  const wait = S.dirty && failed ? `<p class="sn-sync">${A.ic('clock', 14)}Saved on this device. It syncs by itself when LeadsHunter is back.</p>` : '';
+  const now = v.done
+    ? `<div class="sn-now"><p>Weeks ${v.first} to ${v.first + v.weeks.length - 1}</p><h2>${v.reached ? 'You hit the target' : 'This sprint is finished'}</h2>
+        <div class="sn-row"><div class="sn-big num">${usd(v.money)} <small>of ${usd(v.target)}</small></div><button class="btn primary" data-sn="next">Plan the next sprint</button></div></div>`
+    : `<div class="sn-now"><p>Week ${w.n}, ${v.soon ? `starts ${day(v.start)}` : v.over ? `ended ${day(w.to)}` : w.from > today() ? `starts ${day(w.from)}` : v.left === 1 ? 'last day' : `${v.left} days left`}</p><h2><button data-sn="week" data-i="${v.cur}">${w.goal ? esc(w.goal) : 'Set this week’s goal'}</button></h2>
+        <div class="sn-row"><div class="sn-big num">${A.fmt(w.got)} <small>${w.hands ? `of ${A.fmt(w.hands)} ` : ''}interested</small></div>
+          <div class="sn-act"><button class="btn" data-sn="customer">Customer landed</button><button class="btn primary" data-sn="hand">${A.ic('plus', 15)}Interested</button></div></div>
+        ${w.hands ? bar(w.got, w.hands) : ''}
+        ${v.due ? `<button class="sn-due" data-sn="week" data-i="${v.due.i}">${v.late ? `Week ${v.due.n} is over. Write its review` : `Close week ${v.due.n}`}</button>` : w.hands && !v.soon ? `<small class="sn-pace">${v.toGo ? `${A.fmt(v.toGo)} to go${v.left > 1 && w.from <= today() ? `, about ${A.fmt(v.perDay)} a day` : ''}` : 'Everyone you needed is in'}</small>` : ''}</div>`;
+  const past = S.doc.sprints.length > 1 ? '<button class="linkbtn" data-sn="history">Past sprints</button>' : '';
+  return `<section class="sn ${others.length > 3 ? 'many' : ''}" style="--n:${Math.max(1, others.length)};--w:${Math.max(1, others.length)}fr" aria-label="Sprint">${now}
+    ${others.length ? `<div class="sn-wks">${others.map(x => weekCell(x, v)).join('')}</div>` : ''}
+    <div class="sn-end"><p>By ${day(v.end, dLong)}</p><div class="sn-big num">${usd(v.target)}</div>
+      ${bar(v.money, v.target)}<small>${v.reached ? `Reached: ${usd(v.money)}` : `${usd(v.money)} so far`}</small>${v.details ? `<p class="sn-det">${esc(v.details)}</p>` : ''}<div class="sn-links"><button class="linkbtn" data-sn="plan">Edit sprint</button>${past}</div></div>${wait}</section>`;
+}
+/** Redraw only when something changed, so nothing under the pointer or the keyboard jumps. */
+export function draw() {
+  const el = document.getElementById('sn-wrap'); if (!el) return;
+  const h = sprintCard(el.dataset.force === '1'); if (el._h === h) return;
+  const f = el.contains(document.activeElement) ? document.activeElement : null, sel = f && `[data-sn="${f.dataset.sn}"]${f.dataset.i ? `[data-i="${f.dataset.i}"]` : ''}`;
+  el.innerHTML = el._h = h; if (sel) el.querySelector(sel)?.focus();
+}
+
+/* ---- dialogs. A click beside a form never closes it, so nothing written is lost by accident. */
+const dialog = (label, inner, cls = '') => { $('#overlay').innerHTML = `<div class="scrim modal-scrim"><div class="modal sn-m ${cls}" role="dialog" aria-modal="true" aria-label="${label}">${inner}</div></div>`; };
+const top = (h, p) => `<div class="card-h"><div><h2>${h}</h2>${p ? `<p>${p}</p>` : ''}</div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>`;
+const foot = inner => `<div class="card-h sn-f"><span class="sn-err" id="sn-err" role="alert"></span>${inner}</div>`;
+const err = (m, id) => { const e = $('#sn-err'); if (e) e.textContent = m; if (id) $(id)?.focus(); };
+const val = id => ($(id)?.value || '').trim();
+const num = id => { const t = val(id).replace(/[$,\s]/g, ''); return /^\d+(\.\d+)?$/.test(t) ? Math.round(+t) : null; };
+
+let P = null;   // the sprint being planned
+function plan(fresh) {
+  const last = load().doc.sprints.at(-1), v = view();
+  if (last && !fresh) P = { id: last.id, start: last.start, weeks: last.weeks, first: last.first, target: last.target, details: last.details, goals: v.weeks.map(w => ({ goal: w.goal, hands: w.hands })) };
+  else {
+    const next = last && addDays(last.start, last.weeks * 7), mon = mondayOf(today());
+    P = { id: null, start: next && next > mon ? next : mon, weeks: last?.weeks || 3, first: last ? last.first + last.weeks : 1, target: last?.target || '', details: '', goals: [], after: last?.start };
+  }
+  dialog(P.id ? 'Edit sprint' : 'Plan a sprint', `${top(P.id ? 'Edit sprint' : 'Plan a sprint', 'One target, and a goal for each week. You can change all of it later.')}
+    <div class="card-b sn-form"><div class="field"><label for="sn-target">Main target</label><div class="sn-usd"><span aria-hidden="true">$</span><input class="input big" id="sn-target" inputmode="numeric" autocomplete="off" value="${P.target === '' ? '' : A.fmt(P.target)}"></div></div>
+      <div class="sn-3"><div class="field"><label for="sn-weeks">Weeks</label><input class="input" id="sn-weeks" type="number" min="1" max="12" value="${P.weeks}"></div>
+        <div class="field"><label for="sn-first">First week is number</label><input class="input" id="sn-first" type="number" min="1" max="999" value="${P.first}"></div>
+        <div class="field"><label for="sn-start">Starts on</label><input class="input" id="sn-start" type="date" value="${P.start}"></div></div>
+      <div class="sn-goals" id="sn-goals"></div>
+      <div class="field"><label for="sn-details">Details (optional)</label><textarea class="input" id="sn-details" rows="2" maxlength="1000">${esc(P.details)}</textarea></div></div>
+    ${foot(`<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-sn="plansave">${P.id ? 'Save changes' : 'Start sprint'}</button>`)}`);
+  goals(); if (!P.id) $('#sn-target').focus();
+}
+function keepGoals() { document.querySelectorAll('#sn-goals [data-g]').forEach(r => { P.goals[+r.dataset.g] = { goal: r.querySelector('.g').value.trim(), hands: Math.max(0, Math.round(+r.querySelector('.h').value) || 0) }; }); }
+function goals() {
+  keepGoals();
+  const n = Math.min(12, Math.max(1, num('#sn-weeks') || P.goals.length || 1)), first = num('#sn-first') || 1;
+  $('#sn-goals').innerHTML = `<div class="sn-gh"><span>Goal for each week</span><span>Interested people</span></div>` + Array.from({ length: n }, (_, i) => { const g = P.goals[i] || { goal: '', hands: DEFAULT_HANDS };
+    return `<div class="sn-g" data-g="${i}"><label for="sn-g${i}">Week ${first + i}</label><input class="input g" id="sn-g${i}" maxlength="160" value="${esc(g.goal)}" ${i ? '' : 'placeholder="For example: book five calls"'}><input class="input h" type="number" min="0" max="9999" value="${g.hands}" aria-label="Interested people needed in week ${first + i}"></div>`; }).join('')
+    + '<p class="help">If 5 in 100 interested people become customers, one customer takes 20.</p>';
+}
+function planSave() {
+  keepGoals();
+  const target = num('#sn-target'), weeks = num('#sn-weeks'), first = num('#sn-first'), start = val('#sn-start');
+  if (!target) return err('Add the target in dollars.', '#sn-target');
+  if (!(weeks >= 1 && weeks <= 12)) return err('A sprint is 1 to 12 weeks.', '#sn-weeks');
+  if (!(first >= 1 && first <= 999)) return err('Add the number of the first week.', '#sn-first');
+  if (!/^\d{4}-\d\d-\d\d$/.test(start)) return err('Pick the day it starts.', '#sn-start');
+  if (P.after && start <= P.after) return err('This has to start after the last sprint.', '#sn-start');
+  const p = { ...P, target, weeks, first, start, details: val('#sn-details'), goals: P.goals.slice(0, weeks) }, isNew = !P.id;
+  change(d => saveSprint(d, p)); A.closeOverlay(); A.toast(isNew ? 'Sprint started' : 'Sprint saved');
+}
+
+let W = null;   // the open week: { id, i, ro }
+function entries(w) {
+  if (!w.log.length) return '';
+  return `<details class="sn-log"><summary>Fix a wrong count</summary>${w.log.slice().reverse().map(e => `<div><span>${e.k === 'customer' ? `Customer, ${usd(e.amt)}` : 'Interested'}</span><small>${A.whenPT(e.t)}</small><button class="linkbtn" data-sn="undo" data-e="${e.id}">Remove</button></div>`).join('')}</details>`;
+}
+const figures = w => `<div class="sn-fig" id="sn-fig"><div><b class="num">${A.fmt(w.got)}</b><span>interested</span></div><div><b class="num">${A.fmt(w.customers)}</b><span>customer${w.customers === 1 ? '' : 's'}</span></div><div><b class="num">${usd(w.money)}</b><span>earned</span></div></div>`;
+function week(i, id) {
+  const s = id ? load().doc.sprints.find(x => x.id === id) : load().doc.sprints.at(-1), v = sprintView(s, today()), w = v.weeks[i], nx = v.weeks[i + 1];
+  W = { id: s.id, i };
+  const future = !w.closed && i > v.cur, area = (k, l) => `<div class="field"><label for="sn-${k}">${l}</label><textarea class="input" id="sn-${k}" rows="2" maxlength="3000">${esc(w[k])}</textarea></div>`;
+  dialog(`Week ${w.n}`, `${top(`Week ${w.n}`, `${day(w.from, dLong)} to ${day(w.to, dLong)}`)}
+    <div class="card-b sn-form"><div class="sn-2"><div class="field"><label for="sn-goal">Goal</label><input class="input big" id="sn-goal" maxlength="160" value="${esc(w.goal)}"></div>
+      <div class="field"><label for="sn-hands">Interested people</label><input class="input big" id="sn-hands" type="number" min="0" max="9999" value="${w.hands}"></div></div>
+      ${future ? '' : `${figures(w)}<div id="sn-logw">${entries(w)}</div>
+      <label class="sn-hit"><input type="checkbox" id="sn-hit" ${w.hit ? 'checked' : ''}><span>We reached this goal</span></label>
+      ${area('won', 'Achievements')}${area('notes', 'Notes')}${area('need', 'What we need next week')}
+      ${nx && !w.closed ? `<div class="field"><label for="sn-ngoal">Goal for week ${nx.n}</label><input class="input" id="sn-ngoal" maxlength="160" value="${esc(nx.goal)}"></div>` : ''}`}</div>
+    ${foot(future || w.closed ? `${w.closed ? '<button class="btn ghost" data-sn="reopen">Reopen week</button>' : '<button class="btn" data-act="close">Cancel</button>'}<button class="btn primary" data-sn="weeksave">Save</button>`
+      : `<button class="btn" data-sn="weeksave">Save for now</button><button class="btn primary" data-sn="weekclose">Close week ${w.n}</button>`)}`);
+}
+function weekSave(extra, msg) {
+  const { id, i } = W, p = { goal: val('#sn-goal'), hands: Math.max(0, num('#sn-hands') ?? DEFAULT_HANDS), ...extra };
+  if ($('#sn-hit')) Object.assign(p, { hit: $('#sn-hit').checked ? 1 : 0, won: val('#sn-won'), notes: val('#sn-notes'), need: val('#sn-need') });
+  const ng = $('#sn-ngoal') && val('#sn-ngoal');
+  change(d => { let n = saveWeek(d, id, i, p); if (ng !== null && ng !== (n.sprints.find(s => s.id === id).wk[i + 1]?.goal || '')) n = saveWeek(n, id, i + 1, { goal: ng }); return n; });
+  A.closeOverlay(); A.toast(msg);
+}
+function history() {
+  const all = load().doc.sprints.slice(0, -1).reverse().map(s => sprintView(s, today()));
+  dialog('Past sprints', `${top('Past sprints')}<div class="card-b sn-hist">${all.map(v => `<div><div class="sn-hh"><b>${day(v.start)} to ${day(v.end)}</b><span class="num">${usd(v.money)} of ${usd(v.target)}</span></div>${v.weeks.map(w => `<button data-sn="week" data-i="${w.i}" data-id="${v.id}"><span>Week ${w.n}</span><b>${w.goal ? esc(w.goal) : 'No goal was set'}</b>${w.hit ? A.ic('check', 14) : ''}</button>`).join('')}</div>`).join('')}</div>`);
+}
+
+/* ---- counting someone: type the word, each letter lights up. Nothing is counted by a stray click. */
+let C = null;
+function ask(kind) {
+  const v = view(); if (!v) return;
+  C = { kind, i: v.cur, id: v.id, word: WORDS[kind], n: 0, done: false }; const c = kind === 'customer';
+  dialog(c ? 'Customer landed' : 'Someone is interested', `<button class="btn ghost sm sn-x" data-act="close" aria-label="Close">${A.ic('x')}</button><div class="sn-c" id="sn-c">
+    <h2>${c ? 'You landed a customer' : 'Someone raised their hand'}</h2>
+    ${c ? '<div class="field"><label for="sn-amt">What are they paying?</label><div class="sn-usd"><span aria-hidden="true">$</span><input class="input big" id="sn-amt" inputmode="numeric" autocomplete="off"></div></div>' : ''}
+    <div class="sn-type"><label for="sn-word">Type ${C.word} to count ${c ? 'it' : 'them'}</label><div class="sn-tiles" id="sn-tiles"><input id="sn-word" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12">${[...C.word].map(l => `<i aria-hidden="true">${l}</i>`).join('')}</div></div>
+    <span class="sn-err" id="sn-err" role="alert"></span></div>`, 'sn-cm');
+  $(c ? '#sn-amt' : '#sn-word').focus();
+}
+function typed(inp) {
+  if (!C || C.done) return;
+  const t = inp.value.toUpperCase().replace(/[^A-Z]/g, ''); let n = 0; while (n < C.word.length && t[n] === C.word[n]) n++;
+  const box = $('#sn-tiles');
+  if (t.length > n) { inp.value = C.word.slice(0, n); box.classList.remove('no'); void box.offsetWidth; box.classList.add('no'); }
+  C.n = n; box.querySelectorAll('i').forEach((el, i) => el.classList.toggle('on', i < n));
+  if (n === C.word.length) count();
+}
+function count() {
+  const c = C.kind === 'customer', amt = c ? num('#sn-amt') : 0;
+  if (c && !amt) { $('#sn-word').value = ''; C.n = 0; $('#sn-tiles').querySelectorAll('i').forEach(el => el.classList.remove('on')); return err('Add the amount first, then type the word.', '#sn-amt'); }
+  C.done = true; change(d => addEntry(d, C.id, C.i, C.kind, amt));
+  const v = view(), w = v.week;
+  $('#sn-c').innerHTML = `<div class="sn-tiles won" aria-hidden="true">${[...C.word].map((l, i) => `<i class="on" style="--i:${i}">${l}</i>`).join('')}${c ? `<em>${Array.from({ length: 16 }, (_, i) => `<s style="--a:${i * 22.5}deg;--d:${70 + (i * 37) % 60}px"></s>`).join('')}</em>` : ''}</div>
+    <div role="status"><div class="sn-big num">${c ? usd(v.money) : A.fmt(w.got)} <small>of ${c ? usd(v.target) : `${A.fmt(w.hands)} interested`}</small></div>${bar(c ? v.money : w.got, c ? v.target : w.hands)}
+    <p>${c ? (v.reached ? 'You hit the target.' : `${usd(v.target - v.money)} to go.`) : v.toGo ? `${A.fmt(v.toGo)} to go this week.` : 'Everyone you needed this week is in.'}</p></div>
+    <div class="sn-act"><button class="btn" data-sn="${C.kind}">Add another</button><button class="btn primary" data-act="close" id="sn-ok">Done</button></div>`;
+  $('#sn-ok').focus();
+}
+
+export function installSprint(ctx) {
+  A = ctx; load();
+  document.addEventListener('click', e => {
+    const b = e.target.closest?.('[data-sn]'); if (!b) return;
+    const k = b.dataset.sn;
+    if (k === 'hand' || k === 'customer') ask(k);
+    else if (k === 'plan') plan(false); else if (k === 'next') plan(true);
+    else if (k === 'week') week(+b.dataset.i, b.dataset.id);
+    else if (k === 'plansave') planSave();
+    else if (k === 'weeksave') weekSave({}, 'Week saved'); else if (k === 'weekclose') weekSave({ closed: 1 }, 'Week closed'); else if (k === 'reopen') weekSave({ closed: 0 }, 'Week reopened');
+    else if (k === 'history') history();
+    else if (k === 'undo') { change(d => removeEntry(d, W.id, b.dataset.e)); const w = sprintView(S.doc.sprints.find(s => s.id === W.id), today()).weeks[W.i]; $('#sn-fig').outerHTML = figures(w); $('#sn-logw').innerHTML = entries(w).replace('<details', '<details open'); }
+  });
+  document.addEventListener('input', e => { if (e.target.id === 'sn-word') typed(e.target); else if (e.target.id === 'sn-weeks' || e.target.id === 'sn-first') { if (num('#' + e.target.id)) goals(); } });
+  document.addEventListener('keydown', e => { if (e.key !== 'Enter') return; if (e.target.id === 'sn-amt') { e.preventDefault(); $('#sn-word').focus(); } });
+  window.addEventListener('online', () => push());
+  window.addEventListener('storage', e => { if (e.key === KEY && e.newValue) { load(); draw(); } });
+}

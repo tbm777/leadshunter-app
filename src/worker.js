@@ -1,4 +1,5 @@
 // LeadsHunter API Worker. Serves the app (static assets), the JSON API and the runner endpoints.
+import { syncSprint } from './sprint.js';
 import { buildCells } from '../public/shared/grid.js';
 import * as O from './outreach.js';
 import { pickName, aiNames, NAME_MODEL } from './names.js';
@@ -70,6 +71,7 @@ async function route(req, env, url, ctx) {
     return bootstrap(env);
   }
   if (p === '/api/outreach' && m === 'GET') return O.outreachOverview(env);
+  if (p === '/api/sprint' && m === 'POST') return syncSprint(env, await body(req));
   if (p === '/api/outreach/items' && m === 'GET') return O.listItems(env, url);
   if (p === '/api/outreach/bulk' && m === 'POST') return O.bulkItems(env, await body(req));
   if (p === '/api/lists' && m === 'GET') return O.getLists(env);

@@ -3,6 +3,7 @@
 // other pages exactly and adds no database writes; the Campaigns data is refreshed every 5 minutes while you're here.
 import { overviewStats, compact } from './shared/overview.js';
 import { ptClock } from './shared/deck.js';
+import { sprintCard, draw as drawSprint } from './sprint.js';
 
 let A, OS = () => ({}), timer = null, lastLoad = 0;
 // Campaign numbers come from the server (reads only, no writes); fetched at most every 5 minutes, and only while the tab is
@@ -88,12 +89,13 @@ function body() {
 function view() {
   return `<div class="head"><div><h1>${greet()}</h1></div>
     <span class="ov-live" id="ov-live"><i aria-hidden="true"></i>Live · ${timeFmt.format(new Date())} PT</span></div>
+  <div id="sn-wrap">${sprintCard()}</div>
   <div id="ov" class="ov">${body()}</div><div class="ov-tip" id="ov-tip" role="tooltip" hidden></div>`;
 }
 /** Redraw the numbers in place (no page jump) while the Overview is open. */
 export function refreshOverview() {
   const el = A && A.currentView() === 'overview' && document.getElementById('ov'); if (!el) return;
-  el.innerHTML = body();
+  el.innerHTML = body(); drawSprint();
   const lv = document.getElementById('ov-live'); if (lv) lv.innerHTML = `<i aria-hidden="true"></i>Live · ${timeFmt.format(new Date())} PT`;
 }
 async function reload() {
