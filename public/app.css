@@ -2754,14 +2754,14 @@ button.sps-t.warn:hover{border-color:var(--warn)}
 .sn-hist{display:flex;flex-direction:column;gap:22px}.sn-hh{display:flex;justify-content:space-between;gap:12px;padding-bottom:6px;border-bottom:1px solid var(--line)}
 .sn-hist button{font:inherit;color:inherit;text-align:left;background:none;border:0;border-radius:8px;cursor:pointer;width:100%;display:grid;grid-template-columns:66px minmax(0,1fr) auto;gap:10px;padding:9px 8px;margin:2px -8px 0}.sn-hist button:hover{background:var(--surface-2)}.sn-hist button span{color:var(--muted)}.sn-hist button b{font-weight:500}.sn-hist svg{color:var(--ok)}
 /* a darker room, a smooth way in, and hands going up */
-.sn-scrim{background:rgba(5,16,11,.8);animation:snroom .35s ease-out}
+.sn-scrim{background:rgba(0,0,0,.8);animation:snroom .35s ease-out}
 .sn-scrim .modal{position:relative;border-color:transparent;animation:sncome .5s cubic-bezier(.16,1,.3,1) both}
 .sn-art{--surface:var(--accent-soft);background:var(--surface);height:120px;overflow:hidden}.sn-art svg{display:block;width:100%;height:100%}
 .sn-art .up{animation:snup .7s calc(.12s + var(--i)*35ms) cubic-bezier(.2,1.25,.4,1) both}
 .sn-art .wave>g{transform-origin:280px 150px;animation:snwave 1.1s .85s ease-in-out}
 .sn-art .five>g{animation:snfive .55s .35s cubic-bezier(.3,1.5,.5,1) both}.sn-art .l>g{--x:-46px}.sn-art .r>g{--x:46px}
 .sn-art .ray{transform-origin:280px 60px;animation:snray .45s .62s cubic-bezier(.2,1.4,.4,1) both}
-@keyframes snroom{from{background:rgba(5,16,11,0)}}
+@keyframes snroom{from{background:rgba(0,0,0,0)}}
 @keyframes sncome{from{opacity:0;transform:translateY(28px) scale(.95)}}
 @keyframes snup{from{transform:translateY(90px)}}
 @keyframes snwave{20%{transform:rotate(-9deg)}45%{transform:rotate(8deg)}70%{transform:rotate(-5deg)}}
