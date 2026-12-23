@@ -44,31 +44,33 @@ export async function sprintSignOut() { load(); await push(); if (!S.dirty) { tr
 /* ---- the card */
 const view = () => sprintView(load().doc.sprints.at(-1), today());
 const bar = (n, of) => `<div class="sn-bar" aria-hidden="true"><i style="width:${of > 0 ? Math.min(100, n / of * 100).toFixed(1) : 0}%"></i></div>`;
+const HAND = '<path class="f" stroke="none" d="M6 14V6a2 2 0 0 1 4 0V4a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L6 14z"/><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>';
+/** One hand for each person needed this week, green once they showed interest. Past 60 a bar is easier to read. */
+const hands = (got, of, pop) => !of ? '' : of > 60 ? bar(got, of) : `<div class="sn-hands" aria-hidden="true">${Array.from({ length: of }, (_, i) => `<svg class="${i < got ? 'on' : ''}${pop && i === got - 1 ? ' pop' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${HAND}</svg>`).join('')}</div>`;
 function weekCell(w, v) {
-  const past = w.closed || w.i < v.cur;
-  return `<button class="sn-wk ${past ? 'past' : ''}" data-sn="week" data-i="${w.i}"><span>Week ${w.n}${w.hit ? A.ic('check', 14) : ''}</span>
-    ${w.goal ? `<b>${esc(w.goal)}</b>` : `<b class="none">${past ? 'No goal was set' : 'Set a goal'}</b>`}
-    <small>${past ? `${A.fmt(w.got)} interested${w.customers ? `, ${plural(w.customers, 'customer')}` : ''}` : `${day(w.from)} to ${day(w.to)}`}</small></button>`;
+  const past = w.closed || w.i < v.cur, on = !v.done && w.i === v.cur;
+  return `<button class="sn-wk ${on ? 'on' : past ? 'past' : ''}" data-sn="week" data-i="${w.i}"${on ? ' aria-current="step"' : ''}><span>Week ${w.n}${w.hit ? A.ic('check', 14) : ''}</span>
+    <b class="${w.goal ? '' : 'none'}">${w.goal ? esc(w.goal) : past ? 'No goal was set' : 'Set a goal'}</b></button>`;
 }
 export function sprintCard(force) {
   if (!A) return '';
   const v = view();
   if (!v) return known || force ? `<section class="sn sn-none"><div><b>What are you aiming for?</b><span>Set one target for the next few weeks, and a goal for each week.</span></div><button class="btn primary" data-sn="plan">Set a target</button></section>` : '';
-  const w = v.week, others = v.weeks.filter(x => v.done || x.i !== v.cur);
-  const wait = S.dirty && failed ? `<p class="sn-sync">${A.ic('clock', 14)}Saved on this device. It syncs by itself when LeadsHunter is back.</p>` : '';
+  const w = v.week, began = w.from <= today();
   const now = v.done
-    ? `<div class="sn-now"><p>Weeks ${v.first} to ${v.first + v.weeks.length - 1}</p><h2>${v.reached ? 'You hit the target' : 'This sprint is finished'}</h2>
-        <div class="sn-row"><div class="sn-big num">${usd(v.money)} <small>of ${usd(v.target)}</small></div><button class="btn primary" data-sn="next">Plan the next sprint</button></div></div>`
-    : `<div class="sn-now"><p>Week ${w.n}, ${v.soon ? `starts ${day(v.start)}` : v.over ? `ended ${day(w.to)}` : w.from > today() ? `starts ${day(w.from)}` : v.left === 1 ? 'last day' : `${v.left} days left`}</p><h2><button data-sn="week" data-i="${v.cur}">${w.goal ? esc(w.goal) : 'Set this week’s goal'}</button></h2>
-        <div class="sn-row"><div class="sn-big num">${A.fmt(w.got)} <small>${w.hands ? `of ${A.fmt(w.hands)} ` : ''}interested</small></div>
-          <div class="sn-act"><button class="btn" data-sn="customer">Customer landed</button><button class="btn primary" data-sn="hand">${A.ic('plus', 15)}Interested</button></div></div>
-        ${w.hands ? bar(w.got, w.hands) : ''}
-        ${v.due ? `<button class="sn-due" data-sn="week" data-i="${v.due.i}">${v.late ? `Week ${v.due.n} is over. Write its review` : `Close week ${v.due.n}`}</button>` : w.hands && !v.soon ? `<small class="sn-pace">${v.toGo ? `${A.fmt(v.toGo)} to go${v.left > 1 && w.from <= today() ? `, about ${A.fmt(v.perDay)} a day` : ''}` : 'Everyone you needed is in'}</small>` : ''}</div>`;
-  const past = S.doc.sprints.length > 1 ? '<button class="linkbtn" data-sn="history">Past sprints</button>' : '';
-  return `<section class="sn ${others.length > 3 ? 'many' : ''}" style="--n:${Math.max(1, others.length)};--w:${Math.max(1, others.length)}fr" aria-label="Sprint">${now}
-    ${others.length ? `<div class="sn-wks">${others.map(x => weekCell(x, v)).join('')}</div>` : ''}
-    <div class="sn-end"><p>By ${day(v.end, dLong)}</p><div class="sn-big num">${usd(v.target)}</div>
-      ${bar(v.money, v.target)}<small>${v.reached ? `Reached: ${usd(v.money)}` : `${usd(v.money)} so far`}</small>${v.details ? `<p class="sn-det">${esc(v.details)}</p>` : ''}<div class="sn-links"><button class="linkbtn" data-sn="plan">Edit sprint</button>${past}</div></div>${wait}</section>`;
+    ? `<div class="sn-top"><div><p>Weeks ${v.first} to ${v.first + v.weeks.length - 1}</p><h2>${v.reached ? 'You hit the target' : 'This sprint is finished'}</h2></div><div class="sn-act"><button class="btn primary" data-sn="next">Plan the next sprint</button></div></div>`
+    : `<div class="sn-top"><div><p>Week ${w.n}, ${day(w.from, dLong)} to ${day(w.to, dLong)}</p><h2><button data-sn="week" data-i="${v.cur}">${w.goal ? esc(w.goal) : 'Set this week’s goal'}</button></h2></div>
+        <div class="sn-act"><button class="btn" data-sn="customer">Customer landed</button><button class="btn primary" data-sn="hand">${A.ic('plus', 15)}Interested</button></div></div>
+      ${hands(w.got, w.hands)}
+      <div class="sn-say"><span><b class="num">${A.fmt(w.got)}${w.hands ? ` of ${A.fmt(w.hands)}` : ''}</b> ${w.got === 1 && !w.hands ? 'person' : 'people'} raised their hand</span>
+        ${v.due ? `<button class="linkbtn" data-sn="week" data-i="${v.due.i}">${v.late ? `Week ${v.due.n} is over. Write its review` : `Close week ${v.due.n}`}</button>`
+      : `<span>${!began ? `Starts ${day(w.from, dLong)}` : !w.hands ? '' : !v.toGo ? 'Everyone you needed is in' : v.left > 1 ? `${A.fmt(v.toGo)} more this week, about ${A.fmt(v.perDay)} a day` : `${A.fmt(v.toGo)} more, last day`}</span>`}</div>`;
+  const wait = S.dirty && failed ? `<p class="sn-sync">${A.ic('clock', 14)}Saved on this device. It syncs by itself when LeadsHunter is back.</p>` : '';
+  return `<section class="sn ${v.weeks.length > 4 ? 'many' : ''}" aria-label="Sprint">${now}
+    <div class="sn-sp"><div class="sn-money"><div><b class="num">${usd(v.money)}</b> of ${usd(v.target)}</div>${bar(v.money, v.target)}<small>${v.reached ? 'Target reached' : `By ${day(v.end, dLong)}`}</small></div>
+      <div class="sn-wks" style="--n:${v.weeks.length}">${v.weeks.map(x => weekCell(x, v)).join('')}</div>
+      <div class="sn-links"><button class="linkbtn" data-sn="plan">Edit sprint</button>${S.doc.sprints.length > 1 ? '<button class="linkbtn" data-sn="history">Past sprints</button>' : ''}</div></div>
+    ${v.details ? `<p class="sn-det">${esc(v.details)}</p>` : ''}${wait}</section>`;
 }
 /** Redraw only when something changed, so nothing under the pointer or the keyboard jumps. */
 export function draw() {
@@ -172,6 +174,7 @@ function typed(inp) {
   if (!C || C.done) return;
   const t = inp.value.toUpperCase().replace(/[^A-Z]/g, ''); let n = 0; while (n < C.word.length && t[n] === C.word[n]) n++;
   const box = $('#sn-tiles');
+  if (n && $('#sn-err').textContent && (C.kind === 'hand' || num('#sn-amt'))) err('');
   if (t.length > n) { inp.value = C.word.slice(0, n); box.classList.remove('no'); void box.offsetWidth; box.classList.add('no'); }
   C.n = n; box.querySelectorAll('i').forEach((el, i) => el.classList.toggle('on', i < n));
   if (n === C.word.length) count();
@@ -182,7 +185,7 @@ function count() {
   C.done = true; change(d => addEntry(d, C.id, C.i, C.kind, amt));
   const v = view(), w = v.week;
   $('#sn-c').innerHTML = `<div class="sn-tiles won" aria-hidden="true">${[...C.word].map((l, i) => `<i class="on" style="--i:${i}">${l}</i>`).join('')}${c ? `<em>${Array.from({ length: 16 }, (_, i) => `<s style="--a:${i * 22.5}deg;--d:${70 + (i * 37) % 60}px"></s>`).join('')}</em>` : ''}</div>
-    <div role="status"><div class="sn-big num">${c ? usd(v.money) : A.fmt(w.got)} <small>of ${c ? usd(v.target) : `${A.fmt(w.hands)} interested`}</small></div>${bar(c ? v.money : w.got, c ? v.target : w.hands)}
+    <div role="status"><div class="sn-big num">${c ? usd(v.money) : A.fmt(w.got)} <small>of ${c ? usd(v.target) : `${A.fmt(w.hands)} interested`}</small></div>${c ? bar(v.money, v.target) : hands(w.got, w.hands, true)}
     <p>${c ? (v.reached ? 'You hit the target.' : `${usd(v.target - v.money)} to go.`) : v.toGo ? `${A.fmt(v.toGo)} to go this week.` : 'Everyone you needed this week is in.'}</p></div>
     <div class="sn-act"><button class="btn" data-sn="${C.kind}">Add another</button><button class="btn primary" data-act="close" id="sn-ok">Done</button></div>`;
   $('#sn-ok').focus();
