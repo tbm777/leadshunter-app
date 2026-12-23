@@ -51,14 +51,13 @@ const one = (x, y, size, turn, fill, arm) => { const draw = (c, more) => `${arm 
   return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${turn.toFixed(1)}) scale(${(size / 24).toFixed(3)}) translate(-13 -22)" fill="none" stroke-linecap="round" stroke-linejoin="round">${draw('var(--surface)', 2.6)}${draw(fill, 0)}</g>`; };
 const fan = (n, rx, ry, spread, size, shade, base) => Array.from({ length: n }, (_, i) => { const t = i / (n - 1) * 2 - 1, r = t * spread * Math.PI / 180; return one(60 + Math.sin(r) * rx, base - Math.cos(r) * ry, size, t * spread * 0.42, `color-mix(in srgb,var(--accent) ${shade}%,var(--surface))`); }).join('');
 const CROWD = `<svg class="sn-crowd" viewBox="5 0 112 72" aria-hidden="true">${fan(9, 55, 52, 66, 12, 24, 67)}${fan(6, 45, 36, 62, 17, 40, 67)}${fan(4, 34, 18, 66, 23, 62, 70)}${one(60, 70, 34, 0, 'var(--accent)')}</svg>`;
-/** The picture at the top of a dialog: arms going up one after another. Drawn 560 wide, cut at the sides on a narrow screen. */
+/** The picture on the two dialogs that count something: arms going up one after another. Drawn 560 wide, cut at the sides on a narrow screen. */
 const up = (i, inner, cls = '') => `<g class="up ${cls}" style="--i:${i}"><g>${inner}</g></g>`;
 const tint = p => `color-mix(in srgb,var(--accent) ${p}%,var(--surface))`;
 const row = (xs, y, size, p, from) => xs.map(([x, dy, turn], i) => up(from + (i * 5) % xs.length, one(x, y + dy, size, turn, tint(p), 110))).join('');
 const art = inner => `<div class="sn-art" aria-hidden="true"><svg viewBox="0 0 560 120" preserveAspectRatio="xMidYMax slice">${inner}</svg></div>`;
 const FAR = [[16, 4, -6], [58, -4, 5], [100, 3, -4], [141, -6, 6], [184, 1, -5], [228, -8, 3], [332, -8, -3], [376, 1, 5], [419, -6, -6], [460, 3, 4], [502, -4, -5], [544, 4, 6]], BACK = row(FAR, 66, 24, 24, 0);
 const ART = {
-  plan: art(BACK + row([[36, 4, -8], [96, -4, 5], [158, 2, -6], [218, -7, 4], [342, -7, -4], [402, 2, 6], [464, -4, -5], [524, 4, 8]], 92, 34, 50, 3) + row([[66, 5, -7], [132, -3, 5], [204, 3, -5], [356, 3, 5], [428, -3, -5], [494, 5, 7]], 116, 42, 78, 6) + up(10, one(280, 108, 60, 0, 'var(--accent)', 60), 'wave')),
   hand: art(BACK + row([[92, 4, -7], [152, -3, 5], [212, 3, -6], [348, 3, 6], [408, -3, -5], [468, 4, 7]], 98, 34, 50, 3) + up(8, one(280, 104, 66, 0, 'var(--accent)', 60), 'wave')),
   customer: art(row(FAR.filter(([x]) => Math.abs(x - 280) > 70), 66, 24, 24, 0) + up(4, one(252, 92, 66, 24, tint(72), 90), 'five l') + up(4, `<g transform="translate(560 0) scale(-1 1)">${one(252, 92, 66, 24, 'var(--accent)', 90)}</g>`, 'five r') + `<g class="ray" fill="none" stroke="var(--star)" stroke-width="4" stroke-linecap="round"><path d="M280 20V8M252 24l-6-10M308 24l6-10M228 38l-10-6M332 38l10-6"/></g>`),
 };
@@ -113,7 +112,7 @@ function plan(fresh) {
     const next = last && addDays(last.start, last.weeks * 7), mon = mondayOf(today());
     P = { id: null, start: next && next > mon ? next : mon, weeks: last?.weeks || 3, first: last ? last.first + last.weeks : 1, target: last?.target || '', details: '', goals: [], after: last?.start };
   }
-  dialog(P.id ? 'Edit sprint' : 'Plan a sprint', `${ART.plan}${top(P.id ? 'Edit sprint' : 'Plan a sprint', 'One target, and a goal for each week. You can change all of it later.')}
+  dialog(P.id ? 'Edit sprint' : 'Plan a sprint', `${top(P.id ? 'Edit sprint' : 'Plan a sprint', 'One target, and a goal for each week. You can change all of it later.')}
     <div class="card-b sn-form"><div class="field"><label for="sn-target">Main target</label><div class="sn-usd"><span aria-hidden="true">$</span><input class="input big" id="sn-target" inputmode="numeric" autocomplete="off" value="${P.target === '' ? '' : A.fmt(P.target)}"></div></div>
       <div class="sn-3"><div class="field"><label for="sn-weeks">Length</label><div class="sn-in"><input class="input" id="sn-weeks" type="number" min="1" max="12" value="${P.weeks}" aria-label="Length in weeks"><span class="end" aria-hidden="true">weeks</span></div></div>
         <div class="field"><label for="sn-first">First week</label><div class="sn-in"><span aria-hidden="true">Week</span><input class="input wk" id="sn-first" type="number" min="1" max="999" value="${P.first}" aria-label="First week number"></div></div>

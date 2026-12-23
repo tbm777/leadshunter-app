@@ -2756,7 +2756,7 @@ button.sps-t.warn:hover{border-color:var(--warn)}
 /* a darker room, a smooth way in, and hands going up */
 .sn-scrim{background:rgba(5,16,11,.8);animation:snroom .35s ease-out}
 .sn-scrim .modal{position:relative;border-color:transparent;animation:sncome .5s cubic-bezier(.16,1,.3,1) both}
-.sn-art+.card-h>.btn{position:absolute;right:12px;top:12px}.sn-art{--surface:var(--accent-soft);background:var(--surface);height:120px;overflow:hidden}.sn-art svg{display:block;width:100%;height:100%}
+.sn-art{--surface:var(--accent-soft);background:var(--surface);height:120px;overflow:hidden}.sn-art svg{display:block;width:100%;height:100%}
 .sn-art .up{animation:snup .7s calc(.12s + var(--i)*35ms) cubic-bezier(.2,1.25,.4,1) both}
 .sn-art .wave>g{transform-origin:280px 150px;animation:snwave 1.1s .85s ease-in-out}
 .sn-art .five>g{animation:snfive .55s .35s cubic-bezier(.3,1.5,.5,1) both}.sn-art .l>g{--x:-46px}.sn-art .r>g{--x:46px}
