@@ -44,15 +44,11 @@ export async function sprintSignOut() { load(); await push(); if (!S.dirty) { tr
 /* ---- the card */
 const hour = () => +new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', hourCycle: 'h23' }).format(new Date());
 const view = () => sprintView(load().doc.sprints.at(-1), today(), hour());
-const wd = (d, w = 'short') => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: w }).format(new Date(d + 'T12:00:00Z'));
-/** How many a day, and on which days: Friday and Saturday never count. */
+/** What is still to come this week, and how many a day that is. Friday and Saturday never count. */
 function pace(v) {
-  const n = A.fmt(v.toGo), t = today(), d = v.days, now = d[0] === t;
-  if (!d.length) return `${n} more this week`;
-  if (d.length === 1) return `${n} more ${now ? 'today' : `on ${wd(d[0], 'long')}`}`;
-  if (v.toGo < d.length) return `${n} more by ${wd(d.at(-1), 'long')}`;
-  const l = d.map(x => (x === t ? 'today' : wd(x)));
-  return `${n} more, ${v.toGo % d.length ? 'about ' : ''}<b class="num">${A.fmt(v.perDay)} a day</b> ${now ? 'for' : 'on'} ${l.slice(0, -1).join(', ')} and ${l.at(-1)}`;
+  const n = `${A.fmt(v.toGo)} more`, d = v.days.length;
+  if (d === 1 && v.days[0] === today()) return `${n} today`;
+  return d < 2 || v.toGo < d ? `${n} this week` : `${n}, ${v.toGo % d ? 'about ' : ''}<b class="num">${A.fmt(v.perDay)} a day</b>`;
 }
 const bar = (n, of) => `<div class="sn-bar" aria-hidden="true"><i style="width:${of > 0 ? Math.min(100, n / of * 100).toFixed(1) : 0}%"></i></div>`;
 const HAND = '<path class="f" stroke="none" d="M6 14V6a2 2 0 0 1 4 0V4a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L6 14z"/><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>';
@@ -91,7 +87,7 @@ export function sprintCard(force) {
       ${hands(w.got, w.hands)}
       <div class="sn-say"><span><b class="num">${A.fmt(w.got)}${w.hands ? ` of ${A.fmt(w.hands)}` : ''}</b> ${w.got === 1 && !w.hands ? 'person' : 'people'} raised their hand</span>
         <span class="sn-pace">${v.late ? '' : `<span>${!began ? `Starts ${day(w.from, dLong)}` : !w.hands ? '' : !v.toGo ? 'Everyone you needed is in' : pace(v)}</span>`}
-        ${v.due ? `<button class="linkbtn" data-sn="week" data-i="${v.due.i}">${v.late ? `Week ${v.due.n} is over. Write its review` : `Close week ${v.due.n}`}</button>` : ''}<button class="linkbtn" data-sn="math">See the math</button></span></div>`;
+        ${v.due ? `<button class="linkbtn" data-sn="week" data-i="${v.due.i}">${v.late ? `Week ${v.due.n} is over. Write its review` : `Close week ${v.due.n}`}</button>` : ''}<button class="linkbtn" data-sn="math">${li('calc', 16)}See the math</button></span></div>`;
   const wait = S.dirty && failed ? `<p class="sn-sync">${A.ic('clock', 14)}Saved on this device. It syncs by itself when LeadsHunter is back.</p>` : '';
   return `<section class="sn ${v.weeks.length > 4 ? 'many' : ''}" aria-label="Sprint">${now}
     <div class="sn-sp" style="--n:${v.weeks.length}"><div class="sn-money"><div><b class="num">${usd(v.money)}</b> of ${usd(v.target)}</div>${bar(v.money, v.target)}<small><span>${v.reached ? 'Target reached' : `By ${day(v.end, dLong)}`}</span><span>${S.doc.sprints.length > 1 ? '<button class="linkbtn" data-sn="history">Past sprints</button>' : ''}<button class="linkbtn" data-sn="plan">Edit</button></span></small></div>
@@ -219,6 +215,7 @@ function count() {
 
 /* ---- the math: a formula to play with, from the forms you send up to the customer. Nothing here is counted or saved. */
 const LI = {
+  calc: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M8.5 7.5h7M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 16h.01M12 16h.01M15.5 16h.01"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7.5 8 6 8-6"/>',
   chat: '<path d="M4 5.5h16v11h-8.5L7 20v-3.5H4z"/><path d="M8 9.5h8M8 12.5h5"/>',
   gift: '<path d="M4 11h16v9H4zM3 7.5h18V11H3zM12 7.5V20"/><path d="M12 7.5C9 7.5 7.5 6.3 7.5 4.9S9.7 3 10.6 4.3C11.3 5.3 12 7.5 12 7.5s.7-2.2 1.4-3.2c.9-1.3 3.1-.8 3.1.6S15 7.5 12 7.5z"/>',

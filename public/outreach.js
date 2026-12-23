@@ -161,7 +161,7 @@ function campRow(c) {
   return `<a class="camp" href="#campaign/${c.id}">
     <div><h4>${A.esc(c.name)}</h4><div class="meta">${cpill(c)}${modePill(c)}${scheduled(c) ? `<span style="color:var(--info)">${startLbl(c)}</span>` : ''}<span>${s ? A.esc(campBiz(c) ? bizName(campBiz(c)) : s.label) : '<span style="color:var(--warn)">No sender</span>'}</span></div></div>
     <div class="prog"><div class="t"><span>${tot ? `<b class="num" style="color:var(--ink)">${A.fmt(done)}</b> of ${A.fmt(tot)} contacted` : 'No leads yet'}</span>${n.manual ? `<span style="color:var(--manual)">${A.fmt(n.manual)} need you</span>` : ''}</div>
-      <div class="seg">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(n.failed + n.skipped, 'var(--bad)')}${seg(n.sending, 'var(--warn)')}</div></div>
+      <div class="seg">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--sand)')}${seg(n.failed + n.skipped, 'var(--bad)')}${seg(n.sending, 'var(--warn)')}</div></div>
     <div class="ctoday">${live ? `<span class="okline" style="color:var(--warn)"><span class="spin"></span>${c.job.mode === 'test' ? 'Testing' : 'Sending'} ${c.job.done}/${c.job.total}</span>` : `<b class="num">${A.fmt(c.today)}</b><span> / ${A.fmt(campCap(c))} today</span>`}</div></a>`;
 }
 function emptyCampaigns() {
@@ -374,11 +374,11 @@ function overviewHTML(c) {
   const fig = (l, v, note = '', col = '') => `<div class="cs-f">${`<span>${col ? `<i style="background:${col}"></i>` : ''}${l}</span>`}<b class="num">${v}</b>${note ? `<small>${note}</small>` : ''}</div>`;
   const cap = T ? T.daily_limit : campCap(c), sending = T && c.status === 'active' && T.queued && T.finish;
   return `<section class="card csum" aria-label="Campaign summary">${nowHTML(c)}
-    <div class="cs-bar" role="img" aria-label="${A.esc(`${f(done)} of ${f(tot)} leads contacted`)}">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--manual)')}${seg(bad, 'var(--bad)')}</div>
+    <div class="cs-bar" role="img" aria-label="${A.esc(`${f(done)} of ${f(tot)} leads contacted`)}">${seg(done, 'var(--ok)')}${seg(n.manual, 'var(--sand)')}${seg(bad, 'var(--bad)')}</div>
     <div class="cs-figs">
       ${fig('Contacted', f(done), n.submitted ? `<button class="linkbtn muted" data-o="reviewnoconf">${f(n.submitted)} unconfirmed</button>` : `${pctOf(done, tot)}% of ${f(tot)}`, 'var(--ok)')}
       ${auto ? fig('Waiting', f(waiting), sending ? `Done by ${doneByLbl(T.finish + (T.window_end || 24) * 36e5).replace(/, \d+:\d+.*$/, '')}` : n.scheduled ? `${f(n.scheduled)} follow-up${n.scheduled === 1 ? '' : 's'} planned` : '', 'var(--line-2, var(--line))') : ''}
-      ${fig('Need you', f(n.manual), n.manual && c.status === 'active' ? '<a class="linkbtn muted" href="#manual" data-o="toqueue">Open queue</a>' : '', 'var(--manual)')}
+      ${fig('Need you', f(n.manual), n.manual && c.status === 'active' ? '<a class="linkbtn muted" href="#manual" data-o="toqueue">Open queue</a>' : '', 'var(--sand)')}
       ${bad ? fig('Skipped or failed', f(bad), '', 'var(--bad)') : ''}
       ${auto ? fig('Sent today', `${f(c.today)}<em> of ${f(cap)}</em>`, '<button class="linkbtn muted" data-o="limitsinfo">Daily limits</button>') : fig('Sent today', f(c.today))}
     </div></section>`;
