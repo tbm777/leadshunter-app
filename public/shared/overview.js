@@ -54,7 +54,7 @@ export function overviewStats({ leads = [], searches = [], campaigns = null, lim
   return {
     total: leads.length, withForm, ready, reached, replied, status,
     replyRate: reached ? replied / reached : 0,
-    added, addedDays: starts, addedToday: added[days - 1], addedWeek: added.slice(-7).reduce((a, b) => a + b, 0),
+    added, addedToday: added[days - 1], addedWeek: added.slice(-7).reduce((a, b) => a + b, 0),
     sentToday: limits?.tool ? limits.tool.today || 0 : null, cap: limits?.tool ? limits.tool.cap || 0 : null,
     manual: manual || 0,
     waiting: campRows ? campRows.filter(c => c.status === 'active').reduce((n, c) => n + c.queued, 0) : null,   // leads the robot will write to next
@@ -65,6 +65,6 @@ export function overviewStats({ leads = [], searches = [], campaigns = null, lim
   };
 }
 
-/** Short form for the ring's centre: 950, 1.2k, 2k, 10k, 1.2M. Rounded down, so it never shows more than was sent; the
- *  exact number is in the hover text. */
+/** Short form: 950, 1.2k, 2k, 10k, 1.2M. Rounded down, so it never shows more than
+ *  there is. */
 export const compact = v => (v < 1000 ? String(v) : v < 1e4 ? `${Math.floor(v / 100) / 10}k` : v < 1e6 ? `${Math.floor(v / 1000)}k` : `${Math.floor(v / 1e5) / 10}M`);

@@ -11,8 +11,6 @@ let A, OS = () => ({}), timer = null, lastLoad = 0;
 // visible. Leads and searches need no extra requests: the app keeps them up to date already.
 const REFRESH_MS = 5 * 60e3;
 const fmtPct = x => (x >= 0.1 ? Math.round(x * 100) : Math.round(x * 1000) / 10) + '%';
-const dayFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short', month: 'short', day: 'numeric' });
-const wdFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short' });
 const timeFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' });
 
 function stats() {
@@ -22,28 +20,30 @@ function stats() {
 const greet = () => { const h = ptClock().hour; return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
 const n = v => (v === null || v === undefined ? '<span class="ov-wait">—</span>' : compact(v));
 
-/** How much of today's limit is used, as a ring. Round ends only once the arc is longer than they are. */
-const RING = 2 * Math.PI * 65;
-const ring = p => `<svg viewBox="0 0 148 148" aria-hidden="true"><circle cx="74" cy="74" r="65"/>${p > 0 ? `<circle class="on" cx="74" cy="74" r="65" stroke-linecap="${p > 0.03 && p < 1 ? 'round' : 'butt'}" stroke-dasharray="${(RING * p).toFixed(1)} ${RING.toFixed(1)}" transform="rotate(-90 74 74)"/>` : ''}</svg>`;
-/** New leads on each of the last 7 days; today is the strong one. */
-function weekBars(s) {
-  const v = s.added.slice(-7), at = s.addedDays.slice(-7), top = Math.max(1, ...v);
-  return `<div class="ov-wk" role="img" aria-label="New leads a day: ${v.map((x, i) => `${wdFmt.format(at[i] + 432e5)} ${A.fmt(x)}`).join(', ')}">${v.map((x, i) => `<i class="${i === 6 ? 't' : ''}" title="${i === 6 ? 'Today' : dayFmt.format(at[i] + 432e5)}: ${A.fmt(x)}"><u style="height:${x ? Math.max(6, x / top * 100).toFixed(0) : 0}%"></u></i>`).join('')}</div>`;
+/** What sending is doing, in one line: [dot color, title, detail]. */
+function sendingNow(s) {
+  if (s.sentToday === null || !s.campaigns) return ['', 'Loading'];
+  const room = s.cap - s.sentToday;
+  if (s.cap && room <= 0) return ['info', "Today's limit is reached."];
+  if (s.campaigns.some(c => c.sending)) return ['ok', 'Sending now.', s.cap ? `${A.fmt(room)} more can go out today.` : ''];
+  if (!s.activeCampaigns) return ['', 'No campaign is running.'];
+  return s.waiting ? ['', 'Not sending right now.', s.cap ? `${A.fmt(room)} left today.` : ''] : ['', 'Nothing is waiting to go out.'];
 }
-/** Today, in one strip: what went out, what goes next, what came in, and what needs a person. */
-function todayStrip(s) {
+/** Today in one card, like the summary on a campaign's page: what sending is doing, how much of the limit is used, and four
+ *  numbers that each open their page. */
+function todayCard(s) {
   const have = s.sentToday !== null, p = have && s.cap ? Math.min(1, s.sentToday / s.cap) : 0;
   const pct = p > 0 && p < 0.01 ? 'Under 1%' : `${Math.floor(p * 100 + 1e-9)}%`;   // never says 100% before it is
-  const sending = (s.campaigns || []).some(c => c.sending);
-  const cell = (href, label, v, note, cls = '', mid = '') => `<a class="ov-cell ${cls}" href="${href}"><span>${label}</span><b class="num">${v}</b>${mid}${note}</a>`;
-  const small = t => `<small>${t}</small>`;
-  return `<section class="ov-strip" aria-label="Today">
-    <a class="ov-cell main" href="#campaigns"><div class="ov-ring">${ring(p)}<div><b class="num">${have ? A.fmt(s.sentToday) : n(null)}</b><small>sent today</small></div></div>
-      <div class="ov-of">${!have ? small('Loading') : s.cap ? `<b class="num">${pct}</b><small>of today's ${A.fmt(s.cap)}</small><small class="lf">${s.cap > s.sentToday ? `${A.fmt(s.cap - s.sentToday)} left` : 'Limit reached'}</small>` : small('No daily limit yet')}${sending ? '<em class="ov-now"><i></i>Sending now</em>' : ''}</div></a>
-    ${cell('#campaigns', 'Waiting to send', n(s.waiting), small(s.activeCampaigns === null ? '' : s.activeCampaigns ? `in ${A.fmt(s.activeCampaigns)} active campaign${s.activeCampaigns === 1 ? '' : 's'}` : 'no active campaign'))}
-    ${cell('#leads', 'New leads today', compact(s.addedToday), small(`${compact(s.addedWeek)} in the last 7 days`), '', s.addedWeek ? weekBars(s) : '')}
-    ${cell('#manual', 'Need you', s.campaigns ? n(s.manual) : n(null), s.manual ? '<em class="btn sm">Open queue</em>' : small('queue is clear'), s.manual ? 'hot' : '')}
-  </section>`;
+  const [tone, title, more] = sendingNow(s);
+  const fig = (href, label, v, note, dot = '') => `<a class="cs-f" href="${href}"><span>${dot}${label}</span><b class="num">${v}</b><small>${note}</small></a>`;
+  return `<section class="card csum ov-today" aria-label="Today"><div class="cs-now ${tone}"><i></i><p><b>${title}</b>${more ? ` ${more}` : ''}</p></div>
+    ${have && !s.cap ? '' : `<div class="cs-bar" role="img" aria-label="${have ? `${A.fmt(s.sentToday)} of today's ${A.fmt(s.cap)} sent` : 'Loading'}">${p ? `<i style="width:${(p * 100).toFixed(2)}%;background:var(--ok)"></i>` : ''}</div>`}
+    <div class="cs-figs">
+      ${fig('#campaigns', 'Sent today', have ? `${A.fmt(s.sentToday)}${s.cap ? `<em> of ${A.fmt(s.cap)}</em>` : ''}` : n(null), !have ? '' : s.cap ? pct : 'no daily limit yet', s.cap ? '<i style="background:var(--ok)"></i>' : '')}
+      ${fig('#campaigns', 'Waiting to send', n(s.waiting), s.activeCampaigns === null ? '' : s.activeCampaigns ? `in ${A.fmt(s.activeCampaigns)} active campaign${s.activeCampaigns === 1 ? '' : 's'}` : 'no active campaign')}
+      ${fig('#leads', 'New leads today', compact(s.addedToday), `${compact(s.addedWeek)} in the last 7 days`)}
+      ${fig('#manual', 'Need you', s.campaigns ? n(s.manual) : n(null), !s.campaigns ? '' : s.manual ? '<span class="go">Open queue</span>' : 'queue is clear')}
+    </div></section>`;
 }
 /* ---- The bell: what to look at, most urgent first (the Manual queue has its own number above). */
 const BELL = { open: false, html: '' };
@@ -115,7 +115,7 @@ function searching(s) {
 
 function body() {
   const s = stats();
-  return `${todayStrip(s)}
+  return `${todayCard(s)}
   <div class="ov-cols">${campaignsCard(s)}
     <section class="card ov-card"><div class="ov-h"><h3>Your leads</h3></div><div class="ov-pad ov-funnel">${funnel(s)}</div>${searching(s)}</section></div>`;
 }
@@ -151,7 +151,7 @@ function mount() {
   }, 15e3);
 }
 
-// One floating tooltip for every mark with data-tip (bars, funnel rows, ring, numbers).
+// One floating tooltip for every mark with data-tip (bars and funnel rows).
 function tip(e) {
   const t = document.getElementById('ov-tip'); if (!t) return;
   const el = e.target.closest?.('.ov [data-tip]');
