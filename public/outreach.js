@@ -76,7 +76,7 @@ const autoCap = ids => ids.map(id => OS.senders.find(s => s.id === id)).filter(B
 const campCap = c => (+c.daily_limit > 0 ? +c.daily_limit : autoCap(campSenderIds(c)));
 const capLbl = ids => { const ss = ids.map(id => OS.senders.find(s => s.id === id)).filter(Boolean); const same = ss.length && ss.every(s => profCap(s) === profCap(ss[0]));
   return ss.length > 1 ? (same ? `${ss.length} profiles × ${A.fmt(profCap(ss[0]))}` : `total of ${ss.length} profiles`) : ss.length ? `1 profile × ${A.fmt(profCap(ss[0]))}` : 'no profile yet'; };
-/** Automatic (its profiles' total) or your own number: one small control, used in the new campaign form and Settings. */
+/** Automatic (its profiles' total) or your own number: one small control, used in the New campaign form and Settings. */
 function limitPick(key, ids, val) {
   const auto = !(+val > 0), a = autoCap(ids);
   return `<div class="dlbox" data-dl="${key}"><div class="dlrow">
@@ -197,7 +197,7 @@ function pickerBiz(sel, chosen) {
   if (first) return first.business_id && bizName(first.business_id) ? first.business_id : null;
   return opts.find(g => g.items.length)?.id ?? opts[0]?.id ?? null;
 }
-/** Pick a business, then one or more of its sender profiles. key says where it lives ('nc' or 'settings'). */
+/** Pick a business, then one or more of its sender profiles. key says where it lives ('settings'). */
 function senderPicker(sel, key, chosenBiz) {
   const groups = byBusiness(OS.senders).filter(g => g.items.length || g.id != null);
   const biz = pickerBiz(sel, chosenBiz), g = groups.find(x => String(x.id) === String(biz)) || { id: null, items: [] };
@@ -242,14 +242,13 @@ function spGrpRefresh(key) {
     const b = h.querySelector('[data-spav]'); if (b) b.textContent = ls.length && ls.every(l => l.querySelector('input').checked) ? 'Clear' : 'Pick all';
   });
 }
-/** Tick or untick some of a picker's profiles, then save (campaign settings) or update the New campaign form. */
+/** Tick or untick some of a picker's profiles, then save. */
 function spTickAll(key, labels, on) {
   const c = curCampaign(), rows = [...document.querySelectorAll(`[data-spick="${key}"] label.spchip`)], tick = (l, v) => { l.querySelector('input').checked = v; l.classList.toggle('on', v); };
   labels.forEach(l => tick(l, on));
   if (key === 'settings' && rows.length && !rows.some(l => l.querySelector('input').checked)) tick(rows[0], true);   // a campaign keeps at least one profile
   spFilter(key);
-  if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); limitRefresh('nc', NC.order); ncSum(); }
-  else if (c) { const next = pickedSenders('settings', campSenderIds(c)); spickRefresh('settings', next.length); limitRefresh('settings', next); saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign())); }
+  if (c) { const next = pickedSenders('settings', campSenderIds(c)); spickRefresh('settings', next.length); limitRefresh('settings', next); saveSetting(c, { senders: next }).then(() => refreshCampaignChrome(curCampaign())); }
 }
 /** After ticking: the help line and the "n of m picked" count. */
 function spickRefresh(key, n) {
@@ -264,55 +263,111 @@ function pickedSenders(key, before = []) {
   return [...before.filter(x => on.includes(x)), ...on.filter(x => !before.includes(x))];
 }
 const hourOpts = (sel, from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${hourLbl(h)}</option>`).join('');
-/** New campaign: name, business and who it sends as, then when it sends. The message comes next. */
+/* ---- New campaign: its name, who it sends as, and when. The message comes next. People are picked, not single emails:
+ *  one tick takes all of a person's emails, and Choose opens the list when only some of them should send. */
+const NC = { biz: null, picks: new Map(), open: null, last: null };   // picks: the emails ticked for each business looked at
+const NC_MAX = 200, NC_ROWS = 8;   // a campaign takes at most 200 emails; more people than this become one row
+const bizOf = s => (s.business_id && bizName(s.business_id) ? s.business_id : null);
+const ncItems = () => OS.senders.filter(s => bizOf(s) === NC.biz);
+/** The ticked emails of the business on show. A business starts with all of its emails: the more share the work, the less each sends. */
+function ncPicked() {
+  if (!NC.picks.has(NC.biz)) NC.picks.set(NC.biz, new Set(ncItems().slice(0, NC_MAX).map(s => s.id)));
+  return NC.picks.get(NC.biz);
+}
+const ncSel = () => { const on = ncPicked(); return ncItems().filter(s => on.has(s.id)).map(s => s.id); };
+/** The rows under a business: each person with their emails, then the emails that belong to nobody. */
+function ncPeople() {
+  const items = ncItems(), avs = (NC.biz == null ? [] : avatarsOf(NC.biz)).map(a => ({ key: `a${a.id}`, name: avName(a), items: items.filter(s => s.avatar_id === a.id) })).filter(p => p.items.length);
+  const rest = items.filter(s => !avs.some(p => p.items.includes(s)));
+  const own = avs.length + rest.length <= NC_ROWS ? rest.map(s => ({ key: `s${s.id}`, name: s.label, items: [s] })) : rest.length ? [{ key: 'rest', name: avs.length ? 'Other emails' : 'All emails', items: rest }] : [];
+  const all = [...avs, ...own];
+  return all.length <= NC_ROWS ? all : [{ key: 'all', name: 'All emails', items, groups: all }];
+}
+const nEmails = n => `${A.fmt(n)} email${n === 1 ? '' : 's'}`;
+function ncWho() {
+  const groups = byBusiness(OS.senders).filter(g => g.items.length || g.id != null), on = ncPicked();
+  const tabs = groups.length > 1 ? `<div class="ncb" role="radiogroup" aria-label="Business">${groups.map(g => `<button type="button" role="radio" aria-checked="${g.id === NC.biz}" class="${g.id === NC.biz ? 'on' : ''}" data-ncbiz="${g.id ?? ''}" title="${A.esc(g.name)}">${A.esc(g.name)}</button>`).join('')}</div>` : '';
+  const rows = ncPeople().map(p => { const n = p.items.filter(s => on.has(s.id)).length, tot = p.items.length;
+    return `<label class="ncp"><input type="checkbox" class="nck" data-ncp="${p.key}" ${n === tot ? 'checked' : ''}><i class="spav">${p.key === 'all' || p.key === 'rest' ? A.ic('leads', 15) : A.esc(initials({ first_name: p.name.split(' ')[0], last_name: p.name.split(' ')[1] }))}</i><span><b>${A.esc(p.name)}</b><small>${tot === 1 ? A.esc(p.items[0].email) : n && n < tot ? `${A.fmt(n)} of ${nEmails(tot)}` : nEmails(tot)}</small></span>${tot > 1 ? `<button type="button" class="linkbtn" data-ncopen="${p.key}" aria-label="Choose emails of ${A.esc(p.name)}">Choose</button>` : ''}</label>`; }).join('');
+  return `${tabs}<div class="ncps">${rows || `<button type="button" class="ncp add" data-o="newsender" ${NC.biz ? `data-bid="${NC.biz}"` : ''}>${A.ic('plus', 15)}<span><b>Add a sender profile</b><small>Forms need a name, email and phone.</small></span></button>`}</div>`;
+}
+function ncDraw() {
+  A.$('#nc-who').innerHTML = ncWho();
+  const on = ncPicked();
+  for (const p of ncPeople()) { const n = p.items.filter(s => on.has(s.id)).length, el = A.$(`[data-ncp="${p.key}"]`); if (el) el.indeterminate = n > 0 && n < p.items.length; }
+  limitRefresh('nc', ncSel()); ncSum();
+}
+/** One person's emails, in place of the form (which stays as it was underneath). */
+function ncList() {
+  const p = ncPeople().find(x => x.key === NC.open), on = ncPicked(), q = (A.$('#nc-q')?.value || '').trim().toLowerCase(); if (!p) return;
+  const row = s => `<label class="nce"><input type="checkbox" class="nck" data-nce="${s.id}" ${on.has(s.id) ? 'checked' : ''}><span><b>${A.esc(s.label)}</b><small>${A.esc(s.email)}</small></span></label>`;
+  const hit = l => l.filter(s => !q || `${s.label} ${s.email}`.toLowerCase().includes(q));
+  const show = (p.groups || [p]).map(g => ({ g, l: hit(g.items) })).filter(x => x.l.length), vis = show.flatMap(x => x.l), full = vis.length > 0 && vis.every(s => on.has(s.id));
+  A.$('#nc-list').innerHTML = show.map(({ g, l }) => (p.groups && l.length > 1 ? `<div class="nceg"><b>${A.esc(g.name)}</b><button type="button" class="linkbtn" data-ncgrp="${l.map(s => s.id).join(',')}">${l.every(s => on.has(s.id)) ? 'Clear' : 'Pick all'}</button></div>` : '') + l.map(row).join('')).join('') || '<p class="help">No emails match.</p>';
+  const all = A.$('#nc-all'); all.textContent = full ? 'Clear all' : 'Pick all'; all.dataset.ncgrp = vis.map(s => s.id).join(','); all.hidden = !vis.length;
+  A.$('#nc-count').innerHTML = `<b class="num">${A.fmt(p.items.filter(s => on.has(s.id)).length)}</b> of ${A.fmt(p.items.length)} picked`;
+}
+function ncOpen(key) {
+  NC.open = key; const p = ncPeople().find(x => x.key === key), one = A.$('#nc-one'); if (!p) return;
+  A.$('#nc-main').hidden = true; one.hidden = false;
+  one.innerHTML = `<div class="nc-h"><button type="button" class="nc-back" data-o="ncback">${A.ic('back', 17)}${A.esc(p.name)}</button><button type="button" class="linkbtn" id="nc-all" data-ncgrp=""></button></div>
+    <div class="nc-b nc-lb">${p.items.length > 8 ? `<input class="input" id="nc-q" placeholder="Search" aria-label="Search emails" autocomplete="off">` : ''}<div id="nc-list"></div></div>
+    <div class="nc-f"><span id="nc-count" role="status"></span><button type="button" class="btn primary" data-o="ncback">Done</button></div>`;
+  ncList(); (A.$('#nc-q') || one.querySelector('.nc-back')).focus();
+}
+function ncBack() {
+  const key = NC.open; NC.open = null; A.$('#nc-one').hidden = true; A.$('#nc-one').innerHTML = ''; A.$('#nc-main').hidden = false; ncDraw();
+  document.querySelector(`[data-ncopen="${key}"]`)?.focus();
+}
+/** Tick or untick emails: all of them when some are still off. */
+function ncToggle(ids, on) { const p = ncPicked(); for (const id of ids) on ? p.add(id) : p.delete(id); }
+
 function newCampaignModal(then, st = {}) {
-  NC.biz = pickerBiz(st.senders || [], st.biz);
-  const inBizSenders = OS.senders.filter(s => String(s.business_id && bizName(s.business_id) ? s.business_id : null) === String(NC.biz));
-  const sel = st.senders ? st.senders.filter(id => inBizSenders.some(s => s.id === id)) : (inBizSenders[0] ? [inBizSenders[0].id] : []);
-  const days = st.weekdays ?? '12345';
-  NC.order = [...sel];
-  const step = (n, title, sub) => `<div class="ncm-step"><span>${n}</span><div><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
-  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal ncm" data-stop role="dialog" aria-label="New campaign">
-    <div class="card-h"><div><h2>New campaign</h2><p>Three quick choices. Next you write the message and add leads.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <div class="card-b ncm-b">
-      <section class="ncm-sec">${step(1, 'Name it')}<input class="input big" id="nc-name" placeholder="e.g. Painters in Texas, missed calls" autocomplete="off" value="${A.esc(st.name || '')}" aria-label="Campaign name"></section>
-      <section class="ncm-sec">${step(2, 'Who it’s from', 'Pick the business, then one or more of its profiles')}<div id="nc-who">${senderPicker(sel, 'nc', NC.biz)}</div></section>
-      <section class="ncm-sec">${step(3, 'When it sends', 'Pacific time. It sends as soon as its limits allow within these hours.')}
-        <div class="ncm-when">
-          <div class="field ncm-lim"><label>Daily limit</label>${limitPick('nc', sel, st.daily_limit ?? 0)}</div>
-          <div class="field"><label>Hours</label><div class="sset-inline"><select class="input" id="nc-from" aria-label="From">${hourOpts(st.window_start ?? 8, 0, 23)}</select><span class="help">to</span><select class="input" id="nc-until" aria-label="Until">${hourOpts(st.window_end ?? 17, 1, 24)}</select></div></div>
-        </div>
-        <div class="field"><label>Days</label><div class="days" role="group" id="nc-days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button type="button" class="${days.includes(String(d)) ? 'on' : ''}" data-ncday="${d}" aria-pressed="${days.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div></div>
-      </section>
-      <div class="help" id="nc-err" style="color:var(--bad)"></div></div>
-    <div class="ncm-foot"><span class="ncm-sum" id="nc-sum">${ncSummary()}</span><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="newcampok">Create campaign ${A.ic('arrow', 13)}</button></div></div></div>`;
+  // Days and hours start as on your last campaign: most campaigns send at the same times.
+  const last = NC.last = OS.campaigns.reduce((a, c) => (!a || c.id > a.id ? c : a), null), when = { weekdays: '12345', window_start: 8, window_end: 17, ...(last && { weekdays: last.weekdays, window_start: last.window_start, window_end: last.window_end }) };
+  for (const k of Object.keys(when)) if (st[k] !== undefined) when[k] = st[k];
+  NC.biz = pickerBiz(st.senders || [], st.biz); NC.picks = new Map(); NC.open = null;
+  if (st.senders) NC.picks.set(NC.biz, new Set(st.senders));
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal ncm" data-stop role="dialog" aria-label="New campaign"><div id="nc-main">
+    <div class="nc-h"><h2>New campaign</h2><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="nc-b">
+      <section><label class="nc-l" for="nc-name">Name</label><input class="input" id="nc-name" placeholder="Painters in Texas" maxlength="80" autocomplete="off" value="${A.esc(st.name || '')}"><p class="nc-err" id="nc-nerr" role="alert"></p></section>
+      <section><div class="nc-l"><span>Send as</span><button type="button" class="linkbtn" data-o="newbiz">Add business</button></div><div id="nc-who"></div></section>
+      <section id="nc-when" class="${st.when ? 'open' : ''}"><div class="nc-l"><span>When</span></div>
+        <div class="nc-w"><div><b id="nc-ws"></b><small id="nc-wn"></small></div><button type="button" class="linkbtn" data-o="ncwhen">Change</button></div>
+        <div class="nc-ed"><div class="days" role="group" aria-label="Days">${DAYS.map((d, i) => { const on = when.weekdays.includes(String(i)); return `<button type="button" class="${on ? 'on' : ''}" data-ncday="${i}" aria-pressed="${on}">${d}</button>`; }).join('')}</div>
+          <div class="nc-hr"><select class="input" id="nc-from" aria-label="From">${hourOpts(when.window_start, 0, 23)}</select><span>to</span><select class="input" id="nc-until" aria-label="Until">${hourOpts(when.window_end, 1, 24)}</select><span>PT</span></div>
+          <div class="field"><label>Daily limit</label>${limitPick('nc', ncSel(), st.daily_limit ?? 0)}</div></div></section>
+      <p class="nc-err" id="nc-err" role="alert"></p></div>
+    <div class="nc-f"><span id="nc-sum"></span><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="newcampok">Create campaign</button></div></div><div id="nc-one" hidden></div></div></div>`;
   newCampaignModal.then = then;
-  setTimeout(() => (st.name ? null : A.$('#nc-name')?.focus()), 0);
+  ncDraw();
+  if (!st.name) setTimeout(() => A.$('#nc-name')?.focus(), 0);
 }
-const ncSum = () => { const el = A.$('#nc-sum'); if (el) el.innerHTML = ncSummary(); };
-/** One line under the form: who, how many a day, when. */
-function ncSummary() {
-  const st = A.$('#nc-from') ? ncState() : { senders: NC.order, daily_limit: 0, window_start: 8, window_end: 17, weekdays: '12345' };
-  const who = st.senders.map(id => OS.senders.find(s => s.id === id)).filter(Boolean);
-  return `${who.length ? `Sends as <b>${who.length > 3 ? `${who.length} profiles` : A.esc(who.map(s => s.first_name + ' ' + s.last_name).join(', '))}</b>` : 'No profile picked yet'}${NC.biz ? ` · ${A.esc(bizName(NC.biz))}` : ''} · ${A.fmt(st.daily_limit || autoCap(st.senders))} a day · ${A.esc(schedLbl({ weekdays: st.weekdays, window_start: st.window_start, window_end: st.window_end }))}`;
+/** The two short lines that follow the form: when it sends, and how many emails share the work. */
+function ncSum() {
+  const st = ncState(), l = NC.last, n = st.senders.length, same = l && ['weekdays', 'window_start', 'window_end'].every(k => String(l[k]) === String(st[k]));
+  A.$('#nc-ws').textContent = schedLbl(st); A.$('#nc-wn').textContent = same ? 'Same as your last campaign' : '';
+  A.$('#nc-sum').innerHTML = !n ? 'No email picked' : n === 1 ? '<b>1 email</b> sends it' : `<b>${nEmails(n)}</b> share the sending`;
 }
-/** What's typed in the New campaign form, so it can be shown again after making a sender profile. */
+/** What's in the form, so it can be shown again after adding a business or a profile. */
 function ncState() {
-  return { name: A.$('#nc-name').value, biz: NC.biz, senders: pickedSenders('nc', NC.order), daily_limit: limitVal('nc'), window_start: +A.$('#nc-from').value, window_end: +A.$('#nc-until').value,
-    weekdays: [...document.querySelectorAll('[data-ncday].on')].map(x => x.dataset.ncday).sort().join('') };
+  return { name: A.$('#nc-name').value, biz: NC.biz, senders: ncSel(), daily_limit: limitVal('nc'), window_start: +A.$('#nc-from').value, window_end: +A.$('#nc-until').value,
+    weekdays: [...document.querySelectorAll('[data-ncday].on')].map(x => x.dataset.ncday).sort().join(''), when: A.$('#nc-when').classList.contains('open') };
 }
-const NC = { order: [] };
 const DEFAULT_SUBJECT = 'Quick question about [Company Name]';
 async function createCampaign() {
   const st = ncState(), name = st.name.trim(), btn = document.querySelector('[data-o="newcampok"]'), err = t => { A.$('#nc-err').textContent = t; };
-  if (!name) { err('Give it a name.'); A.$('#nc-name').focus(); return; }
-  if (OS.senders.length && !st.senders.length) { err('Pick at least one sender profile.'); return; }
+  err(''); A.$('#nc-nerr').textContent = name ? '' : 'Give it a name.';
+  if (!name) { A.$('#nc-name').focus(); return; }
+  if (OS.senders.length && !st.senders.length) { err('Pick at least one email to send from.'); return; }
+  if (st.senders.length > NC_MAX) { err(`A campaign can use up to ${NC_MAX} emails.`); return; }
   if (st.window_end <= st.window_start) { err('The sending hours end before they start.'); return; }
   if (!st.weekdays) { err('Pick at least one sending day.'); return; }
   btn.disabled = true;
   try {
     const r = await A.api('POST', '/api/campaigns', { name, senders: st.senders, daily_limit: st.daily_limit, window_start: st.window_start, window_end: st.window_end, weekdays: st.weekdays, subject: DEFAULT_SUBJECT, message: '', mode: 'auto' });
-    upsertCampaign(r.campaign); A.closeOverlay(); NC.order = [];
+    upsertCampaign(r.campaign); A.closeOverlay();
     if (newCampaignModal.then) { const f = newCampaignModal.then; newCampaignModal.then = null; f(r.campaign); }
     else { cp(r.campaign.id).tab = 'message'; location.hash = `#campaign/${r.campaign.id}`; }
   } catch (e) { err(e.message); btn.disabled = false; }
@@ -2270,6 +2325,12 @@ async function onClick(e) {
   const pvn = t.closest('[data-pvnav]');
   if (pvn) { const c = curCampaign(); cp(c.id).previewIdx += +pvn.dataset.pvnav; renderPreview(c); return; }
   const ncd = t.closest('[data-ncday]');
+  const ncb = t.closest('[data-ncbiz]');
+  if (ncb) { NC.biz = ncb.dataset.ncbiz ? +ncb.dataset.ncbiz : null; ncDraw(); document.querySelector('.ncb .on')?.focus(); return; }
+  const nco = t.closest('[data-ncopen]');
+  if (nco) { ncOpen(nco.dataset.ncopen); return; }
+  const ncg = t.closest('[data-ncgrp]');
+  if (ncg) { const ids = ncg.dataset.ncgrp.split(',').map(Number), on = ncPicked(); ncToggle(ids, !ids.every(i => on.has(i))); ncList(); return; }
   if (ncd) { ncd.classList.toggle('on'); ncd.setAttribute('aria-pressed', ncd.classList.contains('on')); ncSum(); return; }
   const spa = t.closest('[data-spall]');
   if (spa) {
@@ -2291,11 +2352,6 @@ async function onClick(e) {
   const pb = t.closest('[data-pickbiz]');
   if (pb) {
     const [key, id] = pb.dataset.pickbiz.split(':'), biz = id ? +id : null;
-    if (key === 'nc') {
-      NC.biz = biz; const first = OS.senders.find(s => String(s.business_id && bizName(s.business_id) ? s.business_id : null) === String(biz));
-      NC.order = first ? [first.id] : [];
-      A.$('#nc-who').innerHTML = senderPicker(NC.order, 'nc', biz); limitRefresh('nc', NC.order); ncSum(); return;
-    }
     const c = curCampaign(); if (c) { cp(c.id).biz = biz; const w = A.$('#set-who'); if (w) w.innerHTML = senderPicker(campSenderIds(c), 'settings', biz); }
     return;
   }
@@ -2396,10 +2452,12 @@ async function onClick(e) {
   switch (b.dataset.o) {
     case 'newcamp': newCampaignModal(); break;
     case 'newcampok': createCampaign(); break;
+    case 'ncwhen': A.$('#nc-when').classList.add('open'); document.querySelector('[data-ncday]').focus({ preventScroll: true }); A.$('#nc-when').scrollIntoView({ block: 'end' }); break;
+    case 'ncback': ncBack(); break;
     case 'newsender': {
       // From the New campaign form: make the profile, then show the form again with it ticked.
       const nb = { business_id: +b.dataset.bid || null };
-      if (A.$('#nc-name')) { const st = ncState(), then = newCampaignModal.then; senderDrawer(nb, s => { NC.order = [...st.senders, s.id]; newCampaignModal(then, { ...st, senders: NC.order }); }); break; }
+      if (A.$('#nc-name')) { const st = ncState(), then = newCampaignModal.then; senderDrawer(nb, s => newCampaignModal(then, { ...st, senders: [...st.senders, s.id] })); break; }
       senderDrawer(nb, c ? (s) => (A.$('#m-sender') ? variantOp(c, 'sender', s.id) : saveSetting(c, { senders: [...campSenderIds(c), s.id] }).then(() => A.render())) : null); break;
     }
     case 'addvariant': await variantOp(c, 'add'); break;
@@ -2697,7 +2755,8 @@ function onInput(e) {
     spFilter(e.target.dataset.spq);
     return;
   }
-  if (['dl-nc-n', 'nc-from', 'nc-until'].includes(e.target.id)) ncSum();
+  if (e.target.id === 'nc-q') { ncList(); return; }
+  if (e.target.id === 'nc-name') A.$('#nc-nerr').textContent = '';
   const t = e.target, c = curCampaign();
   if (c && t.id === 'st-ch') { const st = c.steps.find(x => x.step === cp(c.id).step); queueSteps(c, true); st.channel = t.value; A.$('#c-tab').innerHTML = tabHTML(c); try { renderPreview(c); } catch { /* task preview */ } return; }
   if (c && t.id === 'st-body' && A.$('#st-count')) A.$('#st-count').textContent = `${t.value.length} / 160 characters${t.value.length > 160 ? ` (${Math.ceil(t.value.length / 153)} texts)` : ' (one text)'}`;
@@ -2740,6 +2799,8 @@ function onChange(e) {
   }
   if (t.dataset.ssave && c) { const k = t.dataset.ssave; const v = ['daily_limit', 'window_start', 'window_end'].includes(k) ? +t.value : k === 'sender_id' ? (+t.value || null) : t.value; saveSetting(c, { [k]: v }); return; }
   if (['nc-from', 'nc-until'].includes(t.id)) { ncSum(); return; }
+  if (t.dataset.ncp) { const key = t.dataset.ncp; ncToggle(ncPeople().find(p => p.key === key).items.map(s => s.id), t.checked); ncDraw(); document.querySelector(`[data-ncp="${key}"]`)?.focus(); return; }
+  if (t.dataset.nce) { ncToggle([+t.dataset.nce], t.checked); const top = A.$('#nc-list').scrollTop; ncList(); A.$('#nc-list').scrollTop = top; document.querySelector(`[data-nce="${t.dataset.nce}"]`)?.focus({ preventScroll: true }); return; }
   if (t.name === 'ftpl' && c) { saveSetting(c, { file_template: t.value }).then(() => { const cc = curCampaign(); if (cc && cp(cc.id).tab === 'settings') A.$('#c-tab').innerHTML = tabHTML(cc); }); return; }
   if (t.name === 'pace' && c) { t.closest('.acseg').querySelectorAll('label').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); const h = A.$('#pace-help'); if (h) h.textContent = PACE_HELP[t.value]; saveSetting(c, { pace: t.value }); return; }
   const dl = t.closest && t.closest('[data-dl]');
@@ -2760,7 +2821,6 @@ function onChange(e) {
   const pick = t.closest && t.closest('[data-spick]');
   if (pick) {
     const key = pick.dataset.spick; t.closest('.spchip')?.classList.toggle('on', t.checked);
-    if (key === 'nc') { NC.order = pickedSenders('nc', NC.order); spickRefresh('nc', NC.order.length); limitRefresh('nc', NC.order); ncSum(); return; }
     if (key === 'settings' && c) {
       const next = pickedSenders('settings', campSenderIds(c));
       if (!next.length) { t.checked = true; t.closest('.spchip')?.classList.add('on'); A.toast('Keep at least one sender profile.', 'alert'); return; }
@@ -2871,6 +2931,8 @@ export function install(ctx) {
   document.addEventListener('focusin', onFocus);
   document.addEventListener('change', onChange);
   document.addEventListener('keydown', onKey);
+  // On one person's emails, Escape goes back to the form (before the app's own Escape, which closes the popup).
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && NC.open && A.$('#nc-one')) { e.preventDefault(); e.stopPropagation(); ncBack(); } }, true);
   document.addEventListener('paste', e => { if (e.target.dataset?.apk) apPaste(e); });
   document.addEventListener('pointerdown', ntPointerDown);
   document.addEventListener('pointermove', ntPointerMove);
