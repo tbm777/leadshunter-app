@@ -210,7 +210,7 @@ function senderPicker(sel, key, chosenBiz) {
   const grp = (aid, name, list) => `<div class="spgrp" data-spgrp="${aid}"><b>${A.esc(name)}</b><small>${list.length} email${list.length === 1 ? '' : 's'}</small><button type="button" class="linkbtn muted" data-spav="${key}:${aid}">${list.every(x => sel.includes(x.id)) ? 'Clear' : 'Pick all'}</button></div>`;
   const rest = g.items.filter(s => !avKey(s));
   const chips = !avs.length ? g.items.map(chip).join('')
-    : [...avs.map(a => { const its = g.items.filter(s => s.avatar_id === a.id); return grp(a.id, avName(a), its) + its.map(chip).join(''); }), rest.length ? grp(0, 'Not in an avatar', rest) + rest.map(chip).join('') : ''].join('');
+    : [...avs.map(a => { const its = g.items.filter(s => s.avatar_id === a.id); return grp(a.id, avName(a), its) + its.map(chip).join(''); }), rest.length ? grp(0, 'Other emails', rest) + rest.map(chip).join('') : ''].join('');
   const addBtn = `data-o="newsender" ${g.id ? `data-bid="${g.id}"` : ''}`, addLbl = `New ${g.id ? A.esc(bizName(g.id)) + ' ' : ''}profile`;
   const help = `<span class="help" data-spickhelp="${key}">${g.items.length ? spickHelp(nOn) : 'This business has no sender profile yet. Forms need a name, email and phone.'}</span>`;
   if (!many) return `${bizRow}<div class="spick" data-spick="${key}" data-spbiz="${g.id ?? ''}" role="group" aria-label="Sender profiles">${chips}<button type="button" class="spchip spadd" ${addBtn}>${A.ic('plus', 14)}<span class="sptx"><b>${addLbl}</b></span></button></div>${help}`;
@@ -275,20 +275,23 @@ function ncPicked() {
   return NC.picks.get(NC.biz);
 }
 const ncSel = () => { const on = ncPicked(); return ncItems().filter(s => on.has(s.id)).map(s => s.id); };
-/** The rows under a business: each person with their emails, then the emails that belong to nobody. */
+/** The people of a business with their emails, then the emails that belong to nobody: one by one while the list stays short, else as one row. */
+function peopleOf(bid) {
+  const items = OS.senders.filter(s => bizOf(s) === bid), avs = (bid == null ? [] : avatarsOf(bid)).map(a => ({ key: `a${a.id}`, a, name: avName(a), items: items.filter(s => s.avatar_id === a.id) }));
+  const rest = items.filter(s => !avs.some(p => p.a.id === s.avatar_id));
+  return [...avs, ...(avs.length + rest.length <= NC_ROWS ? rest.map(s => ({ key: `s${s.id}`, name: s.label || [s.first_name, s.last_name].filter(Boolean).join(' '), items: [s] })) : rest.length ? [{ key: `n${bid ?? ''}`, name: avs.length ? 'Other emails' : 'All emails', items: rest }] : [])];
+}
+/** The rows under a business in the New campaign form. */
 function ncPeople() {
-  const items = ncItems(), avs = (NC.biz == null ? [] : avatarsOf(NC.biz)).map(a => ({ key: `a${a.id}`, name: avName(a), items: items.filter(s => s.avatar_id === a.id) })).filter(p => p.items.length);
-  const rest = items.filter(s => !avs.some(p => p.items.includes(s)));
-  const own = avs.length + rest.length <= NC_ROWS ? rest.map(s => ({ key: `s${s.id}`, name: s.label, items: [s] })) : rest.length ? [{ key: 'rest', name: avs.length ? 'Other emails' : 'All emails', items: rest }] : [];
-  const all = [...avs, ...own];
-  return all.length <= NC_ROWS ? all : [{ key: 'all', name: 'All emails', items, groups: all }];
+  const all = peopleOf(NC.biz).filter(p => p.items.length);
+  return all.length <= NC_ROWS ? all : [{ key: 'all', name: 'All emails', items: ncItems(), groups: all }];
 }
 const nEmails = n => `${A.fmt(n)} email${n === 1 ? '' : 's'}`;
 function ncWho() {
   const groups = byBusiness(OS.senders).filter(g => g.items.length || g.id != null), on = ncPicked();
   const tabs = groups.length > 1 ? `<div class="ncb" role="radiogroup" aria-label="Business">${groups.map(g => `<button type="button" role="radio" aria-checked="${g.id === NC.biz}" class="${g.id === NC.biz ? 'on' : ''}" data-ncbiz="${g.id ?? ''}" title="${A.esc(g.name)}">${A.esc(g.name)}</button>`).join('')}</div>` : '';
   const rows = ncPeople().map(p => { const n = p.items.filter(s => on.has(s.id)).length, tot = p.items.length;
-    return `<label class="ncp"><input type="checkbox" class="nck" data-ncp="${p.key}" ${n === tot ? 'checked' : ''}><i class="spav">${p.key === 'all' || p.key === 'rest' ? A.ic('leads', 15) : A.esc(initials({ first_name: p.name.split(' ')[0], last_name: p.name.split(' ')[1] }))}</i><span><b>${A.esc(p.name)}</b><small>${tot === 1 ? A.esc(p.items[0].email) : n && n < tot ? `${A.fmt(n)} of ${nEmails(tot)}` : nEmails(tot)}</small></span>${tot > 1 ? `<button type="button" class="linkbtn" data-ncopen="${p.key}" aria-label="Choose emails of ${A.esc(p.name)}">Choose</button>` : ''}</label>`; }).join('');
+    return `<label class="ncp"><input type="checkbox" class="nck" data-ncp="${p.key}" ${n === tot ? 'checked' : ''}><i class="spav">${p.key === 'all' || p.key[0] === 'n' ? A.ic('leads', 15) : A.esc(initials({ first_name: p.name.split(' ')[0], last_name: p.name.split(' ')[1] }))}</i><span><b>${A.esc(p.name)}</b><small>${tot === 1 ? A.esc(p.items[0].email) : n && n < tot ? `${A.fmt(n)} of ${nEmails(tot)}` : nEmails(tot)}</small></span>${tot > 1 ? `<button type="button" class="linkbtn" data-ncopen="${p.key}" aria-label="Choose emails of ${A.esc(p.name)}">Choose</button>` : ''}</label>`; }).join('');
   return `${tabs}<div class="ncps">${rows || `<button type="button" class="ncp add" data-o="newsender" ${NC.biz ? `data-bid="${NC.biz}"` : ''}>${A.ic('plus', 15)}<span><b>Add a sender profile</b><small>Forms need a name, email and phone.</small></span></button>`}</div>`;
 }
 function ncDraw() {
@@ -1927,114 +1930,122 @@ function ntActionToast(msg, acts) {
 
 /* ------------------------------------------------------------------ sender profiles */
 // Sender profiles page state: search, and which business sections are folded (kept for this browser session).
-const SP = { q: '', show: 'all', biz: 'all', sel: new Set(), open: new Set(), menu: null, av: new Set(), folded: (() => { try { return new Set(JSON.parse(sessionStorage.getItem('lh-sp-fold') || '[]')); } catch { return new Set(); } })() };
-// Avatar cards start closed each time you come to the page; one you open stays open while you work there.
-const spAvToggle = k => { SP.av.has(k) ? SP.av.delete(k) : SP.av.add(k); };
-addEventListener('hashchange', e => { if (!/#senders\b/.test(e.oldURL || '')) { SP.av.clear(); SP.menu = null; } });
-const spFold = k => { SP.folded.has(k) ? SP.folded.delete(k) : SP.folded.add(k); try { sessionStorage.setItem('lh-sp-fold', JSON.stringify([...SP.folded])); } catch { /* fine */ } };
+const SP = { biz: undefined, q: '', eq: '', draft: null, pick: false, sel: new Set() };   // draft: typed details not saved yet; pick: choosing emails to change or remove
+/** Leaving a person's page (or this one): nothing typed or ticked there stays behind. */
+addEventListener('hashchange', () => { SP.draft = null; SP.pick = false; SP.sel.clear(); SP.eq = ''; if (!/^#senders\b/.test(location.hash)) SP.q = ''; });
 // 555-0100 to 555-0199 are reserved fictional numbers: a profile with one still needs its real phone.
 const fakePhone = ph => /555[\s.-]?01\d\d\b/.test(String(ph || '').replace(/\D/g, '').replace(/^1?(\d{3})(\d{3})(\d{4})$/, '$1 $2-$3'));
+const noPhone = s => fakePhone(s.phone) || !!normPhone(s.phone).error;
+/** What each profile sent today, and the campaigns that send as it. Built once for a whole page. */
+function spFacts() {
+  const today = new Map((OS.limits?.senders || []).map(x => [x.id, x.today])), camps = new Map();
+  for (const c of OS.campaigns) if (c.status !== 'archived') for (const id of [...campSenderIds(c), ...(c.variants || []).map(v => v.sender_id)]) { if (!camps.has(id)) camps.set(id, new Set()); camps.get(id).add(c.id); }
+  return { today: l => l.reduce((n, s) => n + (today.get(s.id) || 0), 0), cap: l => l.reduce((n, s) => n + profCap(s), 0), camps: l => new Set(l.flatMap(s => [...(camps.get(s.id) || [])])).size };
+}
+/** The businesses as tabs. With profiles that have no business, those come last. */
+const spGroups = () => byBusiness(OS.senders, 'Other');
+function spBiz() {
+  const g = spGroups(); if (!g.some(x => x.id === SP.biz)) SP.biz = g[0]?.id ?? null;
+  return SP.biz;
+}
+/** The person (or group of loose emails) whose page is open: #senders/a12, or #senders/n3 for a business's other emails. */
+function spWho() {
+  const k = A.currentArg() || ''; if (!/^[an]\d*$/.test(k)) return null;
+  const bid = k[0] === 'a' ? avById(+k.slice(1))?.business_id : +k.slice(1) || null; if (bid === undefined) return null;
+  const p = peopleOf(bid).find(x => x.key === k); return p ? { ...p, bid } : null;
+}
 function sendersView() {
   if (!OS.loaded) { loadOutreach().then(() => A.currentView() === 'senders' && A.render()); return loading(); }
-  const total = OS.senders.length;
-  return `<div class="head"><div><h1>Sender profiles</h1>${total ? `<p id="sp-stats">${spStatsHTML()}</p>` : ''}</div>
-    <div class="row"><button class="btn" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div>
-  ${total > 6 ? `<div class="card sp-bar" id="sp-bar">${spBar()}</div>` : ''}
-  <div id="sp-list">${spList()}</div><div id="sp-bulk">${spBulk()}</div>`;
+  const p = spWho(); if (p) return spPerson(p);
+  if (A.currentArg()) history.replaceState(null, '', '#senders');   // that person is gone: back to the list
+  const gs = spGroups(), bid = spBiz(), bz = gs.find(g => g.id === bid);
+  if (!gs.length) return `<div class="head"><h1>Sender profiles</h1></div><div class="card"><div class="empty"><b>Start with your business</b>Add the business you do outreach for, then the people who send for it.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">Add business</button></div></div></div>`;
+  return `<div class="spg"><div class="head"><h1>Sender profiles</h1>${bid != null ? `<button class="btn primary" data-o="newav" data-bid="${bid}">Add person</button>` : ''}</div>
+  <div class="spg-bar"><div class="spg-tabs" role="tablist" aria-label="Business">${gs.map(g => `<button role="tab" aria-selected="${g.id === bid}" class="${g.id === bid ? 'on' : ''}" data-spbiz="${g.id ?? ''}">${A.esc(g.name)}<small class="num">${A.fmt(g.items.length)}</small></button>`).join('')}</div>
+    <input class="input spg-q" id="sp-q" type="search" placeholder="Search" aria-label="Search people, emails and phones" value="${A.esc(SP.q)}" autocomplete="off"></div>
+  <div id="sp-list">${spList()}</div>
+  <div class="spg-more"><button class="linkbtn" data-o="newbiz">Add business</button>${bid != null ? `<button class="linkbtn" data-spbizmenu="${bid}" aria-haspopup="menu">Edit ${A.esc(bz.name)}</button>` : ''}</div></div>`;
 }
-/** The page in one line: how many emails, today's sends, and phones still to replace. */
-function spStatsHTML() {
-  const f = A.fmt, L = new Map((OS.limits?.senders || []).map(x => [x.id, x])), ss = OS.senders;
-  const today = ss.reduce((n, s) => n + (L.get(s.id)?.today || 0), 0), cap = ss.reduce((n, s) => n + profCap(s), 0), fake = ss.filter(s => fakePhone(s.phone)).length;
-  return `${f(ss.length)} email${ss.length === 1 ? '' : 's'}, ${f(today)} of ${f(cap)} forms sent today.${fake ? ` <button class="linkbtn warn" data-o="spfake" title="Show the profiles with a 555-01xx placeholder phone">${f(fake)} placeholder phone${fake === 1 ? '' : 's'} to replace</button>` : ''}`;
+const spAv = name => A.esc(initials({ first_name: name.split(' ')[0], last_name: name.split(' ')[1] }));
+/** One person: their emails, today's sends, and the campaigns that use them (or the phone they still need). */
+function spRow(p, F, where = '') {
+  const n = p.items.length, one = p.key[0] === 's', today = F.today(p.items), cap = F.cap(p.items), camps = F.camps(p.items), bad = p.items.filter(noPhone).length;
+  const inside = `<span class="spp-av">${p.key[0] === 'n' ? A.ic('leads', 17) : spAv(p.name)}</span><span class="spp-id"><b>${A.esc(p.name)}</b><small>${[one ? A.esc(p.items[0].email) : n ? nEmails(n) : 'No emails yet', where && A.esc(where)].filter(Boolean).join(', ')}</small></span>
+    <span class="spp-m">${n ? `<i style="--w:${cap ? Math.min(100, today ? Math.max(2, today / cap * 100) : 0).toFixed(1) : 0}%"></i><small class="num">${A.fmt(today)} of ${A.fmt(cap)} today</small>` : ''}</span>
+    <span class="spp-c ${bad ? 'warn' : ''}">${!n ? '' : bad ? (bad === n ? 'Add a phone' : `${A.fmt(bad)} need a phone`) : camps ? `${camps} campaign${camps === 1 ? '' : 's'}` : 'Not used yet'}</span><span class="spp-go">${CHEV}</span>`;
+  return one ? `<button class="spp" data-o="editsender" data-sid="${p.items[0].id}">${inside}</button>` : `<a class="spp" href="#senders/${p.key}">${inside}</a>`;
 }
-const spUsedIds = () => new Set(OS.campaigns.filter(c => c.status !== 'archived').flatMap(c => [...campSenderIds(c), ...(c.variants || []).map(v => v.sender_id)]));
-const SP_SHOW = [['all', 'All'], ['used', 'In campaigns'], ['unused', 'Not used'], ['fake', 'Placeholder phone']];
-const spMatch = (s, u) => { const q = SP.q.trim().toLowerCase();
-  return (!q || `${s.label} ${s.first_name} ${s.last_name} ${s.email} ${s.phone}`.toLowerCase().includes(q))
-    && (SP.biz === 'all' || String(s.business_id && bizName(s.business_id) ? s.business_id : 'none') === SP.biz)
-    && (SP.show === 'all' || (SP.show === 'used' ? u.has(s.id) : SP.show === 'unused' ? !u.has(s.id) : fakePhone(s.phone))); };
-const spFiltering = () => !!SP.q.trim() || SP.biz !== 'all' || SP.show !== 'all';
-/** Search, business, status, and how many profiles match: one toolbar. */
-function spBar() {
-  const u = spUsedIds(), n = { all: OS.senders.length, used: OS.senders.filter(s => u.has(s.id)).length, unused: OS.senders.filter(s => !u.has(s.id)).length, fake: OS.senders.filter(s => fakePhone(s.phone)).length };
-  const groups = byBusiness(OS.senders, 'Other profiles').filter(g => g.items.length);
-  const shown = OS.senders.filter(s => spMatch(s, u)).length;
-  return `<div class="lsearch sp-q">${A.ic('find', 15)}<input id="sp-q" placeholder="Search name, email or phone" value="${A.esc(SP.q)}" autocomplete="off">${SP.q ? `<button class="sp-qx" data-o="spqclear" aria-label="Clear search">${A.ic('x', 12)}</button>` : ''}</div>
-    ${groups.length > 1 ? `<select class="input sp-sel" id="sp-biz" aria-label="Business"><option value="all">All businesses</option>${groups.map(g => `<option value="${g.id ?? 'none'}" ${SP.biz === String(g.id ?? 'none') ? 'selected' : ''}>${A.esc(g.name)} (${A.fmt(g.items.length)})</option>`).join('')}</select>` : ''}
-    <select class="input sp-sel" id="sp-show" aria-label="Show"><option value="all">Any status</option>${[['used', 'In campaigns'], ['unused', 'Not used yet'], ['fake', 'Placeholder phone']].filter(([k]) => n[k]).map(([k, l]) => `<option value="${k}" ${SP.show === k ? 'selected' : ''}>${l} (${A.fmt(n[k])})</option>`).join('')}</select>
-    <span class="sp-count">${spFiltering() ? `<b class="num">${A.fmt(shown)}</b> of ${A.fmt(n.all)} profiles<button class="linkbtn" data-o="spclear">Clear filters</button>` : `<b class="num">${A.fmt(n.all)}</b> profiles`}</span>`;
-}
-const spRefresh = () => { A.$('#sp-list').innerHTML = spList(); const sst = A.$('#sp-stats'); if (sst) sst.innerHTML = spStatsHTML(); const bar = A.$('#sp-bar'); if (bar) { const q = A.$('#sp-q'), at = q && document.activeElement === q ? q.selectionStart : null; bar.innerHTML = spBar(); if (at != null) { const n = A.$('#sp-q'); n.focus(); n.setSelectionRange(at, at); } } A.$('#sp-bulk').innerHTML = spBulk(); };
-/** Selected profiles: set one daily limit on all of them, or remove them. */
-function spBulk() {
-  const n = SP.sel.size; if (!n) return '';
-  return `<div class="sp-bulkbar"><b class="num">${A.fmt(n)} selected</b><span class="sp-bulk-lim"><span>Daily limit</span><input class="input" id="sp-blim" type="number" min="1" max="1000" placeholder="40"><button class="btn sm" data-o="spbulklim">Set</button></span><button class="btn sm ghost danger-out" data-o="spbulkdel">${A.ic('trash', 13)}Remove</button><button class="linkbtn muted" data-o="spbulknone">Clear</button></div>`;
-}
-const SP_PAGE = 20;
-// Avatar colours: by the avatar's place in its business, so neighbouring cards never share one.
-const AV_HUES = ['#0B7A53', '#2563D4', '#C8460A', '#7A4FE0', '#0E7490', '#B4236B', '#B57A00', '#4F5B6E'];
-const CHEV = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
-/** Today's sends and limits, campaigns and placeholder phones, for a set of profiles. */
-function spStats(list, used) {
-  const L = new Map((OS.limits?.senders || []).map(x => [x.id, x]));
-  let today = 0, cap = 0, fake = 0; const camps = new Set();
-  for (const s of list) { const l = L.get(s.id); today += l ? l.today : 0; cap += profCap(s); if (fakePhone(s.phone) || normPhone(s.phone).error) fake++; for (const c of used(s.id)) camps.add(c.id); }
-  return { today, cap, fake, camps: camps.size, n: list.length };
-}
+/** The people of the open business. A search looks through every business: people by name, then single emails. */
 function spList() {
-  const used = id => OS.campaigns.filter(c => c.status !== 'archived' && (campSenderIds(c).includes(id) || (c.variants || []).some(v => v.sender_id === id)));
-  const u = spUsedIds(), q = spFiltering(), match = s => spMatch(s, u), f = A.fmt;
-  // One email of an avatar (or one profile not in an avatar), as a row.
-  const row = (s, inAv = false) => {
-    const cs = used(s.id), name = [s.first_name, s.last_name].filter(Boolean).join(' '), L = (OS.limits?.senders || []).find(x => x.id === s.id);
-    return `<div class="sprow ${SP.sel.has(s.id) ? 'sel' : ''}" data-o="editsender" data-sid="${s.id}" title="Edit this profile" role="button" tabindex="0">
-      <span class="spcb ${SP.sel.has(s.id) ? 'on' : ''}" data-spsel="${s.id}" role="checkbox" aria-checked="${SP.sel.has(s.id)}" aria-label="Select ${A.esc(s.email)}" title="Select"><i>${A.ic('check', 12)}</i></span>
-      <span class="sprow-id">${inAv ? `<b>${A.esc(s.email)}</b><small>${A.esc(s.label || name)}</small>` : `<b>${A.esc(s.label || name)}</b><small>${A.esc(s.email)}</small>`}</span>
-      <span class="sprow-c">${normPhone(s.phone).error ? `<span class="sp-fake" title="${A.esc(normPhone(s.phone).error)} Edit the profile to fix it.">${A.ic('alert', 12)}Check phone: ${A.esc(s.phone || 'none')}</span>` : fakePhone(s.phone) ? `<span class="sp-ph fake" title="555-01xx numbers are placeholders. Edit the profile to set its real phone">${A.ic('phone', 12)}${A.esc(s.phone)}</span>` : `<span class="sp-ph">${A.ic('phone', 12)}${A.esc(s.phone)}</span>`}</span>
-      <span class="sprow-l"><b class="num">${f(L ? L.today : 0)}</b> of ${f(profCap(s))} today</span>
-      <span class="sprow-u ${cs.length ? 'on' : ''}" title="${A.esc(cs.map(c => c.name).join(', '))}">${cs.length ? `${cs.length} campaign${cs.length === 1 ? '' : 's'}` : 'Not used yet'}</span>
-      <span class="sprow-e"><button class="sp-dup" data-o="dupsender" data-sid="${s.id}" title="Duplicate: a new profile with the same business details" aria-label="Duplicate ${A.esc(s.email)}">${A.ic('copy', 13)}</button><span class="sp-edit">${A.ic('edit', 13)}Edit</span></span></div>`;
-  };
-  const rowsCard = (list, ok, noun, inAv) => { const vis = SP.open.has(ok) || q ? list : list.slice(0, SP_PAGE);
-    return `<div class="sprows">${vis.map(x => row(x, inAv)).join('')}${vis.length < list.length ? `<button class="sp-more" data-spopen="${ok}">Show all ${f(list.length)} ${noun}</button>` : ''}</div>`; };
-  const groups = byBusiness(OS.senders, 'Other profiles');
-  if (!groups.length) return `<div class="card"><div class="empty"><b>Start with your business</b>Add the business you do outreach for, then the people who send for it.<div style="margin-top:14px"><button class="btn primary" data-o="newbiz">${A.ic('plus', 14)}Add business</button></div></div></div>`;
-  const out = groups.map(g => {
-    const k = String(g.id ?? 'none'), shown = g.items.filter(match), folded = !q && SP.folded.has(k);
-    if (q && !shown.length) return '';
-    const avs = g.id != null ? avatarsOf(g.id) : [], allSel = shown.length && shown.every(s => SP.sel.has(s.id));
-    // Avatar cards, then the profiles in no avatar as one more card. Opening a card shows its emails under its row.
-    const cards = [...avs.map((a, i) => ({ key: `a${a.id}`, a, hue: AV_HUES[i % AV_HUES.length], name: avName(a), all: g.items.filter(s => s.avatar_id === a.id) })),
-      { key: `n${k}`, a: null, hue: 'var(--idle)', name: avs.length ? 'Not in an avatar' : 'Profiles', all: g.items.filter(s => !avs.some(a => a.id === s.avatar_id)) }]
-      .map(c => ({ ...c, list: shown.filter(s => c.all.includes(s)) })).filter(c => (c.a && !q) || c.list.length);
-    const card = c => {
-      const open = SP.av.has(c.key), S = spStats(c.all, used), pct = S.cap ? Math.min(100, Math.round(S.today / S.cap * 100)) : 0;
-      const sel = c.list.length && c.list.every(s => SP.sel.has(s.id));
-      const acts = c.a ? `<div class="avc-acts"><button class="iconbtn sm" data-o="avemails" data-aid="${c.a.id}" title="Add emails" aria-label="Add emails to ${A.esc(c.name)}">${A.ic('plus', 14)}</button><button class="iconbtn sm" data-o="editav" data-aid="${c.a.id}" title="Rename" aria-label="Rename ${A.esc(c.name)}">${A.ic('edit', 13)}</button><button class="iconbtn sm avc-del" data-o="delav" data-aid="${c.a.id}" title="Delete avatar" aria-label="Delete ${A.esc(c.name)}">${A.ic('trash', 13)}</button></div>` : '';
-      return `<article class="avc ${open ? 'open' : ''} ${c.a ? '' : 'loose'}" style="--avc:${c.hue}">
-        <button class="avc-main" data-avtoggle="${c.key}" aria-expanded="${open}">
-          <span class="avc-pic">${c.a ? A.esc(initials(c.a)) : A.ic('senders', 18)}</span>
-          <span class="avc-id"><b>${A.esc(c.name)}</b><small>${c.all.length ? `${f(c.all.length)} email${c.all.length === 1 ? '' : 's'}${q ? ` · ${f(c.list.length)} match${c.list.length === 1 ? '' : 'es'}` : ''}` : 'No emails yet'}</small></span>
-          <span class="avc-chev">${CHEV}</span></button>
-        ${c.all.length ? `<div class="avc-meter"><div class="avc-bar"><i style="width:${pct}%"></i></div><span><b class="num">${f(S.today)}</b> of ${f(S.cap)} today${S.camps ? '' : ' · not in a campaign'}</span></div>` : `<button class="avc-empty" data-o="avemails" data-aid="${c.a.id}">${A.ic('plus', 13)}Add ${A.esc(c.a.first_name)}’s emails</button>`}
-      </article>${open && (c.list.length || c.a) ? `<div class="avc-panel" style="--avc:${c.hue}"><div class="avc-ph"><b>${A.esc(c.name)}</b><span>${f(c.list.length)} ${c.a ? 'email' : 'profile'}${c.list.length === 1 ? '' : 's'}</span>${c.list.length > 1 ? `<button class="linkbtn muted" data-spselgrp="${c.key}" data-bk="${k}">${sel ? 'Clear selection' : `Select ${c.list.length === c.all.length ? 'all' : 'shown'}`}</button>` : ''}${acts}<button class="iconbtn sm" data-avtoggle="${c.key}" aria-label="Close">${A.ic('x', 13)}</button></div>${rowsCard(c.list, `${k}:${c.key}`, c.a ? 'emails' : 'profiles', !!c.a)}</div>` : ''}`;
-    };
-    const menuOpen = SP.menu === k;
-    const menu = g.id != null ? `<div class="kebab spk"><button class="iconbtn" data-spmenu="${k}" aria-label="More for ${A.esc(g.name)}" aria-haspopup="menu" aria-expanded="${menuOpen}">${A.ic('dots', 16)}</button>${menuOpen ? `<div class="menu" role="menu">
-        <button role="menuitem" data-o="newsender" data-bid="${g.id}">${A.ic('plus', 14)}Add one profile</button>
-        <button role="menuitem" data-o="addpeople" data-bid="${g.id}">${A.ic('plus', 14)}Add several people</button>
-        ${g.items.length > 1 ? `<button role="menuitem" data-o="editallbiz" data-bid="${g.id}">${A.ic('edit', 14)}Edit all profiles</button>` : ''}
-        <button role="menuitem" data-o="renamebiz" data-bid="${g.id}">${A.ic('edit', 14)}Rename business</button>
-        <button role="menuitem" class="danger" data-o="delbiz" data-bid="${g.id}">${A.ic('trash', 14)}Delete business</button></div>` : ''}</div>` : '';
-    return `<section class="bizsec ${folded ? 'folded' : ''}">
-    <div class="bizsec-h">
-      <button class="bizsec-t" data-spfold="${k}" aria-expanded="${!folded}" title="${folded ? 'Show' : 'Hide'} ${A.esc(g.name)}"><span class="bizsec-chev">${CHEV}</span><i class="bizav lg">${A.esc(g.id == null ? '•' : bizInitials(g.name))}</i><h2>${A.esc(g.name)}</h2></button>
-      ${g.items.length ? `<div class="bizsec-stats">${avs.length ? `<span class="bzs"><b class="num">${f(avs.length)}</b> avatar${avs.length === 1 ? '' : 's'}</span>` : ''}<span class="bzs"><b class="num">${f(g.items.length)}</b> email${g.items.length === 1 ? '' : 's'}</span>${q ? `<span class="bzs"><b class="num">${f(shown.length)}</b> match${shown.length === 1 ? '' : 'es'}</span>` : ''}</div>` : '<div class="bizsec-stats"><span class="bzs">No profiles yet</span></div>'}
-      <div class="bizsec-a">${!folded && shown.length > 1 ? `<button class="linkbtn muted sp-selall" data-spselall="${k}">${allSel ? 'Clear selection' : `Select ${shown.length === g.items.length ? 'all' : 'shown'}`}</button>` : ''}${g.id != null ? `<button class="btn sm" data-o="newav" data-bid="${g.id}" title="A person who sends for this business, with as many emails as you like">${A.ic('plus', 13)}Add avatar</button>${menu}` : ''}</div></div>
-    ${folded ? '' : cards.length ? `<div class="avgrid">${cards.map(card).join('')}</div>` : `<button class="sp-empty" data-o="newav" data-bid="${g.id ?? ''}">${A.ic('plus', 14)}Add the first ${A.esc(g.name)} avatar</button>`}</section>`;
-  }).join('');
-  return out || `<div class="card"><div class="empty"><b>No profiles match these filters</b><button class="linkbtn" data-o="spclear">Clear filters</button></div></div>`;
+  const F = spFacts(), q = SP.q.trim().toLowerCase();
+  if (!q) { const l = peopleOf(spBiz()); return l.length ? `<div class="spp-l">${l.map(p => spRow(p, F)).join('')}</div>` : '<div class="spp-l none">Nobody sends for this business yet.</div>'; }
+  const dg = q.replace(/\D/g, ''), hits = [], many = spGroups().length > 1; let mails = [];
+  for (const g of spGroups()) for (const p of peopleOf(g.id)) {
+    if (p.name.toLowerCase().includes(q) && p.key[0] !== 'n') hits.push(spRow(p, F, many ? g.name : ''));
+    else mails.push(...p.items.filter(s => `${s.label} ${s.first_name} ${s.last_name} ${s.email}`.toLowerCase().includes(q) || (dg.length > 2 && String(s.phone).replace(/\D/g, '').includes(dg))));
+  }
+  const max = 50, more = mails.length - max; mails = mails.slice(0, max);
+  return hits.length || mails.length ? `${hits.length ? `<div class="spp-l">${hits.join('')}</div>` : ''}${mails.length ? `<div class="spp-l">${mails.map(s => spMail(s, F)).join('')}</div>${more > 0 ? `<p class="help">${A.fmt(more)} more. Type a little more to find the one you need.</p>` : ''}` : ''}` : '<div class="spp-l none">Nothing matches.</div>';
+}
+/** One email. While choosing, a tick instead of Edit. */
+function spMail(s, F, pick = false) {
+  const text = `<span class="spp-id"><b>${A.esc(s.email)}</b><small>${A.esc(s.label || [s.first_name, s.last_name].filter(Boolean).join(' '))}</small></span><span class="spe-t num ${noPhone(s) ? 'warn' : ''}">${noPhone(s) ? 'Add a phone' : F.camps([s]) || F.today([s]) ? `${A.fmt(F.today([s]))} of ${A.fmt(profCap(s))} today` : 'Not used yet'}</span>`;
+  return pick ? `<label class="spe"><input type="checkbox" class="nck" data-spsel="${s.id}" ${SP.sel.has(s.id) ? 'checked' : ''}>${text}</label>` : `<button class="spe" data-o="editsender" data-sid="${s.id}">${text}<span class="spe-e">Edit</span></button>`;
+}
+const SHARED = [['phone', 'Phone', 'tel'], ['daily_max', 'Forms a day, each', 'number'], ['company', 'Company', 'text'], ['website', 'Website', 'text']];
+/** What a person's emails have in common: the value when they're all the same, else nothing. A placeholder phone counts as none. */
+function spShared(items) {
+  const one = v => { const u = new Set(items.map(v)); return u.size === 1 ? { v: [...u][0] } : { v: '', mixed: true }; };
+  return { phone: one(s => (noPhone(s) ? '' : s.phone)), daily_max: one(s => profCap(s)), company: one(s => s.company || ''), website: one(s => s.website || '') };
+}
+/** A person's page: the details all their emails share, changed in one go, then the emails. */
+function spPerson(p) {
+  const F = spFacts(), n = p.items.length, sh = spShared(p.items), d = SP.draft || {};
+  return `<div class="spg"><a class="spg-back" href="#senders" data-spback="${p.bid ?? ''}">${A.ic('back', 17)}${A.esc(bizName(p.bid) || 'Other')}</a>
+  <div class="spg-who"><span class="spp-av">${p.a ? spAv(p.name) : A.ic('leads', 22)}</span><div><h1>${A.esc(p.name)}</h1><p><b class="num">${A.fmt(F.today(p.items))}</b> of ${A.fmt(F.cap(p.items))} sent today</p></div>
+    <div class="spg-acts"><button class="btn" ${p.a ? `data-o="avemails" data-aid="${p.a.id}"` : `data-o="newsender" ${p.bid ? `data-bid="${p.bid}"` : ''}`}>Add emails</button>${p.a || n > 1 ? `<button class="iconbtn" data-spmenu="${p.key}" aria-label="More for ${A.esc(p.name)}" aria-haspopup="menu">${A.ic('dots', 17)}</button>` : ''}</div></div>
+  ${n ? `<h2 class="spg-h">${n === 1 ? 'Details' : `Same for all ${A.fmt(n)} emails`}</h2>
+  <div class="spg-d">${SHARED.map(([k, l, type]) => `<label>${l}<input class="input ${k === 'phone' && !sh.phone.v && p.items.some(noPhone) ? 'need' : ''}" data-spd="${k}" type="${type}" ${type === 'number' ? 'min="1" max="1000"' : ''} value="${A.esc(d[k] ?? sh[k].v)}" placeholder="${k === 'phone' && p.items.every(noPhone) ? 'Add a phone' : sh[k].mixed ? 'Different' : ''}" autocomplete="off"></label>`).join('')}
+    <div class="spg-save" id="spd-save" ${SP.draft ? '' : 'hidden'}><span id="spd-err" role="alert"></span><button class="btn" data-o="spdundo">Cancel</button><button class="btn primary" data-o="spdsave">Save</button></div></div>
+  <div class="spg-h"><h2>${nEmails(n)}</h2>${n > 8 ? `<input class="input spg-q" id="sp-eq" type="search" placeholder="Search" aria-label="Search emails" value="${A.esc(SP.eq)}" autocomplete="off">` : ''}</div>
+  <div class="spp-l" id="sp-emails">${spMails(p, F)}</div>` : '<div class="spp-l none">No emails yet.</div>'}
+  <div id="sp-bulk">${spBulk(p)}</div></div>`;
+}
+const spShown = p => { const q = SP.eq.trim().toLowerCase(); return p.items.filter(s => !q || `${s.label} ${s.email} ${s.phone}`.toLowerCase().includes(q)); };
+const spMails = (p, F = spFacts()) => spShown(p).map(s => spMail(s, F, SP.pick)).join('') || '<p class="help">No emails match.</p>';
+/** While choosing emails: one daily limit for them, or remove them. */
+function spBulk(p = spWho()) {
+  if (!SP.pick || !p) return '';
+  const n = SP.sel.size, shown = spShown(p), all = shown.length > 0 && shown.every(s => SP.sel.has(s.id));
+  return `<div class="sp-bulkbar"><b class="num">${A.fmt(n)} selected</b><button class="linkbtn" data-o="spall">${all ? 'Clear' : 'Select all'}</button><span class="sp-bulk-lim"><span>Daily limit</span><input class="input" id="sp-blim" type="number" min="1" max="1000" placeholder="40" aria-label="Daily limit"><button class="btn sm" data-o="spbulklim" ${n ? '' : 'disabled'}>Set</button></span><button class="btn sm ghost danger-out" data-o="spbulkdel" ${n ? '' : 'disabled'}>Remove</button><button class="btn sm" data-o="spbulknone">Done</button></div>`;
+}
+const spPickDraw = () => { const p = spWho(); if (!p) return; A.$('#sp-emails').innerHTML = spMails(p); A.$('#sp-bulk').innerHTML = spBulk(p); };
+/** Save what was typed in the shared details on all of the person's emails. Only what changed is sent. */
+async function spSaveShared() {
+  const p = spWho(), sh = p && spShared(p.items), set = {}, err = t => { A.$('#spd-err').textContent = t; }; if (!p || !SP.draft) return;
+  for (const [k, v0] of Object.entries(SP.draft)) {
+    const v = String(v0).trim(); if (v === String(sh[k].v)) continue;
+    if (k === 'phone') { const r = normPhone(v); if (r.error) { err(r.error); document.querySelector('[data-spd="phone"]').focus(); return; } set.phone = r.value; }
+    else if (k === 'daily_max') { if (!(+v >= 1 && +v <= 1000)) { err('The daily limit is a number from 1 to 1,000.'); document.querySelector('[data-spd="daily_max"]').focus(); return; } set.daily_max = Math.floor(+v); }
+    else set[k] = v;
+  }
+  if (!Object.keys(set).length) { SP.draft = null; A.render(); return; }
+  const btn = document.querySelector('[data-o="spdsave"]'); btn.disabled = true;
+  try {
+    const r = await A.api('POST', '/api/senders/bulk', { ids: p.items.map(s => s.id), action: 'edit', set });
+    for (const s of p.items) Object.assign(s, r.set);   // the same objects as in OS.senders: no need to read them all again
+    SP.draft = null; A.render(); A.toast(`Saved for ${nEmails(p.items.length)}`);
+  } catch (e) { err(e.message); btn.disabled = false; }
+}
+const CHEV = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+/** The menus of this page: a business's, and a person's. */
+function spBizMenu(btn, bid) {
+  const n = OS.senders.filter(s => s.business_id === bid).length, mi = (o, l, c = '') => `<button role="menuitem" class="${c}" data-o="${o}" data-bid="${bid}">${l}</button>`;
+  ntMenuOpen(btn, mi('renamebiz', 'Rename') + (n > 1 ? mi('editallbiz', 'Change all its emails') : '') + mi('newsender', 'Add one email') + mi('addpeople', 'Add several people') + mi('delbiz', 'Delete business', 'danger'));
+}
+function spWhoMenu(btn) {
+  const p = spWho(); if (!p) return;
+  ntMenuOpen(btn, (p.a ? `<button role="menuitem" data-o="editav" data-aid="${p.a.id}">Rename</button>` : '') + (p.items.length ? '<button role="menuitem" data-o="sppick">Select emails</button>' : '') + (p.a ? `<button role="menuitem" class="danger" data-o="delav" data-aid="${p.a.id}">Delete person</button>` : ''));
 }
 /** Set the same phone, daily limit, company or website on every profile of a business. Only filled-in fields change. */
 function editAllModal(bid) {
@@ -2073,6 +2084,7 @@ async function saveBiz(id) {
     // Added from the New campaign form: back to the form, with the new business picked.
     if (!id && NC.resume) { const { st, then } = NC.resume; NC.resume = null; newCampaignModal(then, { ...st, biz: r.business.id, senders: undefined }); return; }
     if (!id && A.currentView() === 'playbook') NT.biz = String(r.business.id);
+    if (!id) SP.biz = r.business.id;
     A.closeOverlay(); A.render();
   } catch (e) { A.$('#bz-err').textContent = e.message; btn.disabled = false; }
 }
@@ -2096,7 +2108,7 @@ function senderDrawer(s = {}, onSaved) {
   A.$('#overlay').innerHTML = `<div class="scrim" data-act="close"><div class="drawer" data-stop role="dialog" aria-label="Sender profile">
     <div class="drawer-h"><div class="spc-dh"><div class="spc-av sm">${s.first_name ? A.esc(initials(s)) : A.ic('senders', 18)}</div><div><div class="eyebrow" style="margin:0 0 4px">${s.id ? 'Edit sender profile' : s.copyOf ? `Copy of ${A.esc(s.copyOf)}` : 'New sender profile'}</div><h2>${A.esc(s.label || 'Sender profile')}</h2></div></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <section><h5>Business</h5><div class="field"><select class="input" id="sp-business_id" aria-label="Business"><option value="">Other (no business)</option>${(OS.businesses || []).map(b => `<option value="${b.id}" ${s.business_id === b.id ? 'selected' : ''}>${A.esc(b.name)}</option>`).join('')}</select><span class="help">Campaigns pick a business first, then its profiles.</span></div>
-      <div class="field" id="sp-avf" ${avatarsOf(s.business_id || null).length ? '' : 'hidden'}><label for="sp-avatar_id">Avatar</label><select class="input" id="sp-avatar_id">${avOpts(s.business_id || null, s.avatar_id)}</select><span class="help">Groups this email with the avatar’s other emails. Its name stays its own.</span></div></section>
+      <div class="field" id="sp-avf" ${avatarsOf(s.business_id || null).length ? '' : 'hidden'}><label for="sp-avatar_id">Person</label><select class="input" id="sp-avatar_id">${avOpts(s.business_id || null, s.avatar_id)}</select><span class="help">Groups this email with the person’s other emails. Its name stays its own.</span></div></section>
     <section><h5>Daily limit</h5>
       <div class="field"><label for="sp-daily_max">Forms per day from this profile</label><div class="sset-suffix"><input class="input" id="sp-daily_max" type="number" min="1" max="1000" value="${profCap(s)}"><span>a day</span></div><span class="help">Counted across every campaign that sends as this profile. A campaign's automatic limit adds up its profiles' limits.</span></div></section>
     <section><h5>Always used</h5><div class="fsrow2">${f('first_name', 'First name', 'Dustin')}${f('last_name', 'Last name', 'Morgan')}</div>${f('email', 'Email', 'you@company.com', 'email', 'Replies from businesses arrive here.')}${f('phone', 'Phone', '(512) 555-0142', 'tel', 'Typed in the format each form expects.')}</section>
@@ -2111,7 +2123,7 @@ function senderDrawer(s = {}, onSaved) {
   spAvSync();
   setTimeout(() => A.$(s.avatar_id && s.first_name ? '#sp-email' : '#sp-first_name')?.focus(), 0);
 }
-const avOpts = (bid, sel) => `<option value="">No avatar</option>${avatarsOf(bid).map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${A.esc(avName(a))}</option>`).join('')}`;
+const avOpts = (bid, sel) => `<option value="">Nobody</option>${avatarsOf(bid).map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${A.esc(avName(a))}</option>`).join('')}`;
 /** Picking an avatar for a profile with no name yet fills in the avatar's name, which can then be changed. */
 function spAvSync() {
   const a = avById(+A.$('#sp-avatar_id')?.value || 0); if (!a) return;
@@ -2262,17 +2274,17 @@ function avModal(bid, av = null, toEmails = false) {
   const tpl = mine[0] || ss[0] || {};
   AV.bid = bid; AV.id = av ? av.id : null;
   const from = [tpl.company && `company ${tpl.company}`, tpl.website && `website ${tpl.website}`, tpl.city && 'address', `${A.fmt(profCap(tpl))} forms a day each`].filter(Boolean).join(', ');
-  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal avm" data-stop role="dialog" aria-label="${av ? 'Edit avatar' : 'Add avatar'}" style="max-width:560px">
-    <div class="card-h"><div><h2>${av ? A.esc(avName(av)) : `Add an avatar to ${A.esc(bz?.name || 'this business')}`}</h2><p>${av ? `${A.fmt(mine.length)} email${mine.length === 1 ? '' : 's'}. A new name goes on all of them.` : 'A person who sends for this business, with as many emails as you like. Each email is its own profile, with its own daily limit.'}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal avm" data-stop role="dialog" aria-label="${av ? 'Edit person' : 'Add person'}" style="max-width:560px">
+    <div class="card-h"><div><h2>${av ? A.esc(avName(av)) : `Add a person to ${A.esc(bz?.name || 'this business')}`}</h2><p>${av ? `${A.fmt(mine.length)} email${mine.length === 1 ? '' : 's'}. A new name goes on all of them.` : 'With as many emails as you like.'}</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:14px">
       <div class="fsrow2"><div class="field"><label for="av-first">First name</label><input class="input" id="av-first" data-avk="first" value="${A.esc(av?.first_name || '')}" placeholder="Jessica" maxlength="60" autocomplete="off"><span class="help">Emails added without a name use it.</span></div>
         <div class="field"><label for="av-last">Last name <span class="opt-tag">optional</span></label><input class="input" id="av-last" data-avk="last" value="${A.esc(av?.last_name || '')}" placeholder="Hayes" maxlength="60" autocomplete="off"><span class="help">Needed only for emails added without a name.</span></div></div>
       <div class="field"><label for="av-emails">${av ? 'Add emails <span class="opt-tag">optional</span>' : 'Emails'}</label><textarea class="input" id="av-emails" data-avk="emails" rows="7" placeholder="jess@company.com, Jess Morgan&#10;jessica.m@company.com, Jessica Miller" spellcheck="false" autocomplete="off"></textarea>
-        <span class="help">One a line, or paste a list. A full name after an email is that email’s own name; [Sender First Name] uses it.${ss.length ? ` An email that’s already a profile of ${A.esc(bz?.name || 'this business')} joins ${av ? A.esc(av.first_name) : 'the avatar'}.` : ''}</span><span class="help av-count" id="av-count" aria-live="polite"></span></div>
+        <span class="help">One a line, or paste a list. A full name after an email is that email’s own name; [Sender First Name] uses it.${ss.length ? ` An email that’s already a profile of ${A.esc(bz?.name || 'this business')} joins ${av ? A.esc(av.first_name) : 'this person'}.` : ''}</span><span class="help av-count" id="av-count" aria-live="polite"></span></div>
       <div class="field"><label for="av-phone">Phone for new emails ${tpl.phone ? '<span class="opt-tag">optional</span>' : ''}</label><input class="input" id="av-phone" data-avk="phone" type="tel" placeholder="${A.esc(tpl.phone || '(512) 555-0142')}" autocomplete="off"><span class="help">${tpl.phone ? `Leave empty to use ${A.esc(tpl.phone)}, like ${mine.length ? 'its other emails' : 'this business’s profiles'}.` : 'Forms require one.'}</span></div>
       ${ss.length ? `<span class="help">New emails also get ${A.esc(from)}. You can change any profile later.</span>` : ''}
       <div class="help" id="av-err" style="color:var(--bad)" role="alert"></div></div>
-    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="avsave" id="av-go">${av ? 'Save' : 'Add avatar'}</button></div></div></div>`;
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="avsave" id="av-go">${av ? 'Save' : 'Add person'}</button></div></div></div>`;
   avCheck(false);
   setTimeout(() => A.$(toEmails ? '#av-emails' : '#av-first')?.focus(), 0);
 }
@@ -2283,7 +2295,7 @@ function avPlan() {
   const out = { emails: p.entries, repeats: p.repeats, add: 0, join: 0, have: 0, named: p.entries.filter(e => e.first_name).length, errors: p.errors.map(e => `Line ${e.at} (${e.raw}): ${e.error}`) };
   for (const e of p.entries) {
     const s = byEmail.get(e.email), other = s && s.avatar_id && s.avatar_id !== AV.id ? avById(s.avatar_id) : null;
-    if (!s) { out.add++; if (!e.first_name && !last) out.errors.push(`${e.email} has no name. Give the avatar a last name, or put a full name after the email.`); }
+    if (!s) { out.add++; if (!e.first_name && !last) out.errors.push(`${e.email} has no name. Give the person a last name, or put a full name after the email.`); }
     else if (other && other.business_id === AV.bid) out.errors.push(`${e.email} already belongs to ${avName(other)}. Remove it there first.`);
     else if (AV.id && s.avatar_id === AV.id && !e.first_name) out.have++;
     else out.join++;
@@ -2294,7 +2306,7 @@ function avCheck(show = true) {
   const P = avPlan(), first = A.$('#av-first')?.value.trim() || '';
   const ne = senderErrors({ first_name: first, last_name: '-', email: 'x@example.com', phone: '(512) 555-0142' });
   const ph = A.$('#av-phone')?.value.trim() || '', phErr = ph ? normPhone(ph).error : '';
-  const f = A.fmt, n = P.emails.length, bits = [P.add && `${f(P.add)} new`, P.join && `${f(P.join)} already here, joining`, P.have && `${f(P.have)} already in this avatar`, P.named && `${f(P.named)} with ${P.named === 1 ? 'its' : 'their'} own name`, P.repeats && `${f(P.repeats)} repeated, added once`].filter(Boolean);
+  const f = A.fmt, n = P.emails.length, bits = [P.add && `${f(P.add)} new`, P.join && `${f(P.join)} already here, joining`, P.have && `${f(P.have)} already there`, P.named && `${f(P.named)} with ${P.named === 1 ? 'its' : 'their'} own name`, P.repeats && `${f(P.repeats)} repeated, added once`].filter(Boolean);
   const ct = A.$('#av-count'); if (ct) ct.textContent = n ? `${f(n)} email${n === 1 ? '' : 's'}: ${bits.join(', ')}.` : '';
   const err = P.errors[0] ? (P.errors.length > 1 ? `${P.errors[0]} (and ${P.errors.length - 1} more)` : P.errors[0]) : phErr || (show ? ne.first_name || (!AV.id && !n ? 'Add at least one email.' : '') : '');
   const el = A.$('#av-err'); if (el) el.textContent = err;
@@ -2308,19 +2320,19 @@ async function avSave() {
   const b = { business_id: AV.bid, first_name: A.$('#av-first').value.trim(), last_name: A.$('#av-last').value.trim(), emails: P.emails, phone: A.$('#av-phone').value.trim() };
   try {
     const r = await A.api(AV.id ? 'PUT' : 'POST', AV.id ? `/api/avatars/${AV.id}` : '/api/avatars', b);
-    await loadOutreach(); A.closeOverlay(); A.render();
+    SP.biz = AV.bid; await loadOutreach(); A.closeOverlay(); A.render();
     const n = r.added + r.joined, name = avName(r.avatar);
     A.toast(AV.id ? (n ? `${A.fmt(n)} email${n === 1 ? '' : 's'} added to ${name}` : `${name} saved`) : `${name} added with ${A.fmt(n)} email${n === 1 ? '' : 's'}`);
-  } catch (e) { A.$('#av-err').textContent = e.message; btn.disabled = false; btn.textContent = AV.id ? 'Save' : 'Add avatar'; }
+  } catch (e) { A.$('#av-err').textContent = e.message; btn.disabled = false; btn.textContent = AV.id ? 'Save' : 'Add person'; }
 }
 function delAvModal(aid) {
   const a = avById(aid); if (!a) return;
   const n = OS.senders.filter(s => s.avatar_id === aid).length;
-  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete avatar" style="width:min(480px,100%)"><div class="card-h"><div><h2>Delete the avatar “${A.esc(avName(a))}”?</h2><p>${n ? `It has ${A.fmt(n)} email${n === 1 ? '' : 's'}.` : 'It has no emails.'}</p></div></div>
+  A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Delete person" style="width:min(480px,100%)"><div class="card-h"><div><h2>Delete “${A.esc(avName(a))}”?</h2><p>${n ? `It has ${A.fmt(n)} email${n === 1 ? '' : 's'}.` : 'It has no emails.'}</p></div></div>
     <div class="card-b" style="display:flex;flex-direction:column;gap:8px">
       ${n ? `<label class="opt sm on"><input type="radio" name="delav" value="keep" checked><div><b>Keep ${n === 1 ? 'its email' : `its ${A.fmt(n)} emails`}</b><span>They stay as profiles of this business, named ${A.esc(avName(a))}, and campaigns keep sending as them</span></div></label><label class="opt sm"><input type="radio" name="delav" value="remove"><div><b>Remove ${n === 1 ? 'its email' : `its ${A.fmt(n)} emails`} too</b><span>Past sends still show who they came from. Waits if a running campaign sends as one.</span></div></label>` : ''}
       <div class="help" id="dav-err" style="color:var(--bad)"></div></div>
-    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="delavok" data-aid="${aid}">${A.ic('trash', 14)}Delete avatar</button></div></div></div>`;
+    <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary danger-btn" data-o="delavok" data-aid="${aid}">${A.ic('trash', 14)}Delete person</button></div></div></div>`;
 }
 async function delAvGo(btn) {
   const aid = +btn.dataset.aid, remove = document.querySelector('[name="delav"]:checked')?.value === 'remove'; btn.disabled = true;
@@ -2328,7 +2340,7 @@ async function delAvGo(btn) {
     const r = await A.api('DELETE', `/api/avatars/${aid}${remove ? '?profiles=remove' : ''}`);
     if (remove) for (const id of OS.senders.filter(s => s.avatar_id === aid).map(s => s.id)) SP.sel.delete(id);
     A.closeOverlay(); await loadOutreach(); A.render();
-    A.toast(remove && r.profiles ? `Avatar deleted with ${A.fmt(r.profiles)} email${r.profiles === 1 ? '' : 's'}` : 'Avatar deleted. Its emails stay as profiles.');
+    A.toast(remove && r.profiles ? `Deleted with ${A.fmt(r.profiles)} email${r.profiles === 1 ? '' : 's'}` : 'Deleted. The emails stay.');
   } catch (e) { const el = A.$('#dav-err'); if (el) el.textContent = e.message; btn.disabled = false; }
 }
 async function saveSender(id) {
@@ -2341,7 +2353,7 @@ async function saveSender(id) {
   const btn = document.querySelector('[data-o="savesender"]'); btn.disabled = true;
   try {
     const r = await A.api(id ? 'PUT' : 'POST', id ? `/api/senders/${id}` : '/api/senders', b);
-    const i = OS.senders.findIndex(s => s.id === r.sender.id); if (i >= 0) OS.senders[i] = r.sender; else OS.senders.push(r.sender);
+    const i = OS.senders.findIndex(s => s.id === r.sender.id); if (i >= 0) OS.senders[i] = r.sender; else { OS.senders.push(r.sender); SP.biz = r.sender.business_id || null; }
     A.closeOverlay(); A.toast(id ? 'Profile saved' : 'Profile created');
     const cb = senderDrawer.onSaved; senderDrawer.onSaved = null;
     if (cb) cb(r.sender); else A.render();
@@ -2447,7 +2459,7 @@ async function onClick(e) {
   if (MQ.more && !t.closest('.mqkebab')) { MQ.more = false; document.querySelector('.mqkebab .menu')?.remove(); }   // click outside closes the ⋯ menu
   const mqa = t.closest('[data-mqact]');
   if (mqa) { MQ.more = false; mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
-  if (!t.closest('.pbmenu, [data-nmenu], [data-bizmenu]')) ntMenuClose();   // a click anywhere else closes a card's menu
+  if (!t.closest('.pbmenu, [data-nmenu], [data-bizmenu], [data-spmenu], [data-spbizmenu]')) ntMenuClose();   // a click anywhere else closes a card's menu
   const nma = t.closest('[data-nmact]');
   if (nma) { noteMenuAct(nma.dataset.nmact, +nma.dataset.nid); return; }
   const bma = t.closest('[data-bmact]');
@@ -2462,33 +2474,15 @@ async function onClick(e) {
   if (nmode) { const pv = nmode.dataset.ntmode === 'preview'; await ntFlush(); document.querySelectorAll('[data-ntmode]').forEach(x => { x.classList.toggle('on', x === nmode); x.setAttribute('aria-selected', x === nmode); }); A.$('.sheet-write').hidden = pv; const box = A.$('.sheet-pv'); box.hidden = !pv; box.innerHTML = pv ? ntPreview() : ''; if (!pv) { grow(A.$('#nt-subj')); grow(A.$('#nt-body')); } return; }
   const nrow = t.closest('[data-note]');
   if (nrow && !t.closest('.pacts')) { if (ntDrag.justDropped) return; await ntFlush(); openNote(+nrow.dataset.note); return; }
-  const sps = t.closest('[data-spsel]');
-  if (sps) { const id = +sps.dataset.spsel; SP.sel.has(id) ? SP.sel.delete(id) : SP.sel.add(id); A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return; }
-  const spa2 = t.closest('[data-spselall]');
-  if (spa2) {
-    const k = spa2.dataset.spselall, u = spUsedIds();
-    const ss = OS.senders.filter(s => String(s.business_id && bizName(s.business_id) ? s.business_id : 'none') === k && spMatch(s, u));
-    const on = ss.every(s => SP.sel.has(s.id)); ss.forEach(s => on ? SP.sel.delete(s.id) : SP.sel.add(s.id));
-    A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return;
-  }
-  const spsg = t.closest('[data-spselgrp]');
-  if (spsg) {   // select the shown emails of one avatar card (or the profiles in no avatar)
-    const key = spsg.dataset.spselgrp, bk = spsg.dataset.bk, u = spUsedIds(), aid = key[0] === 'a' ? +key.slice(1) : null;
-    const inBiz = s => String(s.business_id && bizName(s.business_id) ? s.business_id : 'none') === bk, avIds = new Set((OS.avatars || []).filter(a => String(a.business_id) === bk).map(a => a.id));
-    const ss = OS.senders.filter(s => inBiz(s) && spMatch(s, u) && (aid ? s.avatar_id === aid : !avIds.has(s.avatar_id)));
-    const on = ss.every(s => SP.sel.has(s.id)); ss.forEach(s => on ? SP.sel.delete(s.id) : SP.sel.add(s.id));
-    A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); return;
-  }
-  const avt = t.closest('[data-avtoggle]');
-  if (avt) { spAvToggle(avt.dataset.avtoggle); A.$('#sp-list').innerHTML = spList(); return; }
+  if (t.closest('.pbmenu [data-o]')) ntMenuClose();
+  const spb = t.closest('[data-spbiz]');
+  if (spb) { SP.biz = +spb.dataset.spbiz || null; SP.q = ''; A.render(); document.querySelector('.spg-tabs .on')?.focus({ preventScroll: true }); return; }
+  const spbk = t.closest('[data-spback]');
+  if (spbk) { SP.biz = +spbk.dataset.spback || null; return; }   // back to that business's list
+  const spbm = t.closest('[data-spbizmenu]');
+  if (spbm) { document.querySelector('.pbmenu') ? ntMenuClose() : spBizMenu(spbm, +spbm.dataset.spbizmenu); return; }
   const spm = t.closest('[data-spmenu]');
-  if (spm) { SP.menu = SP.menu === spm.dataset.spmenu ? null : spm.dataset.spmenu; A.$('#sp-list').innerHTML = spList(); return; }
-  if (SP.menu && !t.closest('.spk')) { SP.menu = null; const el = A.$('#sp-list'); if (el) el.innerHTML = spList(); }
-  if (t.closest('.spk .menu [data-o]')) SP.menu = null;
-  const spo = t.closest('[data-spopen]');
-  if (spo) { SP.open.add(spo.dataset.spopen); A.$('#sp-list').innerHTML = spList(); return; }
-  const spf = t.closest('[data-spfold]');
-  if (spf) { spFold(spf.dataset.spfold); A.$('#sp-list').innerHTML = spList(); return; }
+  if (spm) { document.querySelector('.pbmenu') ? ntMenuClose() : spWhoMenu(spm); return; }
   const ntb = t.closest('[data-ntbiz]');
   if (ntb) { NT.biz = ntb.dataset.ntbiz; NT.tag = 'all'; NT.folder = null; ntRefresh(); return; }
   const ntg = t.closest('[data-nttag]');
@@ -2548,18 +2542,19 @@ async function onClick(e) {
     case 'aprow': apAddRow(); break;
     case 'aprm': apRemoveRow(b.closest('.aprow')); break;
     case 'apsave': await apSave(); break;
-    case 'spclear': SP.q = ''; SP.biz = 'all'; SP.show = 'all'; spRefresh(); break;
-    case 'spfake': SP.show = 'fake'; SP.q = ''; spRefresh(); A.$('#sp-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); break;
-    case 'spqclear': SP.q = ''; spRefresh(); A.$('#sp-q')?.focus(); break;
-    case 'spbulknone': SP.sel.clear(); A.$('#sp-list').innerHTML = spList(); A.$('#sp-bulk').innerHTML = spBulk(); break;
+    case 'sppick': SP.pick = true; SP.sel.clear(); spPickDraw(); A.$('#sp-emails').scrollIntoView({ block: 'nearest' }); break;
+    case 'spall': { const l = spShown(spWho()), on = l.every(s => SP.sel.has(s.id)); for (const s of l) on ? SP.sel.delete(s.id) : SP.sel.add(s.id); spPickDraw(); break; }
+    case 'spbulknone': SP.pick = false; SP.sel.clear(); spPickDraw(); break;
+    case 'spdundo': SP.draft = null; A.render(); break;
+    case 'spdsave': await spSaveShared(); break;
     case 'spbulklim': {
       const n = +A.$('#sp-blim').value; if (!(n >= 1)) { A.toast('Type a daily limit first.', 'alert'); break; }
-      try { const r = await A.api('POST', '/api/senders/bulk', { ids: [...SP.sel], action: 'limit', daily_max: n }); SP.sel.clear(); await loadOutreach(); A.render(); A.toast(`${A.fmt(r.updated)} profiles now send up to ${A.fmt(n)} a day`); } catch (err) { A.toast(err.message, 'alert'); }
+      try { const r = await A.api('POST', '/api/senders/bulk', { ids: [...SP.sel], action: 'limit', daily_max: n }); SP.sel.clear(); SP.pick = false; await loadOutreach(); A.render(); A.toast(`${A.fmt(r.updated)} profiles now send up to ${A.fmt(n)} a day`); } catch (err) { A.toast(err.message, 'alert'); }
       break;
     }
     case 'spbulkdel': {
-      if (!b.dataset.sure) { b.dataset.sure = '1'; b.innerHTML = `${A.ic('trash', 13)}Remove ${A.fmt(SP.sel.size)}? Click again`; break; }
-      try { const r = await A.api('POST', '/api/senders/bulk', { ids: [...SP.sel], action: 'remove' }); SP.sel.clear(); await loadOutreach(); A.render(); A.toast(`${A.fmt(r.removed)} profile${r.removed === 1 ? '' : 's'} removed${r.kept ? `. ${A.fmt(r.kept)} kept: an active campaign sends as them` : ''}`); } catch (err) { A.toast(err.message, 'alert'); }
+      if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = `Remove ${A.fmt(SP.sel.size)}? Click again`; break; }
+      try { const r = await A.api('POST', '/api/senders/bulk', { ids: [...SP.sel], action: 'remove' }); SP.sel.clear(); SP.pick = false; await loadOutreach(); A.render(); A.toast(`${A.fmt(r.removed)} profile${r.removed === 1 ? '' : 's'} removed${r.kept ? `. ${A.fmt(r.kept)} kept: an active campaign sends as them` : ''}`); } catch (err) { A.toast(err.message, 'alert'); }
       break;
     }
     case 'editallok': await editAllSave(+b.dataset.bid); break;
@@ -2824,7 +2819,9 @@ function onInput(e) {
   if (e.target.dataset?.apk || e.target.id === 'ap-pat') { apCheck(false); return; }
   if (e.target.dataset?.avk) { avCheck(false); return; }
   if (e.target.dataset?.spf && SP_CHECKED.includes(e.target.dataset.spf) && e.target.classList.contains('bad')) spCheckField(e.target.dataset.spf, false);
-  if (e.target.id === 'sp-q') { SP.q = e.target.value; spRefresh(); return; }
+  if (e.target.id === 'sp-q') { SP.q = e.target.value; A.$('#sp-list').innerHTML = spList(); return; }
+  if (e.target.id === 'sp-eq') { SP.eq = e.target.value; spPickDraw(); return; }
+  if (e.target.dataset?.spd) { SP.draft = { ...SP.draft, [e.target.dataset.spd]: e.target.value }; A.$('#spd-save').hidden = false; A.$('#spd-err').textContent = ''; return; }
   if (e.target.dataset && e.target.dataset.spq) {   // filter a long profile list (ticked ones stay ticked while hidden)
     spFilter(e.target.dataset.spq);
     return;
@@ -2887,7 +2884,7 @@ function onChange(e) {
     return;
   }
   if (t.id === 'nt-stage') { NT.tag = t.value; ntRefresh(); return; }
-  if (t.id === 'sp-biz' || t.id === 'sp-show') { SP[t.id === 'sp-biz' ? 'biz' : 'show'] = t.value; spRefresh(); return; }
+  if (t.dataset.spsel) { const id = +t.dataset.spsel; t.checked ? SP.sel.add(id) : SP.sel.delete(id); A.$('#sp-bulk').innerHTML = spBulk(); return; }
   if (t.id === 'nt-biz') { const n = NT.notes.find(x => x.id === NT.sel); if (n) { n.business_id = +t.value || null; ntFlush({ business_id: n.business_id }).then(m => { const fs = A.$('#nt-folder'); if (m && fs) fs.innerHTML = folderSelect(m); }); } return; }
   if (t.id === 'nt-folder') { const n = NT.notes.find(x => x.id === NT.sel); if (n) ntFlush({ folder_id: +t.value || null }).then(m => m && A.toast(m.folder_id ? `Moved to ${noteLabel(folderOf(m))}` : 'Taken out of the folder')); return; }
   if (t.id === 'm-sender' && c) { variantOp(c, 'sender', +t.value || null); return; }
@@ -2931,6 +2928,7 @@ function onKey(e) {
   if (e.target.dataset?.apk && apKey(e)) return;
   if (e.key === 'Enter' && e.target.closest?.('.drawer') && e.target.dataset?.spf) { e.preventDefault(); document.querySelector('[data-o="savesender"]')?.click(); return; }
   if (e.target.id === 'nt-subj' && e.key === 'Enter') { e.preventDefault(); A.$('#nt-body')?.focus(); return; }   // a subject is one line
+  if (e.key === 'Enter' && e.target.dataset?.spd) { e.preventDefault(); spSaveShared(); return; }
   if (e.target.id === 'nt-fname' && e.key === 'Enter') { e.preventDefault(); e.target.blur(); return; }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.paper[data-note]')) { e.preventDefault(); e.target.click(); return; }
   if (e.target.id === 'del-in' && e.key === 'Enter') { e.preventDefault(); document.querySelector('[data-o="delcampok"]:not([disabled])')?.click(); return; }
@@ -3016,7 +3014,7 @@ export function install(ctx) {
   document.addEventListener('touchmove', (e) => { if (ntDrag.started || ntDrag.armed && ntDrag.card) e.preventDefault(); }, { passive: false });
   window.addEventListener('hashchange', () => { stopPoll(); flushSave(); ntFlush(); flushSteps(); ntMenuClose(); });
   addEventListener('scroll', () => document.querySelector('.pbmenu') && ntMenuClose(), { passive: true });
-  document.addEventListener('pointerdown', (e) => { if (document.querySelector('.pbmenu') && !e.target.closest?.('.pbmenu, [data-nmenu], [data-bizmenu]')) ntMenuClose(); }, true);
+  document.addEventListener('pointerdown', (e) => { if (document.querySelector('.pbmenu') && !e.target.closest?.('.pbmenu, [data-nmenu], [data-bizmenu], [data-spmenu], [data-spbizmenu]')) ntMenuClose(); }, true);
   document.addEventListener('lh-ext-ready', () => { if (A.currentView() === 'manual' && MQ.loaded) mqPaint(); });
   document.addEventListener('lh-ext-pending', mqExtPending);
   setInterval(() => { if (!document.hidden && mqBox().length) mqFlush(); }, 5 * 60e3);   // marks kept in this browser, while the page is open

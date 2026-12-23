@@ -233,15 +233,20 @@ export async function saveBusiness(env, b, id) {
   else id = (await env.DB.prepare('INSERT INTO businesses (name, position, created_at) VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM businesses), ?) RETURNING id').bind(name, now()).first()).id;
   return json({ business: await env.DB.prepare('SELECT id, name, position FROM businesses WHERE id = ?').bind(id).first() });
 }
-/** Change the same details on every profile of a business at once (phone, daily limit, company, website). One write per profile. */
+/** The details profiles can share (phone, daily limit, company, website), checked: the columns and values to set. */
+function sharedDetails(b) {
+  const v = {};
+  if (b.phone !== undefined) { const ph = normPhone(str(b.phone, 40)); if (ph.error) throw new HttpError(400, ph.error); v.phone = ph.value; }
+  if (b.daily_max !== undefined) v.daily_max = +b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT;
+  if (b.company !== undefined) v.company = str(b.company, 120);
+  if (b.website !== undefined) v.website = str(b.website, 200);
+  if (!Object.keys(v).length) throw new HttpError(400, 'Nothing to change.');
+  return { v, set: Object.keys(v).map(k => `${k} = ?`).join(', '), vals: Object.values(v) };
+}
+/** Change the same details on every profile of a business at once. One write per profile. */
 export async function editBusinessProfiles(env, id, b) {
-  const sets = [], vals = [];
-  if (b.phone !== undefined) { const ph = normPhone(str(b.phone, 40)); if (ph.error) throw new HttpError(400, ph.error); sets.push('phone = ?'); vals.push(ph.value); }
-  if (b.daily_max !== undefined) { sets.push('daily_max = ?'); vals.push(+b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT); }
-  if (b.company !== undefined) { sets.push('company = ?'); vals.push(str(b.company, 120)); }
-  if (b.website !== undefined) { sets.push('website = ?'); vals.push(str(b.website, 200)); }
-  if (!sets.length) throw new HttpError(400, 'Nothing to change.');
-  const r = await env.DB.prepare(`UPDATE senders SET ${sets.join(', ')} WHERE business_id = ? AND archived = 0 RETURNING id`).bind(...vals, id).all();
+  const d = sharedDetails(b);
+  const r = await env.DB.prepare(`UPDATE senders SET ${d.set} WHERE business_id = ? AND archived = 0 RETURNING id`).bind(...d.vals, id).all();
   return json({ ok: true, updated: r.results.length });
 }
 /**
@@ -270,7 +275,7 @@ export async function addSenders(env, b) {
     .bind(`${p.first_name} ${p.last_name}`, p.first_name, p.last_name, p.email, p.phone, ...Object.values(shared), bid, t)));
   return json({ senders: res.map(r => senderOut(r.results[0])) });
 }
-/** Many profiles at once: set their daily limit, or remove them. Profiles an active campaign sends as are kept (and counted). */
+/** Many profiles at once: set their daily limit, change the details they share ('edit'), or remove them. Profiles an active campaign sends as are kept (and counted). */
 export async function bulkSenders(env, b) {
   const ids = [...new Set((b.ids || []).map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, 1000), list = JSON.stringify(ids);
   if (!ids.length) throw new HttpError(400, 'Select profiles first.');
@@ -278,6 +283,11 @@ export async function bulkSenders(env, b) {
     const n = +b.daily_max > 0 ? Math.min(1000, Math.floor(+b.daily_max)) : PROFILE_LIMIT;
     const r = await env.DB.prepare('UPDATE senders SET daily_max = ? WHERE archived = 0 AND id IN (SELECT value FROM json_each(?)) RETURNING id').bind(n, list).all();
     return json({ ok: true, updated: r.results.length });
+  }
+  if (b.action === 'edit') {   // only the profiles that differ are written
+    const d = sharedDetails(b.set || {});
+    const r = await env.DB.prepare(`UPDATE senders SET ${d.set} WHERE archived = 0 AND id IN (SELECT value FROM json_each(?)) AND (${Object.keys(d.v).map(k => `${k} IS NOT ?`).join(' OR ')}) RETURNING id`).bind(...d.vals, list, ...d.vals).all();
+    return json({ ok: true, updated: r.results.length, set: d.v });
   }
   if (b.action === 'remove') {
     const r = await removeSenders(env, ids);
@@ -356,24 +366,24 @@ export async function saveAvatar(env, b, id) {
   const ne = senderErrors({ first_name, last_name: last_name || '-', email: 'x@example.com', phone: '(512) 555-0142' });
   if (ne.first_name) throw new HttpError(400, ne.first_name);
   const cur = id ? await env.DB.prepare('SELECT * FROM avatars WHERE id = ?').bind(id).first() : null;
-  if (id && !cur) throw new HttpError(404, 'Avatar not found.');
+  if (id && !cur) throw new HttpError(404, 'Person not found.');
   const bid = cur ? cur.business_id : await businessId(env, b.business_id);
-  if (!bid) throw new HttpError(400, 'Pick the business this avatar sends for.');
+  if (!bid) throw new HttpError(400, 'Pick the business this person sends for.');
   if (await env.DB.prepare('SELECT 1 FROM avatars WHERE business_id = ? AND lower(first_name) = lower(?) AND lower(last_name) = lower(?) AND id != ?').bind(bid, first_name, last_name, id || 0).first())
-    throw new HttpError(409, `This business already has an avatar called ${`${first_name} ${last_name}`.trim()}.`);
+    throw new HttpError(409, `This business already has a person called ${`${first_name} ${last_name}`.trim()}.`);
   const list = avatarEmails(b.emails);
-  if (!cur && !list.length) throw new HttpError(400, 'Add at least one email for this avatar.');
+  if (!cur && !list.length) throw new HttpError(400, 'Add at least one email for this person.');
   const [profs, avs] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM senders WHERE business_id = ? AND archived = 0 ORDER BY id').bind(bid),
     env.DB.prepare('SELECT id, first_name, last_name FROM avatars WHERE business_id = ?').bind(bid),
   ]);
   const byEmail = new Map(profs.results.map(p => [String(p.email).toLowerCase(), p]));
-  const avName = aid => { const a = avs.results.find(x => x.id === aid); return a ? `${a.first_name} ${a.last_name}`.trim() : 'another avatar'; };
+  const avName = aid => { const a = avs.results.find(x => x.id === aid); return a ? `${a.first_name} ${a.last_name}`.trim() : 'another person'; };
   const join = [], add = [];
   for (const e of list) {
     const p = byEmail.get(e.email);
     if (!p) {
-      if (!e.first_name && !last_name) throw new HttpError(400, `${e.email} has no name. Give the avatar a last name, or put a full name after the email.`);
+      if (!e.first_name && !last_name) throw new HttpError(400, `${e.email} has no name. Give the person a last name, or put a full name after the email.`);
       add.push([e.email, e.first_name || first_name, e.last_name || last_name]);
     } else if (p.avatar_id && p.avatar_id !== id && avs.results.some(x => x.id === p.avatar_id)) throw new HttpError(409, `${e.email} already belongs to ${avName(p.avatar_id)}. Remove it there first.`);
     else if (p.avatar_id !== id || !id || e.first_name) join.push([p.id, e.first_name || first_name, e.last_name || p.last_name]);
@@ -386,7 +396,7 @@ export async function saveAvatar(env, b, id) {
   if (add.length && normPhone(phone).error) throw new HttpError(400, 'Add a phone number for the new emails. Forms require one.');
   if (add.length) phone = normPhone(phone).value;
   const t = now(), nm = `${first_name} ${last_name}`.trim();
-  const dupe = e => { if (/UNIQUE/i.test(String(e?.message))) throw new HttpError(409, `This business already has an avatar called ${nm}.`); throw e; };
+  const dupe = e => { if (/UNIQUE/i.test(String(e?.message))) throw new HttpError(409, `This business already has a person called ${nm}.`); throw e; };
   let aid = id;
   if (!cur) {
     try { aid = (await env.DB.prepare('INSERT INTO avatars (business_id, first_name, last_name, position, created_at) VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM avatars WHERE business_id = ?), ?) RETURNING id').bind(bid, first_name, last_name, bid, t).first()).id; }
@@ -414,7 +424,7 @@ export async function saveAvatar(env, b, id) {
 /** Delete an avatar. Its emails stay as profiles of the business (with the same name), or are removed with it when
  *  opts.profiles = 'remove', which waits while an active campaign sends as one of them. */
 export async function deleteAvatar(env, id, opts = {}) {
-  if (!(await env.DB.prepare('SELECT 1 FROM avatars WHERE id = ?').bind(id).first())) throw new HttpError(404, 'Avatar not found.');
+  if (!(await env.DB.prepare('SELECT 1 FROM avatars WHERE id = ?').bind(id).first())) throw new HttpError(404, 'Person not found.');
   const profs = (await env.DB.prepare('SELECT id FROM senders WHERE avatar_id = ? AND archived = 0').bind(id).all()).results.map(r => r.id);
   if (opts.profiles === 'remove' && profs.length) {
     const busy = await busySenders(env), using = new Set(profs.flatMap(p => [...(busy.get(p) || [])]));
@@ -441,8 +451,8 @@ export async function saveSender(env, b, id) {
   const ask = b.avatar_id !== undefined ? +b.avatar_id || null : null;
   const keep = b.avatar_id === undefined && id ? (await env.DB.prepare('SELECT avatar_id FROM senders WHERE id = ?').bind(id).first())?.avatar_id || null : null;
   let av = ask || keep ? await env.DB.prepare('SELECT * FROM avatars WHERE id = ?').bind(ask || keep).first() : null;
-  if (ask && !av) throw new HttpError(400, 'That avatar no longer exists.');
-  if (av && av.business_id !== v.business_id) { if (ask) throw new HttpError(400, 'That avatar belongs to another business.'); av = null; }
+  if (ask && !av) throw new HttpError(400, 'That person no longer exists.');
+  if (av && av.business_id !== v.business_id) { if (ask) throw new HttpError(400, 'That person belongs to another business.'); av = null; }
   v.avatar_id = av ? av.id : null;
   // Checked the same way as in the app; phone and email are saved in one clean format.
   const e = senderErrors(v);

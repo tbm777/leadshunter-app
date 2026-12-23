@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { d1 } from './helpers/d1.mjs';
-import { saveAvatar, deleteAvatar, saveSender, avatarEmails, outreachOverview, deleteBusiness, saveCampaign } from '../src/outreach.js';
+import { saveAvatar, deleteAvatar, saveSender, avatarEmails, outreachOverview, deleteBusiness, saveCampaign, bulkSenders } from '../src/outreach.js';
 import { personalize } from '../public/shared/personalize.js';
 import { parseEmailList, normPhone } from '../public/shared/senders.js';
 
@@ -52,7 +52,7 @@ test('a bad email, a missing name or a clash saves nothing and says why', async 
   assert.equal(db.prepare('SELECT COUNT(*) n FROM avatars').get().n, 0);
   assert.equal(rows(db).length, 2);
   const a = (await body(saveAvatar(env, { business_id: 5, first_name: 'James', last_name: 'Carter', emails: ['james@adaptify.tech'] }))).avatar;
-  await assert.rejects(saveAvatar(env, { business_id: 5, first_name: 'james', last_name: 'carter', emails: ['x@adaptify.tech'] }), /already has an avatar/);
+  await assert.rejects(saveAvatar(env, { business_id: 5, first_name: 'james', last_name: 'carter', emails: ['x@adaptify.tech'] }), /already has a person/);
   await assert.rejects(saveAvatar(env, { business_id: 5, first_name: 'Jessica', last_name: 'Hayes', emails: ['james@adaptify.tech'] }), /already belongs to James Carter/);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM avatars').get().n, 1);
   assert.equal(rows(db).filter(s => s.avatar_id === a.id).length, 1);
@@ -245,7 +245,7 @@ test('two avatars of the same name can never exist in one business', async () =>
   await saveAvatar(env, { business_id: 5, first_name: 'Jessica', last_name: 'Hayes', emails: ['jess@adaptify.tech'] });
   assert.throws(() => db.exec("INSERT INTO avatars (business_id, first_name, last_name, created_at) VALUES (5, 'JESSICA', 'hayes', 0)"), /UNIQUE/);
   const b = (await body(saveAvatar(env, { business_id: 5, first_name: 'Lisa', last_name: 'Grant', emails: ['lis@adaptify.tech'] }))).avatar;
-  await assert.rejects(saveAvatar(env, { first_name: 'Jessica', last_name: 'Hayes', emails: [] }, b.id), /already has an avatar/);
+  await assert.rejects(saveAvatar(env, { first_name: 'Jessica', last_name: 'Hayes', emails: [] }, b.id), /already has a person/);
   // Another business can use the name.
   await saveAvatar(env, { business_id: 6, first_name: 'Jessica', last_name: 'Hayes', emails: ['jess@other.co'] });
   assert.equal(db.prepare('SELECT COUNT(*) n FROM avatars').get().n, 3);
@@ -342,4 +342,19 @@ test('the Homepros10 migration adds the business and Ben, Jake and Julia with 17
   assert.equal(rows(db).length, before + 51);   // nothing else touched
   const o = await body(outreachOverview(env));
   assert.equal(o.avatars.filter(a => a.business_id === biz[0].id).length, 3);
+});
+
+test('details shared by a person’s emails change in one go: only the profiles that differ are written, bad values change nothing', async () => {
+  const { db, env } = d1();
+  const all = db.prepare('SELECT id FROM senders WHERE archived = 0 ORDER BY id LIMIT 4').all().map(r => r.id), ids = all.slice(0, 3);
+  assert.equal(ids.length, 3);
+  const edit = async (set, list = ids) => JSON.parse(await (await bulkSenders(env, { ids: list, action: 'edit', set })).text());
+  const r = await edit({ phone: '512 848 2210', daily_max: 25 });
+  assert.equal(r.updated, 3); assert.deepEqual(r.set, { phone: '(512) 848-2210', daily_max: 25 });
+  assert.deepEqual(db.prepare('SELECT DISTINCT phone, daily_max FROM senders WHERE id IN (?, ?, ?)').all(...ids).map(x => ({ ...x })), [{ phone: '(512) 848-2210', daily_max: 25 }]);
+  assert.notEqual(db.prepare('SELECT phone FROM senders WHERE id = ?').get(all[3]).phone, '(512) 848-2210');
+  assert.equal((await edit({ phone: '(512) 848-2210', daily_max: 25 })).updated, 0);   // nothing differs: nothing written
+  db.prepare('UPDATE senders SET daily_max = 9 WHERE id = ?').run(ids[0]);
+  assert.equal((await edit({ daily_max: 25 })).updated, 1);
+  await assert.rejects(edit({ phone: '12' })); await assert.rejects(edit({ email: 'x@y.co' }), /Nothing to change/);
 });
