@@ -18,7 +18,7 @@ const daysBetween = (a, b) => Math.round((Date.parse(b + 'T12:00:00Z') - Date.pa
 export const mondayOf = day => addDays(day, -((new Date(day + 'T12:00:00Z').getUTCDay() + 6) % 7));
 
 const cleanWeek = w => ({ goal: str(w.goal, 160), hands: int(w.hands, 0, 9999, DEFAULT_HANDS), hit: w.hit ? 1 : 0, won: str(w.won, 3000), notes: str(w.notes, 3000), need: str(w.need, 3000), closed: w.closed ? 1 : 0, at: int(w.at, 0, 9e15, 0) });
-const cleanEntry = e => ({ id: e.id, w: int(e.w, 0, MAX_WEEKS - 1, 0), k: e.k === 'customer' ? 'customer' : 'hand', amt: e.k === 'customer' ? int(e.amt, 0, 1e9, 0) : 0, t: int(e.t, 0, 9e15, 0), off: e.off ? 1 : 0, at: int(e.at, 0, 9e15, 0) });
+const cleanEntry = e => ({ id: e.id, w: int(e.w, 0, MAX_WEEKS - 1, 0), k: e.k === 'customer' ? 'customer' : 'hand', n: e.k === 'customer' ? 1 : int(e.n, 1, 999, 1), amt: e.k === 'customer' ? int(e.amt, 0, 1e9, 0) : 0, t: int(e.t, 0, 9e15, 0), off: e.off ? 1 : 0, at: int(e.at, 0, 9e15, 0) });
 /** Only what the app knows, within sane sizes. */
 export function clean(doc) {
   const out = [];
@@ -62,7 +62,7 @@ export function saveSprint(doc, { id, start, weeks, first, target, details, goal
   return merge({ sprints: [...doc.sprints.filter(x => x.id !== s.id), s] }, null);
 }
 export const saveWeek = (doc, id, i, patch, now = Date.now()) => merge(edit(doc, id, s => ({ ...s, wk: { ...s.wk, [i]: { ...s.wk[i], ...patch, at: stamp(s.wk[i], now) } } })), null);
-export const addEntry = (doc, id, i, k, amt = 0, now = Date.now()) => merge(edit(doc, id, s => ({ ...s, log: [...s.log, { id: newId(), w: i, k, amt, t: now, at: now }] })), null);
+export const addEntry = (doc, id, i, k, amt = 0, now = Date.now(), n = 1) => merge(edit(doc, id, s => ({ ...s, log: [...s.log, { id: newId(), w: i, k, n, amt, t: now, at: now }] })), null);
 export const removeEntry = (doc, id, eid, now = Date.now()) => merge(edit(doc, id, s => ({ ...s, log: s.log.map(e => (e.id === eid ? { ...e, off: 1, at: stamp(e, now) } : e)) })), null);
 
 /** Everything the page shows about one sprint, on Pacific day `today` (YYYY-MM-DD). */
@@ -76,7 +76,7 @@ export function sprintView(s, today) {
     if (e.off) continue;
     const w = weeks[Math.min(e.w, s.weeks - 1)];   // a sprint made shorter keeps what came in
     w.log.push(e);
-    if (e.k === 'customer') { w.customers++; w.money += e.amt; money += e.amt; } else w.got++;
+    if (e.k === 'customer') { w.customers++; w.money += e.amt; money += e.amt; } else w.got += e.n;
   }
   // This week: by the calendar, or the next one once a week was closed early.
   const lastClosed = weeks.reduce((n, w) => (w.closed ? w.i : n), -1);

@@ -54,6 +54,13 @@ test('dates across a year and daylight saving', () => {
   assert.equal(view(base(), '2030-03-11').left, 7);   // the Monday after clocks change
 });
 
+test('several people counted at once are one entry, and can be taken back together', () => {
+  const d = addEntry(addEntry(base(), 'sprint1', 0, 'hand', 0, T, 8), 'sprint1', 0, 'hand', 0, T + 1), eight = d.sprints[0].log.find(e => e.n === 8);
+  assert.equal(view(merge(d, d)).week.got, 9);
+  assert.equal(view(removeEntry(d, 'sprint1', eight.id, T + 2)).week.got, 1);
+  assert.equal(clean({ sprints: [{ id: 'abcd', start: START, log: [{ id: 'eeee', k: 'hand', n: -4 }] }] }).sprints[0].log[0].n, 1);
+});
+
 test('rubbish is left out', () => {
   assert.deepEqual(clean(null), { sprints: [] });
   assert.deepEqual(clean({ sprints: [null, 5, { id: '<b>', start: START }, { id: 'abcd', start: '2030-02-31' }] }), { sprints: [] });

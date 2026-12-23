@@ -45,8 +45,14 @@ export async function sprintSignOut() { load(); await push(); if (!S.dirty) { tr
 const view = () => sprintView(load().doc.sprints.at(-1), today());
 const bar = (n, of) => `<div class="sn-bar" aria-hidden="true"><i style="width:${of > 0 ? Math.min(100, n / of * 100).toFixed(1) : 0}%"></i></div>`;
 const HAND = '<path class="f" stroke="none" d="M6 14V6a2 2 0 0 1 4 0V4a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L6 14z"/><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>';
-/** One hand for each person needed this week, green once they showed interest. Past 60 a bar is easier to read. */
-const hands = (got, of, pop) => !of ? '' : of > 60 ? bar(got, of) : `<div class="sn-hands" aria-hidden="true">${Array.from({ length: of }, (_, i) => `<svg class="${i < got ? 'on' : ''}${pop && i === got - 1 ? ' pop' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${HAND}</svg>`).join('')}</div>`;
+/** A small crowd of solid hands: rows of them fan out behind one in front, smaller and lighter towards the back. */
+const FINGERS = 'M7.7 13V5.6M11.5 13V3.6M15.3 13V4.2M19.1 13V6.6', THUMB = 'M8.6 18.4 3.6 13.6', PALM = 'M6 12.4h14.8v3.4a6.2 6.2 0 0 1-6.2 6.2h-1.4a7.2 7.2 0 0 1-7.2-7.2z';
+const one = (x, y, size, turn, fill) => { const draw = (c, more) => `<path d="${FINGERS}" stroke="${c}" stroke-width="${2.9 + more}"/><path d="${THUMB}" stroke="${c}" stroke-width="${3.2 + more}"/><path d="${PALM}" fill="${c}" stroke="${c}" stroke-width="${more || 0.2}"/>`;
+  return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${turn.toFixed(1)}) scale(${(size / 24).toFixed(3)}) translate(-13 -22)" fill="none" stroke-linecap="round" stroke-linejoin="round">${draw('var(--surface)', 2.6)}${draw(fill, 0)}</g>`; };
+const fan = (n, rx, ry, spread, size, shade, base) => Array.from({ length: n }, (_, i) => { const t = i / (n - 1) * 2 - 1, r = t * spread * Math.PI / 180; return one(60 + Math.sin(r) * rx, base - Math.cos(r) * ry, size, t * spread * 0.42, `color-mix(in srgb,var(--accent) ${shade}%,var(--surface))`); }).join('');
+const CROWD = `<svg class="sn-crowd" viewBox="5 0 112 72" aria-hidden="true">${fan(9, 55, 52, 66, 12, 24, 67)}${fan(6, 45, 36, 62, 17, 40, 67)}${fan(4, 34, 18, 66, 23, 62, 70)}${one(60, 70, 34, 0, 'var(--accent)')}</svg>`;
+/** One hand for each person needed this week, green once they showed interest. Past 40: the crowd and a bar, for any number. */
+const hands = (got, of, fresh = 0) => !of ? '' : of > 40 ? `<div class="sn-many">${CROWD}${bar(got, of)}</div>` : `<div class="sn-hands" aria-hidden="true">${Array.from({ length: of }, (_, i) => `<svg class="${i < got ? 'on' : ''}${i < got && i >= got - fresh ? ' pop' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${HAND}</svg>`).join('')}</div>`;
 function weekCell(w, v) {
   const past = w.closed || w.i < v.cur, on = !v.done && w.i === v.cur;
   return `<button class="sn-wk ${on ? 'on' : past ? 'past' : ''}" data-sn="week" data-i="${w.i}"${on ? ' aria-current="step"' : ''}><span>Week ${w.n}${w.hit ? A.ic('check', 14) : ''}</span>
@@ -129,7 +135,7 @@ function planSave() {
 let W = null;   // the open week: { id, i, ro }
 function entries(w) {
   if (!w.log.length) return '';
-  return `<details class="sn-log"><summary>Fix a wrong count</summary>${w.log.slice().reverse().map(e => `<div><span>${e.k === 'customer' ? `Customer, ${usd(e.amt)}` : 'Interested'}</span><small>${A.whenPT(e.t)}</small><button class="linkbtn" data-sn="undo" data-e="${e.id}">Remove</button></div>`).join('')}</details>`;
+  return `<details class="sn-log"><summary>Fix a wrong count</summary>${w.log.slice().reverse().map(e => `<div><span>${e.k === 'customer' ? `Customer, ${usd(e.amt)}` : `${A.fmt(e.n)} interested`}</span><small>${A.whenPT(e.t)}</small><button class="linkbtn" data-sn="undo" data-e="${e.id}">Remove</button></div>`).join('')}</details>`;
 }
 const figures = w => `<div class="sn-fig" id="sn-fig"><div><b class="num">${A.fmt(w.got)}</b><span>interested</span></div><div><b class="num">${A.fmt(w.customers)}</b><span>customer${w.customers === 1 ? '' : 's'}</span></div><div><b class="num">${usd(w.money)}</b><span>earned</span></div></div>`;
 function week(i, id) {
@@ -165,7 +171,7 @@ function ask(kind) {
   C = { kind, i: v.cur, id: v.id, word: WORDS[kind], n: 0, done: false }; const c = kind === 'customer';
   dialog(c ? 'Customer landed' : 'Someone is interested', `<button class="btn ghost sm sn-x" data-act="close" aria-label="Close">${A.ic('x')}</button><div class="sn-c" id="sn-c">
     <h2>${c ? 'You landed a customer' : 'Someone raised their hand'}</h2>
-    ${c ? '<div class="field"><label for="sn-amt">What are they paying?</label><div class="sn-usd"><span aria-hidden="true">$</span><input class="input big" id="sn-amt" inputmode="numeric" autocomplete="off"></div></div>' : ''}
+    ${c ? '<div class="field"><label for="sn-amt">What are they paying?</label><div class="sn-usd"><span aria-hidden="true">$</span><input class="input big" id="sn-amt" inputmode="numeric" autocomplete="off"></div></div>' : '<div class="sn-count"><label for="sn-count">How many?</label><input class="input" id="sn-count" type="number" inputmode="numeric" min="1" max="999" value="1"></div>'}
     <div class="sn-type"><label for="sn-word">Type ${C.word} to count ${c ? 'it' : 'them'}</label><div class="sn-tiles" id="sn-tiles"><input id="sn-word" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12">${[...C.word].map(l => `<i aria-hidden="true">${l}</i>`).join('')}</div></div>
     <span class="sn-err" id="sn-err" role="alert"></span></div>`, 'sn-cm');
   $(c ? '#sn-amt' : '#sn-word').focus();
@@ -174,18 +180,18 @@ function typed(inp) {
   if (!C || C.done) return;
   const t = inp.value.toUpperCase().replace(/[^A-Z]/g, ''); let n = 0; while (n < C.word.length && t[n] === C.word[n]) n++;
   const box = $('#sn-tiles');
-  if (n && $('#sn-err').textContent && (C.kind === 'hand' || num('#sn-amt'))) err('');
+  if (n && $('#sn-err').textContent && num(C.kind === 'hand' ? '#sn-count' : '#sn-amt')) err('');
   if (t.length > n) { inp.value = C.word.slice(0, n); box.classList.remove('no'); void box.offsetWidth; box.classList.add('no'); }
   C.n = n; box.querySelectorAll('i').forEach((el, i) => el.classList.toggle('on', i < n));
   if (n === C.word.length) count();
 }
 function count() {
-  const c = C.kind === 'customer', amt = c ? num('#sn-amt') : 0;
-  if (c && !amt) { $('#sn-word').value = ''; C.n = 0; $('#sn-tiles').querySelectorAll('i').forEach(el => el.classList.remove('on')); return err('Add the amount first, then type the word.', '#sn-amt'); }
-  C.done = true; change(d => addEntry(d, C.id, C.i, C.kind, amt));
+  const c = C.kind === 'customer', amt = c ? num('#sn-amt') : 0, n = c ? 1 : num('#sn-count');
+  if (c ? !amt : !(n >= 1 && n <= 999)) { $('#sn-word').value = ''; C.n = 0; $('#sn-tiles').querySelectorAll('i').forEach(el => el.classList.remove('on')); return c ? err('Add the amount first, then type the word.', '#sn-amt') : err('Add a number from 1 to 999, then type the word.', '#sn-count'); }
+  C.done = true; change(d => addEntry(d, C.id, C.i, C.kind, amt, Date.now(), n));
   const v = view(), w = v.week;
   $('#sn-c').innerHTML = `<div class="sn-tiles won" aria-hidden="true">${[...C.word].map((l, i) => `<i class="on" style="--i:${i}">${l}</i>`).join('')}${c ? `<em>${Array.from({ length: 16 }, (_, i) => `<s style="--a:${i * 22.5}deg;--d:${70 + (i * 37) % 60}px"></s>`).join('')}</em>` : ''}</div>
-    <div role="status"><div class="sn-big num">${c ? usd(v.money) : A.fmt(w.got)} <small>of ${c ? usd(v.target) : `${A.fmt(w.hands)} interested`}</small></div>${c ? bar(v.money, v.target) : hands(w.got, w.hands, true)}
+    <div role="status"><div class="sn-big num">${c ? usd(v.money) : A.fmt(w.got)} <small>of ${c ? usd(v.target) : `${A.fmt(w.hands)} interested`}</small></div>${c ? bar(v.money, v.target) : hands(w.got, w.hands, n)}
     <p>${c ? (v.reached ? 'You hit the target.' : `${usd(v.target - v.money)} to go.`) : v.toGo ? `${A.fmt(v.toGo)} to go this week.` : 'Everyone you needed this week is in.'}</p></div>
     <div class="sn-act"><button class="btn" data-sn="${C.kind}">Add another</button><button class="btn primary" data-act="close" id="sn-ok">Done</button></div>`;
   $('#sn-ok').focus();
@@ -205,7 +211,7 @@ export function installSprint(ctx) {
     else if (k === 'undo') { change(d => removeEntry(d, W.id, b.dataset.e)); const w = sprintView(S.doc.sprints.find(s => s.id === W.id), today()).weeks[W.i]; $('#sn-fig').outerHTML = figures(w); $('#sn-logw').innerHTML = entries(w).replace('<details', '<details open'); }
   });
   document.addEventListener('input', e => { if (e.target.id === 'sn-word') typed(e.target); else if (e.target.id === 'sn-weeks' || e.target.id === 'sn-first') { if (num('#' + e.target.id)) goals(); } });
-  document.addEventListener('keydown', e => { if (e.key !== 'Enter') return; if (e.target.id === 'sn-amt') { e.preventDefault(); $('#sn-word').focus(); } });
+  document.addEventListener('keydown', e => { if (e.key !== 'Enter') return; if (e.target.id === 'sn-amt' || e.target.id === 'sn-count') { e.preventDefault(); $('#sn-word').focus(); } });
   window.addEventListener('online', () => push());
   window.addEventListener('storage', e => { if (e.key === KEY && e.newValue) { load(); draw(); } });
 }
