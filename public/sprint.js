@@ -104,8 +104,8 @@ function plan(fresh) {
   }
   dialog(P.id ? 'Edit sprint' : 'Plan a sprint', `${top(P.id ? 'Edit sprint' : 'Plan a sprint', 'One target, and a goal for each week. You can change all of it later.')}
     <div class="card-b sn-form"><div class="field"><label for="sn-target">Main target</label><div class="sn-usd"><span aria-hidden="true">$</span><input class="input big" id="sn-target" inputmode="numeric" autocomplete="off" value="${P.target === '' ? '' : A.fmt(P.target)}"></div></div>
-      <div class="sn-3"><div class="field"><label for="sn-weeks">Weeks</label><input class="input" id="sn-weeks" type="number" min="1" max="12" value="${P.weeks}"></div>
-        <div class="field"><label for="sn-first">First week is number</label><input class="input" id="sn-first" type="number" min="1" max="999" value="${P.first}"></div>
+      <div class="sn-3"><div class="field"><label for="sn-weeks">Length</label><div class="sn-in"><input class="input" id="sn-weeks" type="number" min="1" max="12" value="${P.weeks}" aria-label="Length in weeks"><span class="end" aria-hidden="true">weeks</span></div></div>
+        <div class="field"><label for="sn-first">First week</label><div class="sn-in"><span aria-hidden="true">Week</span><input class="input wk" id="sn-first" type="number" min="1" max="999" value="${P.first}" aria-label="First week number"></div></div>
         <div class="field"><label for="sn-start">Starts on</label><input class="input" id="sn-start" type="date" value="${P.start}"></div></div>
       <div class="sn-goals" id="sn-goals"></div>
       <div class="field"><label for="sn-details">Details (optional)</label><textarea class="input" id="sn-details" rows="2" maxlength="1000">${esc(P.details)}</textarea></div></div>
