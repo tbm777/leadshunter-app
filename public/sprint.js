@@ -47,10 +47,21 @@ const bar = (n, of) => `<div class="sn-bar" aria-hidden="true"><i style="width:$
 const HAND = '<path class="f" stroke="none" d="M6 14V6a2 2 0 0 1 4 0V4a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L6 14z"/><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>';
 /** A small crowd of solid hands: rows of them fan out behind one in front, smaller and lighter towards the back. */
 const FINGERS = 'M7.7 13V5.6M11.5 13V3.6M15.3 13V4.2M19.1 13V6.6', THUMB = 'M8.6 18.4 3.6 13.6', PALM = 'M6 12.4h14.8v3.4a6.2 6.2 0 0 1-6.2 6.2h-1.4a7.2 7.2 0 0 1-7.2-7.2z';
-const one = (x, y, size, turn, fill) => { const draw = (c, more) => `<path d="${FINGERS}" stroke="${c}" stroke-width="${2.9 + more}"/><path d="${THUMB}" stroke="${c}" stroke-width="${3.2 + more}"/><path d="${PALM}" fill="${c}" stroke="${c}" stroke-width="${more || 0.2}"/>`;
+const one = (x, y, size, turn, fill, arm) => { const draw = (c, more) => `${arm ? `<path d="M13.2 17V${arm}" stroke="${c}" stroke-width="${8.6 + more}"/>` : ''}<path d="${FINGERS}" stroke="${c}" stroke-width="${2.9 + more}"/><path d="${THUMB}" stroke="${c}" stroke-width="${3.2 + more}"/><path d="${PALM}" fill="${c}" stroke="${c}" stroke-width="${more || 0.2}"/>`;
   return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${turn.toFixed(1)}) scale(${(size / 24).toFixed(3)}) translate(-13 -22)" fill="none" stroke-linecap="round" stroke-linejoin="round">${draw('var(--surface)', 2.6)}${draw(fill, 0)}</g>`; };
 const fan = (n, rx, ry, spread, size, shade, base) => Array.from({ length: n }, (_, i) => { const t = i / (n - 1) * 2 - 1, r = t * spread * Math.PI / 180; return one(60 + Math.sin(r) * rx, base - Math.cos(r) * ry, size, t * spread * 0.42, `color-mix(in srgb,var(--accent) ${shade}%,var(--surface))`); }).join('');
 const CROWD = `<svg class="sn-crowd" viewBox="5 0 112 72" aria-hidden="true">${fan(9, 55, 52, 66, 12, 24, 67)}${fan(6, 45, 36, 62, 17, 40, 67)}${fan(4, 34, 18, 66, 23, 62, 70)}${one(60, 70, 34, 0, 'var(--accent)')}</svg>`;
+/** The picture at the top of a dialog: arms going up one after another. Drawn 560 wide, cut at the sides on a narrow screen. */
+const up = (i, inner, cls = '') => `<g class="up ${cls}" style="--i:${i}"><g>${inner}</g></g>`;
+const tint = p => `color-mix(in srgb,var(--accent) ${p}%,var(--surface))`;
+const row = (xs, y, size, p, from) => xs.map(([x, dy, turn], i) => up(from + (i * 5) % xs.length, one(x, y + dy, size, turn, tint(p), 110))).join('');
+const art = inner => `<div class="sn-art" aria-hidden="true"><svg viewBox="0 0 560 120" preserveAspectRatio="xMidYMax slice">${inner}</svg></div>`;
+const FAR = [[16, 4, -6], [58, -4, 5], [100, 3, -4], [141, -6, 6], [184, 1, -5], [228, -8, 3], [332, -8, -3], [376, 1, 5], [419, -6, -6], [460, 3, 4], [502, -4, -5], [544, 4, 6]], BACK = row(FAR, 66, 24, 24, 0);
+const ART = {
+  plan: art(BACK + row([[36, 4, -8], [96, -4, 5], [158, 2, -6], [218, -7, 4], [342, -7, -4], [402, 2, 6], [464, -4, -5], [524, 4, 8]], 92, 34, 50, 3) + row([[66, 5, -7], [132, -3, 5], [204, 3, -5], [356, 3, 5], [428, -3, -5], [494, 5, 7]], 116, 42, 78, 6) + up(10, one(280, 108, 60, 0, 'var(--accent)', 60), 'wave')),
+  hand: art(BACK + row([[92, 4, -7], [152, -3, 5], [212, 3, -6], [348, 3, 6], [408, -3, -5], [468, 4, 7]], 98, 34, 50, 3) + up(8, one(280, 104, 66, 0, 'var(--accent)', 60), 'wave')),
+  customer: art(row(FAR.filter(([x]) => Math.abs(x - 280) > 70), 66, 24, 24, 0) + up(4, one(252, 92, 66, 24, tint(72), 90), 'five l') + up(4, `<g transform="translate(560 0) scale(-1 1)">${one(252, 92, 66, 24, 'var(--accent)', 90)}</g>`, 'five r') + `<g class="ray" fill="none" stroke="var(--star)" stroke-width="4" stroke-linecap="round"><path d="M280 20V8M252 24l-6-10M308 24l6-10M228 38l-10-6M332 38l10-6"/></g>`),
+};
 /** One hand for each person needed this week, green once they showed interest. Past 40: the crowd and a bar, for any number. */
 const hands = (got, of, fresh = 0) => !of ? '' : of > 40 ? `<div class="sn-many">${CROWD}${bar(got, of)}</div>` : `<div class="sn-hands" aria-hidden="true">${Array.from({ length: of }, (_, i) => `<svg class="${i < got ? 'on' : ''}${i < got && i >= got - fresh ? ' pop' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${HAND}</svg>`).join('')}</div>`;
 function weekCell(w, v) {
@@ -87,7 +98,7 @@ export function draw() {
 }
 
 /* ---- dialogs. A click beside a form never closes it, so nothing written is lost by accident. */
-const dialog = (label, inner, cls = '') => { $('#overlay').innerHTML = `<div class="scrim modal-scrim"><div class="modal sn-m ${cls}" role="dialog" aria-modal="true" aria-label="${label}">${inner}</div></div>`; };
+const dialog = (label, inner, cls = '') => { $('#overlay').innerHTML = `<div class="scrim modal-scrim sn-scrim"><div class="modal sn-m ${cls}" role="dialog" aria-modal="true" aria-label="${label}">${inner}</div></div>`; };
 const top = (h, p) => `<div class="card-h"><div><h2>${h}</h2>${p ? `<p>${p}</p>` : ''}</div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>`;
 const foot = inner => `<div class="card-h sn-f"><span class="sn-err" id="sn-err" role="alert"></span>${inner}</div>`;
 const err = (m, id) => { const e = $('#sn-err'); if (e) e.textContent = m; if (id) $(id)?.focus(); };
@@ -102,7 +113,7 @@ function plan(fresh) {
     const next = last && addDays(last.start, last.weeks * 7), mon = mondayOf(today());
     P = { id: null, start: next && next > mon ? next : mon, weeks: last?.weeks || 3, first: last ? last.first + last.weeks : 1, target: last?.target || '', details: '', goals: [], after: last?.start };
   }
-  dialog(P.id ? 'Edit sprint' : 'Plan a sprint', `${top(P.id ? 'Edit sprint' : 'Plan a sprint', 'One target, and a goal for each week. You can change all of it later.')}
+  dialog(P.id ? 'Edit sprint' : 'Plan a sprint', `${ART.plan}${top(P.id ? 'Edit sprint' : 'Plan a sprint', 'One target, and a goal for each week. You can change all of it later.')}
     <div class="card-b sn-form"><div class="field"><label for="sn-target">Main target</label><div class="sn-usd"><span aria-hidden="true">$</span><input class="input big" id="sn-target" inputmode="numeric" autocomplete="off" value="${P.target === '' ? '' : A.fmt(P.target)}"></div></div>
       <div class="sn-3"><div class="field"><label for="sn-weeks">Length</label><div class="sn-in"><input class="input" id="sn-weeks" type="number" min="1" max="12" value="${P.weeks}" aria-label="Length in weeks"><span class="end" aria-hidden="true">weeks</span></div></div>
         <div class="field"><label for="sn-first">First week</label><div class="sn-in"><span aria-hidden="true">Week</span><input class="input wk" id="sn-first" type="number" min="1" max="999" value="${P.first}" aria-label="First week number"></div></div>
@@ -169,7 +180,7 @@ let C = null;
 function ask(kind) {
   const v = view(); if (!v) return;
   C = { kind, i: v.cur, id: v.id, word: WORDS[kind], n: 0, done: false }; const c = kind === 'customer';
-  dialog(c ? 'Customer landed' : 'Someone is interested', `<button class="btn ghost sm sn-x" data-act="close" aria-label="Close">${A.ic('x')}</button><div class="sn-c" id="sn-c">
+  dialog(c ? 'Customer landed' : 'Someone is interested', `<button class="btn ghost sm sn-x" data-act="close" aria-label="Close">${A.ic('x')}</button>${ART[kind]}<div class="sn-c" id="sn-c">
     <h2>${c ? 'You landed a customer' : 'Someone raised their hand'}</h2>
     ${c ? '<div class="field"><label for="sn-amt">What are they paying?</label><div class="sn-usd"><span aria-hidden="true">$</span><input class="input big" id="sn-amt" inputmode="numeric" autocomplete="off"></div></div>' : '<div class="sn-count"><label for="sn-count">How many?</label><input class="input" id="sn-count" type="number" inputmode="numeric" min="1" max="999" value="1"></div>'}
     <div class="sn-type"><label for="sn-word">Type ${C.word} to count ${c ? 'it' : 'them'}</label><div class="sn-tiles" id="sn-tiles"><input id="sn-word" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12">${[...C.word].map(l => `<i aria-hidden="true">${l}</i>`).join('')}</div></div>
