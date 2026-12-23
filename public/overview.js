@@ -3,6 +3,7 @@
 // other pages exactly and adds no database writes; the Campaigns data is refreshed every 5 minutes while you're here.
 import { overviewStats, compact } from './shared/overview.js';
 import { ptClock } from './shared/deck.js';
+import { isCleared, clearIt } from './shared/cleared.js';
 import { sprintCard, draw as drawSprint } from './sprint.js';
 
 let A, OS = () => ({}), timer = null, lastLoad = 0;
@@ -44,20 +45,45 @@ function todayStrip(s) {
     ${cell('#manual', 'Need you', s.campaigns ? n(s.manual) : n(null), s.manual ? '<em class="btn sm">Open queue</em>' : small('queue is clear'), s.manual ? 'hot' : '')}
   </section>`;
 }
-/** What to do next, most urgent first, as tiles (the Manual queue is in the strip above). Nothing to do: one quiet line. */
-function nextUp(s, o) {
-  if (!o.loaded) return '';
-  const items = [];   // [kind, icon, title, detail, link, action]
-  for (const a of (o.alerts || [])) if (a.href !== '#manual') items.push([a.level === 'bad' ? 'bad' : 'warn', 'alert', a.text, '', a.href || '#campaigns', 'Take a look']);
+/* ---- The bell: what to look at, most urgent first (the Manual queue has its own number above). */
+const BELL = { open: false, html: '' };
+function news() {
+  const o = OS(), out = [];   // { k: key, hot: a problem (counted on the bell), i: icon, t: title, d: detail, href, act }
+  if (!o.loaded) return out;
+  const say = { pause: ['pause', n => `${n} is paused`], stall: ['clock', n => `${n} is not sending`], job: ['alert', n => `${n}: a run stopped early`] };
+  for (const a of (o.alerts || [])) {
+    if (a.key === 'manual') continue;
+    if (a.kind === 'pause' && o.campaigns.find(c => c.id === a.cid)?.status !== 'paused') continue;   // resumed since
+    const [i, t] = say[a.kind] || ['alert', () => a.text];
+    out.push({ k: a.key, hot: 1, i, t: t(a.name), d: a.note || '', href: a.cid ? `#campaign/${a.cid}` : a.href || '#campaigns', act: 'Open campaign' });
+  }
   const recent = Date.now() - 3 * 86400e3;
-  for (const j of (A.ST.searches || []).filter(j => j.kind !== 'outreach' && j.status === 'failed' && (j.finished_at || j.created_at) > recent).slice(0, 2)) items.push(['bad', 'alert', `Search “${j.name}” stopped early`, 'The leads found so far are saved', '#find', 'Resume search']);
-  if (!o.senders?.length) items.push(['warn', 'senders', 'No sender profile yet', 'Campaigns need one to send', '#senders', 'Add a profile']);
-  if (s.ready) items.push(['go', 'campaigns', `${A.fmt(s.ready)} leads ready for a campaign`, 'They have a contact form and are still new', '#leads', 'See leads']);
-  if (s.campaigns?.length && !s.activeCampaigns) items.push(['warn', 'campaigns', 'No campaign is running', 'Start or resume one to send today', '#campaigns', 'Open campaigns']);
-  if (!items.length) return s.manual ? '' : `<p class="ov-clear">${A.ic('check', 15)}Nothing needs you right now.</p>`;
-  return `<section class="card ov-next" aria-label="Next up">${items.slice(0, 4).map(([k, ic, t, d, href, act]) => `<a class="ov-tile ${k}" href="${href}">
-    <i aria-hidden="true">${A.ic(ic, 17)}</i><div><b>${A.esc(t)}</b>${d ? `<small>${d}</small>` : ''}</div><em>${act}</em></a>`).join('')}</section>`;
+  for (const j of (A.ST.searches || []).filter(j => j.kind !== 'outreach' && j.status === 'failed' && (j.finished_at || j.created_at) > recent).slice(0, 2)) out.push({ k: `search-${j.id}-${j.finished_at || ''}`, hot: 1, i: 'alert', t: `Search “${j.name}” stopped early`, d: 'The leads found so far are saved.', href: '#find', act: 'Resume search' });
+  if (!o.senders?.length) out.push({ k: 'nosender', hot: 1, i: 'senders', t: 'No sender profile yet', d: 'Campaigns need one to send.', href: '#senders', act: 'Add a profile' });
+  const s = stats();
+  if (s.campaigns?.length && !s.activeCampaigns) out.push({ k: 'idle', i: 'campaigns', t: 'No campaign is running', d: 'Start or resume one to send today.', href: '#campaigns', act: 'Open campaigns' });
+  if (s.ready) out.push({ k: 'ready', i: 'campaigns', t: `${A.fmt(s.ready)} lead${s.ready === 1 ? ' is' : 's are'} ready`, d: 'They have a contact form and are still new.', href: '#leads', act: 'See leads' });
+  return out.filter(x => !isCleared(x.k));
 }
+function bellHTML() {
+  const l = news(), hot = l.filter(x => x.hot).length;
+  return `<button class="nb-btn" id="nb-btn" aria-expanded="${BELL.open}" aria-controls="nb-pop" aria-label="Notifications${hot ? `, ${hot} need${hot === 1 ? 's' : ''} a look` : ''}">${A.ic('bell', 19)}${hot ? `<em class="num">${hot > 9 ? '9+' : hot}</em>` : ''}</button>
+    <section class="nb-pop" id="nb-pop" aria-label="Notifications"${BELL.open ? '' : ' hidden'}><h3>Notifications</h3>${l.map(x => `<div class="nb-it ${x.hot ? 'bad' : ''}"><i aria-hidden="true">${A.ic(x.i, 17)}</i><div><b>${A.esc(x.t)}</b>${x.d ? `<p>${A.esc(x.d)}</p>` : ''}<a href="${x.href}">${x.act}</a></div><button data-nbx="${A.esc(x.k)}" aria-label="Clear">${A.ic('x', 14)}</button></div>`).join('')
+      || `<p class="nb-none">${OS().loaded ? `${A.ic('check', 16)}Nothing needs you right now` : 'Loading'}</p>`}</section>`;
+}
+/** Redraw the bell only when something in it changed, so an open list never jumps or loses focus. */
+function drawBell() {
+  const el = document.getElementById('nb'); if (!el) return;
+  const h = bellHTML(); if (h !== BELL.html || !el.firstChild) { BELL.html = h; el.innerHTML = h; }
+}
+function bellTo(open, focus) { if (BELL.open === open) return; BELL.open = open; drawBell(); if (open) document.getElementById('nb-pop')?.classList.add('in'); if (focus) document.getElementById('nb-btn')?.focus(); }
+document.addEventListener('click', e => {
+  const x = e.target.closest?.('[data-nbx]');
+  if (x) { clearIt(x.dataset.nbx); drawBell(); A.renderNav?.('overview'); document.querySelector('.nb-pop button, #nb-btn')?.focus(); return; }
+  if (e.target.closest?.('#nb-btn')) return bellTo(!BELL.open, true);
+  if (BELL.open && (!e.target.closest?.('.nb-pop') || e.target.closest('a'))) bellTo(false);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && BELL.open) bellTo(false, true); });
 function campaignsCard(s) {
   const rows = !s.campaigns ? '<div class="ov-empty">Loading campaigns…</div>'
     : !s.campaigns.length ? '<div class="ov-empty">No campaigns yet. <a class="linkbtn" href="#campaigns">Create one</a></div>'
@@ -88,22 +114,23 @@ function searching(s) {
 }
 
 function body() {
-  const s = stats(), o = OS();
-  return `${todayStrip(s)}${nextUp(s, o)}
+  const s = stats();
+  return `${todayStrip(s)}
   <div class="ov-cols">${campaignsCard(s)}
     <section class="card ov-card"><div class="ov-h"><h3>Your leads</h3></div><div class="ov-pad ov-funnel">${funnel(s)}</div>${searching(s)}</section></div>`;
 }
 
 function view() {
+  BELL.open = false;
   return `<div class="head"><div><h1>${greet()}</h1></div>
-    <span class="ov-live" id="ov-live"><i aria-hidden="true"></i>Live · ${timeFmt.format(new Date())} PT</span></div>
+    <div class="ov-top"><span class="ov-live" id="ov-live"><i aria-hidden="true"></i>Live · ${timeFmt.format(new Date())} PT</span><div class="nb" id="nb">${BELL.html = bellHTML()}</div></div></div>
   <div id="sn-wrap">${sprintCard()}</div>
   <div id="ov" class="ov">${body()}</div><div class="ov-tip" id="ov-tip" role="tooltip" hidden></div>`;
 }
 /** Redraw the numbers in place (no page jump) while the Overview is open. */
 export function refreshOverview() {
   const el = A && A.currentView() === 'overview' && document.getElementById('ov'); if (!el) return;
-  el.innerHTML = body(); drawSprint();
+  el.innerHTML = body(); drawSprint(); drawBell();
   const lv = document.getElementById('ov-live'); if (lv) lv.innerHTML = `<i aria-hidden="true"></i>Live · ${timeFmt.format(new Date())} PT`;
 }
 async function reload() {

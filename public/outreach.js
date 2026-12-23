@@ -1,4 +1,5 @@
 // LeadsHunter outreach pages: campaigns, manual queue, messages, sender profiles. Plugs into app.js through install().
+import { isCleared, clearIt } from './shared/cleared.js';
 import { personalize, TAG_RE, tagParts, isMergeTag, cleanCompanyName, VARIABLES, tagHint, signalTags, hasTag, unknownTags, usesSender } from './shared/personalize.js';
 import './shared/taghl.js';
 import { checkMessage } from './shared/msgcheck.js';
@@ -128,10 +129,10 @@ function alertsHTML() {
   if (!al.length) return '';
   return `<div class="alerts">${al.map(a => `<div class="alert ${a.level}">${A.ic('alert', 15)}<span>${A.esc(a.text)}</span>${a.href && a.href !== '#campaigns' ? `<a class="linkbtn" href="${a.href}">Open</a>` : ''}<button class="iconbtn sm" data-alertx="${A.esc(a.key)}" aria-label="Dismiss">${A.ic('x', 13)}</button></div>`).join('')}</div>`;
 }
-const dismissedAlert = (k) => { try { return (JSON.parse(sessionStorage.getItem('lh-alerts-x') || '[]')).includes(k); } catch { return false; } };
+const dismissedAlert = k => isCleared(k);   // shared with the bell on the Overview
 document.addEventListener('click', (e) => {
   const x = e.target.closest('[data-alertx]'); if (!x) return;
-  try { const l = JSON.parse(sessionStorage.getItem('lh-alerts-x') || '[]'); l.push(x.dataset.alertx); sessionStorage.setItem('lh-alerts-x', JSON.stringify(l)); } catch { /* ignore */ }
+  clearIt(x.dataset.alertx);
   x.closest('.alert')?.remove();
   if (A && A.renderNav) { const v = A.currentView(); A.renderNav(A.NAV_ACTIVE[v] || v); }
 });

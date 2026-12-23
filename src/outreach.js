@@ -1667,7 +1667,10 @@ async function autoPause(env, cid, why) {
     env.DB.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').bind('autopause:' + cid, JSON.stringify({ why, at: now() })),
   ]);
 }
-/** After a send run: pause the campaign if most filled forms failed to go through, or if two runs in a row failed. */
+/** Is this campaign really failing? Judged on its latest filled forms, across runs, so one small bad run never stops a healthy one:
+ *  12 forms are enough when almost none go through, otherwise about 40 with fewer than a third getting there. */
+export const failing = (ok, all) => (all >= 12 && ok / all <= 0.1) || (all >= 40 && ok / all < 1 / 3);
+/** After a send run: pause the campaign if its forms are not going through, or if two runs in a row failed. */
 export async function checkRun(env, s, b) {
   let params = {}; try { params = JSON.parse(s.params || '{}'); } catch { /* none */ }
   if (params.mode === 'test' || !s.campaign_id) return;
@@ -1675,16 +1678,19 @@ export async function checkRun(env, s, b) {
   if (!c || c.status !== 'active') return;
   const out = b.metrics?.counts?.outcome || {}, reasons = b.metrics?.counts?.reason || {};
   const ok = (out.confirmed || 0) + (out.submitted || 0), bad = FILLED_FAIL.reduce((a, k) => a + (reasons[k] || 0), 0);
-  if (ok + bad >= 6 && ok / (ok + bad) < 0.4)
-    return autoPause(env, c.id, `in the last run only ${ok} of ${ok + bad} filled forms went through. The forms may be rejecting something in the message or sender profile. Check the failed results, then resume.`);
-  // Spread runs are only a few forms each, so the last runs are judged together too (one small row per campaign).
+  // The last runs are judged together (one small row per campaign).
   const blocked = reasons['blocked-by-spam-check'] || 0;
   if (ok + bad + blocked) {
     const k = 'recent:' + c.id; let last = []; try { last = JSON.parse((await env.DB.prepare('SELECT v FROM meta WHERE k = ?').bind(k).first())?.v || '[]'); } catch { /* start over */ }
-    // Runs from the last 3 days, newest first, until they add up to about 20 forms.
+    // Runs from the last 3 days, newest first: about 40 filled forms for what goes through, about 20 forms for spam filters.
     const keep = []; let n = 0, O = 0, F = 0, B = 0;
-    for (const r of [[now(), ok, bad, blocked], ...last]) { if (n >= 20 || r[0] < now() - 3 * 864e5) break; keep.push(r); O += r[1]; F += r[2]; B += r[3]; n += r[1] + r[2] + r[3]; }
-    const why = O + F >= 12 && O / (O + F) < 0.4 ? `over its last runs only ${O} of ${O + F} filled forms went through. The forms may be rejecting something in the message or sender profile. Check the failed results, then resume.`
+    for (const r of [[now(), ok, bad, blocked], ...last]) {
+      if ((n >= 20 && O + F >= 40) || r[0] < now() - 3 * 864e5) break;
+      keep.push(r);
+      if (n < 20) { B += r[3]; n += r[1] + r[2] + r[3]; }
+      if (O + F < 40) { O += r[1]; F += r[2]; }
+    }
+    const why = failing(O, O + F) ? `only ${O} of its last ${O + F} filled forms went through. The forms may be rejecting something in the message or sender profile. Check the failed results, then resume.`
       : n >= 20 && B / n >= 0.6 ? `spam filters turned away ${B} of its last ${n} forms. Sending more now would waste leads. Shorten the message, take out links, or lower the daily limit, then resume.` : null;
     await env.DB.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').bind(k, JSON.stringify(why ? [] : keep)).run();   // a resume starts with a clean slate
     if (why) return autoPause(env, c.id, why);
@@ -1760,10 +1766,11 @@ export async function reviewItem(env, oid, b) {
 /** Problems worth your attention, shown in the app: failed runs, stalled campaigns, a full Manual queue. */
 export async function healthAlerts(env, manual, have = {}) {
   const t = now(), out = [];
-  const failed = (await env.DB.prepare(`SELECT s.id, s.error, c.name FROM searches s JOIN campaigns c ON c.id = s.campaign_id WHERE s.kind = 'outreach' AND s.status = 'failed' AND s.finished_at >= ? ORDER BY s.id DESC LIMIT 3`).bind(t - 864e5).all()).results;
+  const failed = (await env.DB.prepare(`SELECT s.id, s.error, c.name, c.id AS cid FROM searches s JOIN campaigns c ON c.id = s.campaign_id WHERE s.kind = 'outreach' AND s.status = 'failed' AND s.finished_at >= ? ORDER BY s.id DESC LIMIT 3`).bind(t - 864e5).all()).results;
   for (const f of failed) {
     const why = /stopped responding|did not start|crashed/i.test(f.error || '') ? 'the robot stopped partway. Leads it hadn\'t reached went back to the queue, and any form caught mid-send is in the Manual queue to check.' : String(f.error || 'unknown error').slice(0, 140);
-    out.push({ level: 'bad', key: 'job-' + f.id, text: `A sending run for “${f.name}” stopped early: ${why}`, href: '#campaigns' });
+    out.push({ level: 'bad', key: 'job-' + f.id, text: `A sending run for “${f.name}” stopped early: ${why}`, href: '#campaigns',
+      kind: 'job', name: f.name, cid: f.cid, note: why.startsWith('the robot') ? 'Unsent leads are back in the queue.' : why });
   }
   // Stalled automatic campaigns: only the ones inside their sending hours with leads waiting are looked at further.
   const campaigns = have.campaigns || (await env.DB.prepare("SELECT * FROM campaigns WHERE status = 'active'").all()).results;
@@ -1778,13 +1785,20 @@ export async function healthAlerts(env, manual, have = {}) {
     const last = await env.DB.prepare(`SELECT (SELECT MAX(sent_at) FROM outreach WHERE campaign_id = ? AND sent_at IS NOT NULL) AS last_sent,
       (SELECT MAX(COALESCE(finished_at, created_at)) FROM searches WHERE campaign_id = ? AND kind = 'outreach') AS last_job`).bind(c.id, c.id).first();
     const since = Math.max(last?.last_sent || 0, last?.last_job || 0, c.updated_at || 0);
-    if (t - since > 60 * 60000) out.push({ level: 'warn', key: 'stall-' + c.id, text: `“${c.name}” is in its sending hours with ${queued} leads waiting, but nothing has gone out for over an hour.`, href: `#campaign/${c.id}` });
+    if (t - since > 60 * 60000) out.push({ level: 'warn', key: 'stall-' + c.id, text: `“${c.name}” is in its sending hours with ${queued} leads waiting, but nothing has gone out for over an hour.`, href: `#campaign/${c.id}`,
+      kind: 'stall', name: c.name, cid: c.id, note: `${queued} leads are waiting, but nothing went out for an hour.` });
   }
   // Same count as the Manual queue: only launched campaigns put work there (drafts and paused ones wait).
   manual ??= campaigns.reduce((n, c) => n + (c.status === 'active' ? counts[c.id]?.manual || 0 : 0), 0);
   if (manual >= 25) out.push({ level: 'warn', key: 'manual', text: `${manual} forms are waiting in your Manual queue.`, href: '#manual' });
   const paused = (await env.DB.prepare("SELECT id, name, v FROM campaigns c JOIN meta m ON m.k = 'autopause:' || c.id WHERE c.status = 'paused'").all()).results;
-  for (const p of paused) { let why = ''; try { why = JSON.parse(p.v).why; } catch { /* plain */ } out.push({ level: 'bad', key: 'autopause-' + p.id, text: `“${p.name}” was paused automatically: ${why}`, href: `#campaign/${p.id}` }); }
+  for (const p of paused) {
+    let why = '', at = ''; try { ({ why = '', at = '' } = JSON.parse(p.v)); } catch { /* plain */ }
+    const note = why.split(/(?<=\.)\s/)[0];
+    // The time is in the key, so clearing one pause never hides the next one.
+    out.push({ level: 'bad', key: `autopause-${p.id}-${at}`, text: `“${p.name}” was paused automatically: ${why}`, href: `#campaign/${p.id}`,
+      kind: 'pause', name: p.name, cid: p.id, note: note.charAt(0).toUpperCase() + note.slice(1) });
+  }
   return out;
 }
 

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { addLeads, tickCampaign, setCampaignStatus, getCampaign, cleanPendingNames, runnerItems, checkRun, listItems, saveCampaign, campaignToday } from '../src/outreach.js';
+import { addLeads, tickCampaign, setCampaignStatus, getCampaign, cleanPendingNames, runnerItems, checkRun, healthAlerts, listItems, saveCampaign, campaignToday } from '../src/outreach.js';
 import { ptMidnight } from '../src/worker.js';
 
 const DAY = ptMidnight();
@@ -208,8 +208,25 @@ test('small runs are judged together: refusals across several runs pause the cam
   for (let i = 0; i < 4; i++) await run(spam.env, { confirmed: 1, failed: 4 }, { 'blocked-by-spam-check': 4 });
   assert.equal(camp(spam.db).status, 'paused');
   const bad = setup({ leads: 1 }); await activate(bad.db, bad.env);
-  for (let i = 0; i < 3; i++) await run(bad.env, { confirmed: 1, failed: 3 }, { 'validation-error': 3 });
+  for (let i = 0; i < 9; i++) await run(bad.env, { confirmed: 1, failed: 3 }, { 'validation-error': 3 });
+  assert.equal(camp(bad.db).status, 'active', '36 forms: not sure yet');
+  await run(bad.env, { confirmed: 1, failed: 3 }, { 'validation-error': 3 });
   assert.equal(camp(bad.db).status, 'paused');
+  const none = setup({ leads: 1 }); await activate(none.db, none.env);
+  for (let i = 0; i < 3; i++) await run(none.env, { confirmed: 0, failed: 4 }, { 'no-response': 4 });
+  assert.equal(camp(none.db).status, 'paused', 'nothing goes through: 12 forms are enough');
+});
+test('one small bad run never pauses a campaign that is doing well', async () => {
+  const { db, env } = setup({ leads: 1 }); await activate(db, env);
+  const run = (ok, bad) => checkRun(env, { params: '{"mode":"send"}', campaign_id: 1 }, { metrics: { counts: { outcome: { confirmed: ok, failed: bad }, reason: { 'no-response': bad } } } });
+  // The real day this comes from: 73 of 116 went through, then a run of 6 of 18.
+  for (const [ok, bad] of [[27, 20], [21, 10], [25, 13], [6, 12]]) await run(ok, bad);
+  assert.equal(camp(db).status, 'active');
+  await run(4, 42);
+  assert.equal(camp(db).status, 'paused', 'a big run where almost nothing goes through still stops it');
+  const a = (await healthAlerts(env, 0)).find(x => x.kind === 'pause');
+  assert.equal(a.note, 'Only 4 of its last 46 filled forms went through.');
+  assert.match(a.key, /^autopause-1-\d+$/);
 });
 
 test('two of your businesses can both write to the same lead, the same day', async () => {
