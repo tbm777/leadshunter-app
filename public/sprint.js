@@ -1,7 +1,7 @@
 // The sprint at the top of the Overview: the main target, a goal for each week, and what came in.
 // Every change is kept in this browser first and then sent. When LeadsHunter can't take it (over its daily Cloudflare
 // allowance, or offline) it stays here and goes out with the next Campaigns refresh, so this never needs its own polling.
-import { merge, same, saveSprint, saveWeek, addEntry, removeEntry, sprintView, addDays, mondayOf, DEFAULT_HANDS } from './shared/sprint.js';
+import { merge, same, saveSprint, saveWeek, addEntry, removeEntry, sprintView, formula, addDays, mondayOf, DEFAULT_HANDS } from './shared/sprint.js';
 
 let A, S = null, sending = false, failed = false, known = false;   // S = { doc, dirty }; known: we heard from the server
 const KEY = 'lh-sprint', WORDS = { hand: 'YES', customer: 'BOOM' };
@@ -42,7 +42,18 @@ export function sprintFrom(doc) {
 export async function sprintSignOut() { load(); await push(); if (!S.dirty) { try { localStorage.removeItem(KEY); } catch { /* ignore */ } S = null; known = false; } }
 
 /* ---- the card */
-const view = () => sprintView(load().doc.sprints.at(-1), today());
+const hour = () => +new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', hourCycle: 'h23' }).format(new Date());
+const view = () => sprintView(load().doc.sprints.at(-1), today(), hour());
+const wd = (d, w = 'short') => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: w }).format(new Date(d + 'T12:00:00Z'));
+/** How many a day, and on which days: Friday and Saturday never count. */
+function pace(v) {
+  const n = A.fmt(v.toGo), t = today(), d = v.days, now = d[0] === t;
+  if (!d.length) return `${n} more this week`;
+  if (d.length === 1) return `${n} more ${now ? 'today' : `on ${wd(d[0], 'long')}`}`;
+  if (v.toGo < d.length) return `${n} more by ${wd(d.at(-1), 'long')}`;
+  const l = d.map(x => (x === t ? 'today' : wd(x)));
+  return `${n} more, ${v.toGo % d.length ? 'about ' : ''}<b class="num">${A.fmt(v.perDay)} a day</b> ${now ? 'for' : 'on'} ${l.slice(0, -1).join(', ')} and ${l.at(-1)}`;
+}
 const bar = (n, of) => `<div class="sn-bar" aria-hidden="true"><i style="width:${of > 0 ? Math.min(100, n / of * 100).toFixed(1) : 0}%"></i></div>`;
 const HAND = '<path class="f" stroke="none" d="M6 14V6a2 2 0 0 1 4 0V4a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L6 14z"/><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>';
 /** A small crowd of solid hands: rows of them fan out behind one in front, smaller and lighter towards the back. */
@@ -79,13 +90,12 @@ export function sprintCard(force) {
         <div class="sn-act"><button class="btn" data-sn="customer">Customer landed</button><button class="btn primary" data-sn="hand">${A.ic('plus', 15)}Interested</button></div></div>
       ${hands(w.got, w.hands)}
       <div class="sn-say"><span><b class="num">${A.fmt(w.got)}${w.hands ? ` of ${A.fmt(w.hands)}` : ''}</b> ${w.got === 1 && !w.hands ? 'person' : 'people'} raised their hand</span>
-        ${v.due ? `<button class="linkbtn" data-sn="week" data-i="${v.due.i}">${v.late ? `Week ${v.due.n} is over. Write its review` : `Close week ${v.due.n}`}</button>`
-      : `<span>${!began ? `Starts ${day(w.from, dLong)}` : !w.hands ? '' : !v.toGo ? 'Everyone you needed is in' : v.left > 1 ? `${A.fmt(v.toGo)} more this week, about ${A.fmt(v.perDay)} a day` : `${A.fmt(v.toGo)} more, last day`}</span>`}</div>`;
+        <span class="sn-pace">${v.late ? '' : `<span>${!began ? `Starts ${day(w.from, dLong)}` : !w.hands ? '' : !v.toGo ? 'Everyone you needed is in' : pace(v)}</span>`}
+        ${v.due ? `<button class="linkbtn" data-sn="week" data-i="${v.due.i}">${v.late ? `Week ${v.due.n} is over. Write its review` : `Close week ${v.due.n}`}</button>` : ''}<button class="linkbtn" data-sn="math">See the math</button></span></div>`;
   const wait = S.dirty && failed ? `<p class="sn-sync">${A.ic('clock', 14)}Saved on this device. It syncs by itself when LeadsHunter is back.</p>` : '';
   return `<section class="sn ${v.weeks.length > 4 ? 'many' : ''}" aria-label="Sprint">${now}
-    <div class="sn-sp"><div class="sn-money"><div><b class="num">${usd(v.money)}</b> of ${usd(v.target)}</div>${bar(v.money, v.target)}<small>${v.reached ? 'Target reached' : `By ${day(v.end, dLong)}`}</small></div>
-      <div class="sn-wks" style="--n:${v.weeks.length}">${v.weeks.map(x => weekCell(x, v)).join('')}</div>
-      <div class="sn-links"><button class="linkbtn" data-sn="plan">Edit sprint</button>${S.doc.sprints.length > 1 ? '<button class="linkbtn" data-sn="history">Past sprints</button>' : ''}</div></div>
+    <div class="sn-sp" style="--n:${v.weeks.length}"><div class="sn-money"><div><b class="num">${usd(v.money)}</b> of ${usd(v.target)}</div>${bar(v.money, v.target)}<small><span>${v.reached ? 'Target reached' : `By ${day(v.end, dLong)}`}</span><span>${S.doc.sprints.length > 1 ? '<button class="linkbtn" data-sn="history">Past sprints</button>' : ''}<button class="linkbtn" data-sn="plan">Edit</button></span></small></div>
+      <div class="sn-wks">${v.weeks.map(x => weekCell(x, v)).join('')}</div></div>
     ${v.details ? `<p class="sn-det">${esc(v.details)}</p>` : ''}${wait}</section>`;
 }
 /** Redraw only when something changed, so nothing under the pointer or the keyboard jumps. */
@@ -97,7 +107,7 @@ export function draw() {
 }
 
 /* ---- dialogs. A click beside a form never closes it, so nothing written is lost by accident. */
-const dialog = (label, inner, cls = '') => { $('#overlay').innerHTML = `<div class="scrim modal-scrim sn-scrim"><div class="modal sn-m ${cls}" role="dialog" aria-modal="true" aria-label="${label}">${inner}</div></div>`; };
+const dialog = (label, inner, cls = '', free = false) => { $('#overlay').innerHTML = `<div class="scrim modal-scrim sn-scrim"${free ? ' data-act="close"' : ''}><div class="modal sn-m ${cls}"${free ? ' data-stop' : ''} role="dialog" aria-modal="true" aria-label="${label}">${inner}</div></div>`; };
 const top = (h, p) => `<div class="card-h"><div><h2>${h}</h2>${p ? `<p>${p}</p>` : ''}</div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>`;
 const foot = inner => `<div class="card-h sn-f"><span class="sn-err" id="sn-err" role="alert"></span>${inner}</div>`;
 const err = (m, id) => { const e = $('#sn-err'); if (e) e.textContent = m; if (id) $(id)?.focus(); };
@@ -207,6 +217,41 @@ function count() {
   $('#sn-ok').focus();
 }
 
+/* ---- the math: a formula to play with, from the forms you send up to the customer. Nothing here is counted or saved. */
+const LI = {
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7.5 8 6 8-6"/>',
+  chat: '<path d="M4 5.5h16v11h-8.5L7 20v-3.5H4z"/><path d="M8 9.5h8M8 12.5h5"/>',
+  gift: '<path d="M4 11h16v9H4zM3 7.5h18V11H3zM12 7.5V20"/><path d="M12 7.5C9 7.5 7.5 6.3 7.5 4.9S9.7 3 10.6 4.3C11.3 5.3 12 7.5 12 7.5s.7-2.2 1.4-3.2c.9-1.3 3.1-.8 3.1.6S15 7.5 12 7.5z"/>',
+  send: '<path d="M21 3 3 10.5l7 2.8L21 3Zm0 0-6.5 18-4.5-7.7"/>',
+  cup: '<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8.5 20h7M10 17h4"/>',
+  up: '<path d="M12 21V4M7.5 8.5 12 4l4.5 4.5"/>',
+};
+const li = (n, s = 18) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${LI[n] || HAND}</svg>`;
+const LESSONS = [['mail', 'Deliverability', 'Reach the inbox.'], ['chat', 'Messaging', 'Write high converting copy.'], ['gift', 'Offer', 'Build an irresistible offer.']];
+const START = { customers: 1, yes: 3, buy: 5 }; let M = { ...START };
+function math() {
+  M = { ...START };
+  const rate = (id, v, label, text) => `<div class="sn-mr">${li('up', 17)}<input class="input" id="${id}" inputmode="decimal" autocomplete="off" maxlength="6" value="${v}" aria-label="${label}"><span>${text}</span></div>`;
+  dialog('The math', `<div class="card-h"><h2>The math</h2><div class="sn-mt"><button class="linkbtn" data-sn="mreset" id="sn-mreset" hidden>Reset</button><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div></div>
+    <div class="sn-mf"><div class="sn-mb c"><button data-sn="mless" aria-label="One customer less">&minus;</button>${li('cup', 20)}<b class="num" id="sn-mc"></b><span id="sn-mcl"></span><button data-sn="mmore" aria-label="One customer more">+</button></div>
+      ${rate('sn-buy', M.buy, 'How many of 100 interested people buy', 'of 100 buy')}
+      <div class="sn-mb i">${li('hand', 20)}<b class="num" id="sn-mi"></b><span>interested people</span></div>
+      ${rate('sn-yes', M.yes, 'How many of 1,000 forms get a yes', 'of 1,000 say yes')}
+      <div class="sn-mb f">${li('send', 20)}<b class="num" id="sn-mn"></b><span>forms to send</span></div></div>
+    <div class="sn-ml"><h3>What raises the rates</h3><div>${LESSONS.map(([i, t, d]) => `<section><i>${li(i, 22)}</i><h4>${t}</h4><p>${d}</p></section>`).join('')}</div></div>`, 'sn-mm', true);
+  mathDraw();
+}
+function mathDraw() {
+  const f = formula(M); if (!$('#sn-mc')) return;
+  $('#sn-mc').textContent = A.fmt(M.customers); $('#sn-mcl').textContent = M.customers === 1 ? 'customer' : 'customers';
+  $('#sn-mi').textContent = A.fmt(f.people); $('#sn-mn').textContent = A.fmt(f.forms);
+  $('#sn-mreset').hidden = Object.keys(START).every(k => M[k] === START[k]);
+}
+function mathType(el) {
+  const k = el.id === 'sn-yes' ? 'yes' : 'buy', v = parseFloat(el.value.replace(',', '.')), ok = v >= 0.01 && v <= (k === 'yes' ? 1000 : 100);
+  el.classList.toggle('bad', !ok && el.value !== ''); if (ok) { M[k] = v; mathDraw(); }
+}
+
 export function installSprint(ctx) {
   A = ctx; load();
   document.addEventListener('click', e => {
@@ -217,10 +262,12 @@ export function installSprint(ctx) {
     else if (k === 'week') week(+b.dataset.i, b.dataset.id);
     else if (k === 'plansave') planSave();
     else if (k === 'weeksave') weekSave({}, 'Week saved'); else if (k === 'weekclose') weekSave({ closed: 1 }, 'Week closed'); else if (k === 'reopen') weekSave({ closed: 0 }, 'Week reopened');
-    else if (k === 'history') history();
+    else if (k === 'history') history(); else if (k === 'math') math();
+    else if (k === 'mless' || k === 'mmore') { M.customers = Math.min(999, Math.max(1, M.customers + (k === 'mmore' ? 1 : -1))); mathDraw(); }
+    else if (k === 'mreset') { M = { ...START }; for (const i of ['yes', 'buy']) { const el = $('#sn-' + i); el.value = M[i]; el.classList.remove('bad'); } mathDraw(); $('.sn-mb.c button:last-child').focus(); }
     else if (k === 'undo') { change(d => removeEntry(d, W.id, b.dataset.e)); const w = sprintView(S.doc.sprints.find(s => s.id === W.id), today()).weeks[W.i]; $('#sn-fig').outerHTML = figures(w); $('#sn-logw').innerHTML = entries(w).replace('<details', '<details open'); }
   });
-  document.addEventListener('input', e => { if (e.target.id === 'sn-word') typed(e.target); else if (e.target.id === 'sn-weeks' || e.target.id === 'sn-first') { if (num('#' + e.target.id)) goals(); } });
+  document.addEventListener('input', e => { if (e.target.id === 'sn-word') typed(e.target); else if (e.target.id === 'sn-yes' || e.target.id === 'sn-buy') mathType(e.target); else if (e.target.id === 'sn-weeks' || e.target.id === 'sn-first') { if (num('#' + e.target.id)) goals(); } });
   document.addEventListener('keydown', e => { if (e.key !== 'Enter') return; if (e.target.id === 'sn-amt' || e.target.id === 'sn-count') { e.preventDefault(); $('#sn-word').focus(); } });
   window.addEventListener('online', () => push());
   window.addEventListener('storage', e => { if (e.key === KEY && e.newValue) { load(); draw(); } });

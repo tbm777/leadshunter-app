@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { clean, merge, same, saveSprint, saveWeek, addEntry, removeEntry, sprintView, mondayOf, addDays } from '../public/shared/sprint.js';
+import { clean, merge, same, saveSprint, saveWeek, addEntry, removeEntry, sprintView, countDays, formula, mondayOf, addDays } from '../public/shared/sprint.js';
 import { syncSprint } from '../src/sprint.js';
 import { outreachOverview } from '../src/outreach.js';
 
@@ -30,7 +30,7 @@ test('a removed entry stays removed, and a later change wins even against a cloc
 
 test('the week moves on by the calendar, or when it is closed early', () => {
   let d = base();
-  assert.deepEqual([view(d).week.n, view(d).left, view(d).due], [7, 6, null]);
+  assert.deepEqual([view(d).week.n, view(d).days.length, view(d).due], [7, 4, null]);
   assert.equal(view(d, '2030-03-08').due.n, 7);                       // from its fifth day: ready to close
   assert.deepEqual([view(d, '2030-03-11').week.n, view(d, '2030-03-11').due.n, view(d, '2030-03-11').late], [8, 7, true]);
   d = saveWeek(d, 'sprint1', 0, { closed: 1 }, T + 1);
@@ -51,7 +51,7 @@ test('changing the number of weeks keeps what came in', () => {
 test('dates across a year and daylight saving', () => {
   assert.equal(mondayOf('2030-03-10'), START); assert.equal(mondayOf(START), START);
   assert.equal(addDays('2029-12-31', 1), '2030-01-01');
-  assert.equal(view(base(), '2030-03-11').left, 7);   // the Monday after clocks change
+  assert.equal(view(base(), '2030-03-11').days.length, 5);   // the Monday after clocks change
 });
 
 test('several people counted at once are one entry, and can be taken back together', () => {
@@ -86,4 +86,20 @@ test('two saves at the same moment both stay', async () => {
   await syncSprint(env, b);
   await Promise.all([1, 2, 3].map(i => syncSprint(env, addEntry(b, 'sprint1', 0, 'hand', 0, T + i))));
   assert.equal(view((await (await syncSprint(env, b)).json()).sprint).week.got, 3);
+});
+
+test('the daily number counts the days that count: no Friday or Saturday, and not today once sending is over', () => {
+  const at = (day, hour) => countDays('2026-12-21', '2026-12-27', day, hour).map(d => +d.slice(8));   // Monday to Sunday
+  assert.deepEqual(at('2026-12-21', 9), [21, 22, 23, 24, 27]);
+  assert.deepEqual(at('2026-12-22', 18), [22, 23, 24, 27]);
+  assert.deepEqual(at('2026-12-22', 19), [23, 24, 27]);
+  assert.deepEqual(at('2026-12-25', 9), [27], 'on Friday only Sunday is left');
+  assert.deepEqual(at('2026-12-27', 20), []);
+  assert.deepEqual(at('2026-12-18', 9), [21, 22, 23, 24, 27], 'before the week starts');
+});
+test('the formula: from customers down to forms', () => {
+  assert.deepEqual(formula(), { people: 20, forms: 6667 });
+  assert.deepEqual(formula({ customers: 3, yes: 10, buy: 20 }), { people: 15, forms: 1500 });
+  assert.deepEqual(formula({ customers: 1, yes: 4.5, buy: 5 }), { people: 20, forms: 4445 });
+  assert.deepEqual(formula({ customers: 7, yes: 1000, buy: 100 }), { people: 7, forms: 7 });
 });

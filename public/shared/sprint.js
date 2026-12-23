@@ -65,8 +65,22 @@ export const saveWeek = (doc, id, i, patch, now = Date.now()) => merge(edit(doc,
 export const addEntry = (doc, id, i, k, amt = 0, now = Date.now(), n = 1) => merge(edit(doc, id, s => ({ ...s, log: [...s.log, { id: newId(), w: i, k, n, amt, t: now, at: now }] })), null);
 export const removeEntry = (doc, id, eid, now = Date.now()) => merge(edit(doc, id, s => ({ ...s, log: s.log.map(e => (e.id === eid ? { ...e, off: 1, at: stamp(e, now) } : e)) })), null);
 
-/** Everything the page shows about one sprint, on Pacific day `today` (YYYY-MM-DD). */
-export function sprintView(s, today) {
+/** The days still to come between two days that the daily number counts on: not Friday or Saturday, and not today once
+ *  sending is over at 7 PM. */
+const OFF = [5, 6], DAY_ENDS = 19;
+export function countDays(from, to, today, hour = 0) {
+  const out = [];
+  for (let d = from > today ? from : today; d <= to; d = addDays(d, 1)) if (!OFF.includes(new Date(d + 'T12:00:00Z').getUTCDay()) && !(d === today && hour >= DAY_ENDS)) out.push(d);
+  return out;
+}
+/** What it takes: customers, out of the interested people, out of the forms sent. */
+export function formula({ customers = 1, yes = 3, buy = 5 } = {}) {
+  const people = customers / (buy / 100), up = n => Math.ceil(n - 1e-9);
+  return { people: up(people), forms: up(people / (yes / 1000)) };
+}
+
+/** Everything the page shows about one sprint, on Pacific day `today` (YYYY-MM-DD) at `hour`. */
+export function sprintView(s, today, hour = 0) {
   if (!s) return null;
   const idx = Math.floor(daysBetween(s.start, today) / 7), end = addDays(s.start, s.weeks * 7 - 1);
   const weeks = Array.from({ length: s.weeks }, (_, i) => ({ goal: '', hands: DEFAULT_HANDS, hit: 0, won: '', notes: '', need: '', closed: 0, ...s.wk[i],
@@ -82,10 +96,10 @@ export function sprintView(s, today) {
   const lastClosed = weeks.reduce((n, w) => (w.closed ? w.i : n), -1);
   const cur = Math.min(s.weeks - 1, Math.max(0, idx, lastClosed + 1));
   const over = idx >= s.weeks, done = weeks.every(w => w.closed) || (over && weeks[s.weeks - 1].closed === 1);
-  const w = weeks[cur], left = Math.max(0, daysBetween(today, w.to) + 1);
+  const w = weeks[cur], days = countDays(w.from, w.to, today, hour), toGo = Math.max(0, w.hands - w.got);
   // The review to ask for: the oldest week that ended without one, or this week from its fifth day on.
   const past = weeks.find(x => !x.closed && x.to < today);
   const due = done ? null : past || (!w.closed && today >= addDays(w.from, 4) ? w : null);
-  return { id: s.id, start: s.start, first: s.first, target: s.target, details: s.details, weeks, cur, week: w, left, soon: idx < 0, end, over, done, due, late: !!past, money,
-    toGo: Math.max(0, w.hands - w.got), perDay: left ? Math.ceil(Math.max(0, w.hands - w.got) / left) : 0, reached: s.target > 0 && money >= s.target };
+  return { id: s.id, start: s.start, first: s.first, target: s.target, details: s.details, weeks, cur, week: w, days, soon: idx < 0, end, over, done, due, late: !!past, money,
+    toGo, perDay: days.length ? Math.ceil(toGo / days.length) : 0, reached: s.target > 0 && money >= s.target };
 }
