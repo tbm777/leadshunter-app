@@ -91,7 +91,6 @@ const senderNames = c => [...new Set([...sendersOf(c), ...(c.variants || []).map
 /** Who a variant goes out as, short: a first name, or “2 profiles” when it shares the campaign's profiles. */
 const vWho = (c, v) => (v.sender_id || sendersOf(c).length < 2 ? firstName(vSender(c, v)) : `${sendersOf(c).length} profiles`);
 /** “ · variant B · as Maria Lopez” for a manual-queue task (who it goes out as). */
-const asWho = (it, c) => { const snd = itemSender(it, c); return `${c && (c.variants || []).length ? ` · variant ${it.variant || 'A'}` : ''}${snd ? ` · as ${snd.first_name} ${snd.last_name}` : ''}`; };
 const firstName = snd => snd ? (snd.first_name || snd.label) : 'No sender';
 const domain = u => String(u || '').replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '');
 const initials = s => ((s.first_name || '?')[0] + ((s.last_name || '')[0] || '')).toUpperCase();
@@ -1119,125 +1118,113 @@ function extGuide() {
       <p class="help" style="margin:12px 0 0">Updating: download again, replace the folder's files, then click the reload icon on the extension in <code>opera://extensions</code>. The extension only acts on pages you open with Fill form, and it never solves CAPTCHAs.</p></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Done</button></div></div></div>`;
 }
-const MQ_REASONS = [['all', 'All'], ['call', 'Calls & messages'], ['followup', 'Follow-ups'], ['manual', 'Manual campaigns'], ['captcha', 'CAPTCHA'], ['interrupted', 'Interrupted'], ['login-required', 'Login'], ['other', 'Robot couldn’t send']];
+const MQ_REASONS = [['all', 'All'], ['call', 'Calls and messages'], ['followup', 'Follow-ups'], ['manual', 'By hand'], ['captcha', 'CAPTCHA'], ['interrupted', 'Interrupted'], ['login-required', 'Login'], ['other', 'Couldn’t send']];
 const mqGroup = r => ['email', 'sms', 'voicedrop'].includes(r) ? 'call' : ['call', 'followup', 'manual', 'captcha', 'interrupted', 'login-required'].includes(r) ? r : 'other';
-const ageLbl = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${Math.max(1, m)}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
-const REASON_C = { call: 'var(--info)', followup: 'var(--ok)', manual: 'var(--accent)', captcha: 'var(--manual)', interrupted: 'var(--warn)', 'login-required': 'var(--info)', other: 'var(--idle)' };
-const REASON_SHORT = { other: 'Couldn’t send', call: 'Call', email: 'Email', sms: 'SMS', voicedrop: 'Voice drop', followup: 'Follow-up', manual: 'Manual', captcha: 'CAPTCHA', interrupted: 'Interrupted', 'login-required': 'Login', 'file-type': 'Word file', 'file-required': 'File needed', 'directory-page': 'Directory page', 'no-contact-form': 'No form', 'no-form': 'No form', 'no-solicitation': 'No pitching notice', 'blocked-by-spam-check': 'Spam filter', 'site-error': 'Site error', 'email-only-form': 'Email only' };
+const REASON_SHORT = { other: 'Couldn’t send', call: 'Call', email: 'Email', sms: 'SMS', voicedrop: 'Voicemail', followup: 'Follow-up', manual: 'Manual', captcha: 'CAPTCHA', interrupted: 'Interrupted', 'login-required': 'Login', 'file-type': 'Word file', 'file-required': 'File needed', 'directory-page': 'Directory page', 'no-contact-form': 'No form found', 'no-form': 'No form found', 'no-solicitation': 'Asks not to be pitched', 'blocked-by-spam-check': 'Spam filter stopped it', 'site-error': 'Site error', 'email-only-form': 'Only asks for an email' };
 function mqFiltered() {
   const q = (MQ.q || '').trim().toLowerCase();
   return MQ.items.filter(it => (MQ.reason === 'all' || mqGroup(it.reason) === MQ.reason) && (!MQ.camp || it.campaign_id === MQ.camp) && (!q || `${it.name} ${it.website || ''}`.toLowerCase().includes(q)));
 }
 function manualView() {
   if (!MQ.loaded) { loadManual(); return loading(); }
-  MQ.reason ||= 'all'; MQ.checked ||= new Set(); MQ.done ||= 0;
-  const all = MQ.items;
-  if (!all.length) return `${mqHead()}<div class="card"><div class="empty mqempty"><b>${MQ.done ? `All done. ${MQ.done} handled this session.` : 'All clear'}</b>Nothing needs you right now. Forms with a CAPTCHA to solve, and anything the robot couldn't finish, land here.</div></div>`;
-  return `${mqHead()}
-    <div class="card mqbar">
-      <div class="tabs" id="mq-tabs">${mqTabs()}</div>
-      <select class="input mqcamp" id="mq-camp"><option value="0">All campaigns</option>${[...new Map(all.map(i => [i.campaign_id, i.campaign])).entries()].map(([id, n]) => `<option value="${id}" ${MQ.camp === id ? 'selected' : ''}>${A.esc(n)}</option>`).join('')}</select>
-      <div class="lsearch mqsearch">${A.ic('find', 15)}<input id="mq-q" placeholder="Search business or website" value="${A.esc(MQ.q || '')}" autocomplete="off"></div>
-    </div>
-    <div id="mq-bulk">${mqBulkHTML()}</div>
-    <div class="mqgrid"><div class="card mqlist" id="mq-list">${mqList()}</div><div class="card mqwork" id="mq-detail" data-oid="${MQ.items[MQ.sel]?.id ?? ''}">${mqDetail()}</div></div>`;
+  mqTidy();
+  if (!MQ.items.length) return `${mqHead()}<div class="card"><div class="empty mqempty"><b>All clear</b>Forms that need you land here.</div></div>`;
+  return `${mqHead()}<div class="mqv ${MQ.open ? 'open' : ''}">
+    <div class="spg-bar"><div class="spg-tabs" id="mq-tabs" role="tablist" aria-label="Why it needs you">${mqTabs()}</div><div class="mqfind" id="mq-find">${mqCamps()}<input class="input spg-q" id="mq-q" type="search" placeholder="Search" aria-label="Search business or website" value="${A.esc(MQ.q || '')}" autocomplete="off"></div></div>
+    <div class="mqbox"><div class="mqlist" id="mq-list">${mqList()}</div><div class="mqwork" id="mq-detail" data-oid="${MQ.items[MQ.sel]?.id ?? ''}">${mqDetail()}</div></div>
+    <div id="mq-bulk">${mqBulkHTML()}</div></div>`;
 }
-const mqTabs = () => { const all = MQ.items; return `${MQ_REASONS.map(([k, l]) => { const n = k === 'all' ? all.length : all.filter(i => mqGroup(i.reason) === k).length; return n || k === 'all' ? `<button class="${MQ.reason === k ? 'on' : ''}" data-mqreason="${k}">${l}<span class="n">${A.fmt(n)}</span></button>` : ''; }).join('')}`; };
+/** A filter with nothing left in it goes back to All. */
+function mqTidy() {
+  MQ.reason ||= 'all'; MQ.checked ||= new Set();
+  if (MQ.reason !== 'all' && !MQ.items.some(i => mqGroup(i.reason) === MQ.reason)) MQ.reason = 'all';
+  if (MQ.camp && !MQ.items.some(i => i.campaign_id === MQ.camp)) MQ.camp = 0;
+}
+function mqCamps() {
+  const l = [...new Map(MQ.items.map(i => [i.campaign_id, i.campaign])).entries()];
+  return l.length > 1 ? `<select class="input mqcamp" id="mq-camp" aria-label="Campaign"><option value="0">All campaigns</option>${l.map(([id, n]) => `<option value="${id}" ${MQ.camp === id ? 'selected' : ''}>${A.esc(n)}</option>`).join('')}</select>` : '';
+}
+const mqTabs = () => MQ_REASONS.map(([k, l]) => { const n = k === 'all' ? MQ.items.length : MQ.items.filter(i => mqGroup(i.reason) === k).length; return n || k === 'all' ? `<button role="tab" aria-selected="${MQ.reason === k}" class="${MQ.reason === k ? 'on' : ''}" data-mqreason="${k}">${l}<small class="num">${A.fmt(n)}</small></button>` : ''; }).join('');
+/* Sent or called today (Pacific time), counted by form: what you marked here (kept in this browser) and what the extension sent. */
+const MQ_DAY = 'lh-mq-day', ptDay = (at = Date.now()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(at);
+function mqDay() { try { const d = JSON.parse(localStorage.getItem(MQ_DAY)); if (d?.day === ptDay()) return d; } catch { /* start again */ } return { day: ptDay(), forms: {} }; }
+function mqCounted(ids, on = 1) { const d = mqDay(); for (const id of ids) d.forms[id] = on; try { localStorage.setItem(MQ_DAY, JSON.stringify(d)); } catch { /* only the count */ } }
+function mqToday() { const { day, forms } = mqDay(), n = new Set(Object.keys(forms).filter(k => forms[k]).map(Number)); for (const [id, at] of extSentAt()) if (forms[id] !== 0 && ptDay(at) === day) n.add(id); return n.size; }
 function mqHead() {
-  return `<div class="head"><div><h1>Manual queue</h1><p>${MQ.items.length ? `<b class="num">${A.fmt(MQ.items.length)}</b> ${MQ.items.length === 1 ? 'task needs' : 'tasks need'} you.` : ''} Forms with a CAPTCHA, calls and follow-ups you do by hand.${MQ.done ? ` <span class="okline">${A.ic('check', 12)}${MQ.done} done this session</span>` : ''}${MQ.down ? ' <span class="mqoff">Can’t sync right now. Keep going, it catches up by itself.</span>' : ''}</p></div>
-    <div class="row">${hasExt() ? (extOld() ? `<button class="btn" data-o="extguide" title="The new version tells this page what you sent, so coming back loads nothing">${A.ic('download', 14)}Update the form filler</button>` : `<span class="extok">${A.ic('check', 13)}Form filler installed</span>`) : `<button class="btn primary" data-o="extguide">${A.ic('download', 14)}Get the form filler</button>`}</div></div>`;
+  const n = mqToday();
+  return `<div class="head mqhead"><h1>Manual queue</h1><div class="row"><p>${MQ.down ? '<span class="mqoff">Can’t sync right now. Keep going, it catches up by itself.</span>' : ''}${n ? `<span><b class="num">${A.fmt(n)}</b> done today</span>` : ''}</p>${!hasExt() ? '<button class="btn" data-o="extguide">Get the form filler</button>' : extOld() ? '<button class="btn" data-o="extguide">Update the form filler</button>' : ''}</div></div>`;
 }
+/** Choosing several forms: what to do with them. */
 function mqBulkHTML() {
-  const n = MQ.checked ? MQ.checked.size : 0;
-  if (!n) return MQ.last ? `<div class="mqundo">${A.ic('check', 14)}<span><b>${A.esc(MQ.last.name)}</b> marked sent</span><button class="linkbtn" data-mqundo="${MQ.last.id}">Undo</button><button class="iconbtn sm" data-mqundo="x" aria-label="Dismiss">${A.ic('x', 13)}</button></div>` : '';
-  return `<div class="selbar mqsel"><b class="num">${A.fmt(n)} selected</b><button class="linkbtn" data-mqbulk="all">Select all ${A.fmt(mqFiltered().length)} shown</button><button class="linkbtn" data-mqbulk="none">Clear</button>
-    <div class="selacts">${[...MQ.checked].some(id => { const it = MQ.items.find(i => i.id === id), c = it && OS.campaigns.find(x => x.id === it.campaign_id); return c && c.mode !== 'manual'; }) ? `<button class="btn sm" data-mqbulk="retry" title="The robot tries to send these itself (not for manual campaigns)">${A.ic('retry', 14)}Let the robot send them</button>` : ''}<button class="btn sm ghost" data-mqbulk="sent">${A.ic('check', 14)}Mark sent</button><button class="btn sm ghost" data-mqbulk="skip">${A.ic('x', 14)}Skip</button></div></div>`;
+  if (!MQ.pick) return '';
+  const n = MQ.checked.size, list = mqFiltered(), all = list.length > 0 && list.every(i => MQ.checked.has(i.id)), off = n ? '' : 'disabled';
+  const robot = MQ.items.some(it => MQ.checked.has(it.id) && mqRobot(it));
+  return `<div class="sp-bulkbar"><b class="num">${A.fmt(n)} selected</b><button class="linkbtn" data-mqbulk="${all ? 'none' : 'all'}">${all ? 'Clear' : 'Select all'}</button>${robot ? '<button class="btn sm" data-mqbulk="retry">Let the robot send them</button>' : ''}<button class="btn sm" data-mqbulk="sent" ${off}>I sent them</button><button class="btn sm" data-mqbulk="skip" ${off}>Skip</button><button class="btn sm" data-mqbulk="done">Done</button></div>`;
 }
+/** Can the robot send this one itself? Not in a campaign you send by hand. */
+const mqRobot = it => { const c = OS.campaigns.find(x => x.id === it.campaign_id); return !!c && c.mode !== 'manual'; };
+const mqWhy = it => (it.reason === 'manual' ? domain(it.website) : it.reason === 'followup' ? `Follow-up, step ${it.step}` : REASON_SHORT[it.reason] || 'Couldn’t send');
 function mqList() {
-  const list = mqFiltered();
-  if (!list.length) return `<div class="empty"><b>Nothing matches</b>Try another filter.</div>`;
+  const list = mqFiltered(), max = MQ.limit || 300;
+  if (!list.length) return '<div class="mqnone">Nothing matches.</div>';
   const sel = MQ.items[MQ.sel];
   if (!sel || !list.includes(sel)) MQ.sel = MQ.items.indexOf(list[0]);
-  const mixed = new Set(list.map(it => mqGroup(it.reason))).size > 1;
-  return `<div class="mqlist-h"><b class="num">${A.fmt(list.length)}</b> to do${MQ.done ? ` · <span class="okt">${A.fmt(MQ.done)} done</span>` : ''}<span class="mqkeys"><kbd>↑</kbd><kbd>↓</kbd> move</span></div>` + list.slice(0, MQ.limit || 300).map(it => { const i = MQ.items.indexOf(it), g = mqGroup(it.reason);
-    return `<div class="mqrow ${i === MQ.sel ? 'on' : ''}" data-mq="${i}"><span class="cb ${MQ.checked.has(it.id) ? 'on' : ''}" data-mqchk="${it.id}" role="checkbox" aria-checked="${MQ.checked.has(it.id)}" aria-label="Select"></span>
-      <div class="mqrow-b"><b>${A.esc(cleanCompanyName(it.name, it))}</b><span>${A.esc(domain(it.website))} · ${A.esc(it.campaign)}</span></div>
-      <div class="mqrow-r">${mixed ? `<span class="pill" style="--c:${REASON_C[g]}">${REASON_SHORT[it.reason] || 'Couldn’t send'}</span>` : ''}<small class="num">${ageLbl(it.updated_at)}</small></div></div>`; }).join('')
-    + (list.length > (MQ.limit || 300) ? `<button class="btn ghost sm mqmore" data-mqbulk="more">Show ${A.fmt(Math.min(300, list.length - (MQ.limit || 300)))} more</button>` : '');
+  return list.slice(0, max).map(it => { const i = MQ.items.indexOf(it), text = `<span><b>${A.esc(cleanCompanyName(it.name, it))}</b><small>${A.esc(mqWhy(it))}</small></span>`;
+    return MQ.pick ? `<label class="mqrow"><input type="checkbox" class="nck" data-mqchk="${it.id}" ${MQ.checked.has(it.id) ? 'checked' : ''}>${text}</label>` : `<button class="mqrow ${i === MQ.sel ? 'on' : ''}" data-mq="${i}" ${i === MQ.sel ? 'aria-current="true"' : ''}>${text}</button>`; }).join('')
+    + (list.length > max ? `<button class="linkbtn mqmore" data-mqbulk="more">Show ${A.fmt(Math.min(300, list.length - max))} more</button>` : '');
 }
+/** Everything about sending one form: its campaign, profile, message, and the link that opens it filled in (with the extension). */
+function mqForm(it) {
+  const c = OS.campaigns.find(x => x.id === it.campaign_id), snd = itemSender(it, c), lead = leadFor(it), stx = c ? stepText(c, it.step, it.variant) : null;
+  const subj = stx ? personalize(stx.subject, lead, snd) : '', msg = stx ? personalize(stx.message, lead, snd) : '', url = it.form_url || it.website;
+  const byForm = !['call', 'email', 'sms', 'voicedrop'].includes(it.reason);
+  return { c, snd, subj, msg, url, fill: byForm && hasExt() && it.fill_token && snd && subj && msg && url && it.reason !== 'login-required' ? fillUrl(it, c, snd, url, subj, msg) : null };
+}
+const mqLast = () => (MQ.last ? `<span>${A.esc(MQ.last.name)} sent</span>${MQ.last.fixed ? '' : `<button class="linkbtn" data-mqundo="${MQ.last.id}">Undo</button>`}` : '');
 function mqDetail() {
-  const it = MQ.items[MQ.sel]; if (!it || !mqFiltered().includes(it)) return `<div class="empty">Pick a form on the left.</div>`;
-  const c = OS.campaigns.find(x => x.id === it.campaign_id), snd = itemSender(it, c), lead = leadFor(it);
-  const stx = c ? stepText(c, it.step, it.variant) : null;
-  const subj = stx ? personalize(stx.subject, lead, snd) : '', msg = stx ? personalize(stx.message, lead, snd) : '';
-  const url = it.form_url || it.website;
-  const list = mqFiltered(), pos = list.indexOf(it);
-  if (it.reason === 'call') return mqCall(it, c, lead, msg, pos, list);
-  if (['email', 'sms', 'voicedrop'].includes(it.reason)) return mqTask(it, c, lead, subj, msg, pos, list);
-  const canFill = hasExt() && it.fill_token && snd && subj && msg && url && it.reason !== 'login-required';
-  const copyRow = (k, v, big) => v ? `<div class="mqp-row${big ? ' big' : ''}"><span class="k">${k}</span><span class="val">${A.esc(v)}</span><button class="dcopy" data-copy="${A.esc(v)}" title="Copy ${k.toLowerCase()}">${A.ic('copy', 12)}<span>Copy</span></button></div>` : '';
-  const hasCap = it.reason === 'captcha' || it.form_status === 1;
-  // Only say something when the task isn't a plain "send this form" (a manual campaign's normal case needs no note).
-  const note = it.reason === 'interrupted' ? 'The robot stopped while sending this one. Check on the site whether it went through before sending again.'
-    : it.reason === 'followup' ? `Follow-up, step ${it.step}.${hasCap ? ' The site has a CAPTCHA.' : ''}`
-    : hasCap ? 'This site has a CAPTCHA: solve it, then press send.'
-    : it.reason === 'directory-page' ? 'Their listed website is a directory profile (Yelp, Houzz…). Look up their own site, or skip.'
-    : ['no-contact-form', 'no-form'].includes(it.reason) ? 'No contact form was found on their site. Reach them by phone or email, or skip.'
-    : it.reason === 'no-solicitation' ? 'Their site asks not to be pitched through its form. Decide whether to reach them another way, or skip.'
-    : !['manual', 'captcha'].includes(it.reason) ? `The robot couldn’t send this one: ${(reasonText(it.reason) || 'unknown problem').replace(/^./, ch => ch.toLowerCase())}. Try it yourself, or skip it.` : '';
-  const multi = c && (c.variants || []).length;
-  const meta = [it.city ? `${it.city}${it.region ? ', ' + it.region : ''}` : '', it.campaign, multi ? `Variant ${it.variant || 'A'}` : '', snd ? `as ${snd.first_name} ${snd.last_name}` : ''].filter(Boolean);
-  const from = snd ? [['First name', snd.first_name], ['Last name', snd.last_name], ['Email', snd.email], ['Phone', snd.phone], ['Company', snd.company], ['Website', snd.website]].filter(x => x[1]) : [];
-  return `<div class="mqw-h"><div class="mqw-id"><div><h2>${A.esc(cleanCompanyName(it.name, it))}</h2><p>${url ? `<a href="${A.esc(url)}" target="_blank" rel="noopener">${A.esc(domain(url))}${A.ic('ext', 11)}</a> · ` : ''}${A.esc(meta.join(' · '))}</p></div></div>
-      <div class="mqw-nav"><button class="iconbtn sm" data-mqnav="-1" aria-label="Previous" ${pos <= 0 ? 'disabled' : ''}>${A.ic('back', 14)}</button><span class="num">${pos + 1} / ${list.length}</span><button class="iconbtn sm" data-mqnav="1" aria-label="Next" ${pos >= list.length - 1 ? 'disabled' : ''}>${A.ic('arrow', 14)}</button></div></div>
-    <div class="mqw-b">
-      ${note ? `<div class="mqnote ${it.reason === 'interrupted' ? 'warn' : ''}">${A.ic('alert', 14)}<span>${A.esc(note)}</span></div>` : ''}
-      ${canFill ? `<a class="btn primary mqopen" href="${A.esc(fillUrl(it, c, snd, url, subj, msg))}" target="_blank" rel="noopener" data-mqopened>${A.ic('edit', 15)}Fill form<span class="kbd2">F</span></a><p class="mqhint">Opens the site filled in. Press send there and it’s marked sent here automatically.</p>`
-        : url ? `<a class="btn primary mqopen" href="${A.esc(url)}" target="_blank" rel="noopener" data-mqopened>${A.ic('ext', 15)}Open the form<span class="kbd2">F</span></a>${hasExt() ? '' : `<p class="mqhint">Copy the fields below into the form. <button class="linkbtn" data-o="extguide">Get the form filler</button> to skip the copy-paste.</p>`}` : ''}
-      <div class="mqpreview">
-        ${copyRow('Subject', subj)}${copyRow('Message', msg, true)}
-        ${snd ? `<details class="mqp-from" open><summary><span class="k">From</span><span class="val">${A.esc(`${snd.first_name} ${snd.last_name}`)} · ${A.esc(snd.email)}${snd.phone ? ' · ' + A.esc(snd.phone) : ''}</span><em>${canFill ? 'Show fields' : 'Fields'}</em></summary>
-          <div class="mqp-grid">${from.map(([k, v]) => `<button class="mqp-cell" data-copy="${A.esc(v)}" title="Copy ${k.toLowerCase()}"><small>${k}</small><b>${A.esc(v)}</b></button>`).join('')}</div></details>`
-          : `<div class="mqnote warn">${A.ic('alert', 14)}<span>No sender profile on this campaign yet. Pick one in the campaign's settings.</span></div>`}
-      </div>
-    </div>
-    <div class="mqw-f"><div class="kebab mqkebab"><button class="iconbtn" data-o="mqmore" aria-label="More options" aria-haspopup="menu" title="More options">⋯</button>${MQ.more ? `<div class="menu up" role="menu">
-        <button role="menuitem" data-mqact="skipdown" title="The site won't open for you either: skip it and note why">${A.ic('x', 14)}Site doesn’t load</button>
-        ${c && c.mode !== 'manual' ? `<button role="menuitem" data-mqact="retry" title="The robot tries to send this form itself (R)">${A.ic('retry', 14)}Let the robot send it</button>` : ''}
-        <button role="menuitem" class="danger" data-mqact="dnc" title="Nothing is sent to this business again, from any campaign">${A.ic('shield', 14)}Never contact this business</button></div>` : ''}</div>
-      <span class="mqw-main"><button class="btn" data-mqact="skip">Skip<span class="kbd2">X</span></button><button class="btn primary okbtn" data-mqact="sent">${A.ic('check', 14)}Mark as sent<span class="kbd2">S</span></button></span></div>`;
+  const it = MQ.items[MQ.sel]; if (!it || !mqFiltered().includes(it)) return '<div class="mqnone">Pick a form.</div>';
+  const { c, snd, subj, msg, url, fill } = mqForm(it), k = it.reason, call = k === 'call', task = ['email', 'sms', 'voicedrop'].includes(k), tel = String(it.phone || '').replace(/[^\d+]/g, '');
+  const big = (href, label, key = '') => `<a class="btn primary mqopen" href="${A.esc(href)}" ${/^https?:/.test(href) ? 'target="_blank" rel="noopener" data-mqopened' : ''}>${label}${key ? `<kbd>${key}</kbd>` : ''}</a>`;
+  const hasCap = k === 'captcha' || it.form_status === 1;
+  // What this one needs from you, in a few words; longer only when it isn't a plain "send this form".
+  const warn = k === 'interrupted' ? 'The robot stopped while sending this one. Check on the site if it went through before you send again.'
+    : k === 'directory-page' ? 'Their website is a directory profile. Look up their own site, or skip.'
+    : ['no-contact-form', 'no-form'].includes(k) ? 'No contact form was found on their site. Call or email them, or skip.'
+    : k === 'no-solicitation' ? 'Their site asks not to be pitched through its form.'
+    : !call && !task && !['manual', 'captcha', 'followup'].includes(k) ? `The robot couldn’t send this one: ${(reasonText(k) || 'unknown problem').replace(/^./, ch => ch.toLowerCase())}.` : '';
+  let go, hint = '';
+  if (call || k === 'voicedrop') go = it.phone ? big(`tel:${tel}`, `Call ${A.esc(it.phone)}`) : '<span class="warn">No phone number for this business.</span>';
+  else if (k === 'sms') go = it.phone ? big(`sms:${tel}?&body=${encodeURIComponent(msg)}`, `Text ${A.esc(it.phone)}`) : '<span class="warn">No phone number for this business.</span>';
+  else if (k === 'email') go = it.email ? big(`mailto:${it.email}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`, `Email ${A.esc(it.email)}`) : '<span class="warn">No email found for this business.</span>';
+  else if (fill) { go = big(fill, 'Fill form', 'F'); hint = hasCap ? 'Solve the CAPTCHA, press send.' : 'Check it, press send.'; }
+  else if (url) { go = big(url, 'Open the form', 'F'); hint = hasExt() ? 'Fill it in with the details below.' : 'Fill it in with the details below, or <button class="linkbtn" data-o="extguide">get the form filler</button>'; }
+  else go = '<span class="warn">No website for this business.</span>';
+  const title = call || k === 'voicedrop' ? 'Script' : k === 'sms' ? 'Text' : subj;
+  const fields = snd ? [['Subject', subj], ['First name', snd.first_name], ['Last name', snd.last_name], ['Email', snd.email], ['Phone', snd.phone], ['Company', snd.company], ['Website', snd.website]].filter(x => x[1]) : [];
+  const open = MQ.hand ?? (!fill && !call && !task), site = it.website || url;
+  const act = (a, l, key = '', cls = '') => `<button class="btn ${cls}" data-mqact="${a}">${l}${key ? `<kbd>${key}</kbd>` : ''}</button>`;
+  const done = call ? `<button class="btn" data-mqcall="noanswer">No answer</button><button class="btn" data-mqcall="voicemail">Left voicemail</button><button class="btn" data-mqcall="talked">Talked</button>`
+    : task ? `<button class="btn" data-mqtask="${k}">${{ email: 'I sent it', sms: 'I texted them', voicedrop: 'I left it' }[k]}<kbd>S</kbd></button>` : act('sent', 'I sent it', 'S');
+  return `<div class="mqw-b"><button class="linkbtn mqback" data-mqback>‹ All ${A.fmt(mqFiltered().length)}</button>
+      <h2>${A.esc(cleanCompanyName(it.name, it))}</h2><p class="mqsub">${[site ? `<a href="${A.esc(site)}" target="_blank" rel="noopener">${A.esc(domain(site))}</a>` : '', it.city ? A.esc([it.city, it.region].filter(Boolean).join(', ')) : '', it.step > 1 ? `step ${it.step}` : ''].filter(Boolean).join(', ')}</p>
+      ${warn ? `<p class="mqwarn">${A.esc(warn)}</p>` : ''}
+      <div class="mqgo">${go}${hint ? `<span>${hint}</span>` : ''}</div>
+      <div class="mqmsg">${title ? `<h3>${A.esc(title)}</h3>` : ''}<p>${A.esc(msg || 'No text written for this step.')}</p>${msg ? `<button class="linkbtn dcopy" data-copy="${A.esc(msg)}"><span>Copy</span></button>` : ''}</div>
+      ${snd ? `<div class="mqas"><span>Sends as <b>${A.esc([snd.first_name, snd.last_name].filter(Boolean).join(' ') || snd.email)}</b>, ${A.esc(it.campaign)}${c && (c.variants || []).length ? `, variant ${it.variant || 'A'}` : ''}</span>${call ? '' : `<button class="linkbtn" data-mqhand aria-expanded="${open}">${open ? 'Hide details' : 'Copy details'}</button>`}</div>
+        ${open && !call ? `<div class="mqhand">${fields.map(([l, v]) => `<button data-copy="${A.esc(v)}" title="Copy ${l.toLowerCase()}"><small>${l}</small><b>${A.esc(v)}</b></button>`).join('')}</div>` : ''}` : '<p class="mqwarn">This campaign has no sender profile. Pick one in its settings.</p>'}</div>
+    <div class="mqw-f"><span class="mqlast" id="mq-last" aria-live="polite">${mqLast()}</span><button class="iconbtn" data-mqmenu aria-label="More" aria-haspopup="menu">${A.ic('dots', 17)}</button>${act('skip', 'Skip', 'X')}${done}</div>`;
 }
-function mqCall(it, c, lead, script, pos, list) {
-  const tel = String(it.phone || '').replace(/[^\d+]/g, '');
-  return `<div class="mqw-h"><div><h2>${A.esc(cleanCompanyName(it.name, it))}</h2><p>Call · step ${it.step} · ${A.esc(it.campaign)}${A.esc(asWho(it, c))}</p></div><div class="mqw-nav"><button class="iconbtn sm" data-mqnav="-1" aria-label="Previous" ${pos <= 0 ? 'disabled' : ''}>${A.ic('back', 14)}</button><span class="num">${pos + 1} / ${list.length}</span><button class="iconbtn sm" data-mqnav="1" aria-label="Next" ${pos >= list.length - 1 ? 'disabled' : ''}>${A.ic('arrow', 14)}</button></div></div>
-    <div class="mqw-b">
-      ${it.phone ? `<a class="btn primary mqopen" href="tel:${A.esc(tel)}">${A.ic('phone', 15)}Call ${A.esc(it.phone)}</a>` : `<div class="note">${A.ic('alert')}<div>No phone number for this business. Skip it or mark the outcome.</div></div>`}
-      ${it.website ? `<a class="linkbtn muted" href="${A.esc(it.website)}" target="_blank" rel="noopener">${A.esc(domain(it.website))}</a>` : ''}
-      <div class="callscript"><h6>Script</h6><p>${A.esc(script || 'No script written for this step.')}</p></div>
-    </div>
-    <div class="mqw-f"><span class="help" style="width:100%">How did it go?</span><button class="btn primary" data-mqcall="talked">Talked</button><button class="btn" data-mqcall="voicemail">Left voicemail</button><button class="btn" data-mqcall="noanswer">No answer</button><button class="btn" data-mqact="replied" title="Stops their sequence">${A.ic('messages', 14)}They replied</button><button class="btn ghost" data-mqact="skip" style="margin-left:auto">Skip</button></div>`;
-}
-/** Email, SMS and voice-drop steps: everything to send it yourself, then mark it done. */
-function mqTask(it, c, lead, subj, msg, pos, list) {
-  const tel = String(it.phone || '').replace(/[^\d+]/g, ''), k = it.reason, ch = chOf(k);
-  const copy = (label, v) => v ? `<div class="mfield"><span class="k">${label}</span><span class="val">${A.esc(v)}</span><button class="dcopy" data-copy="${A.esc(v)}">${A.ic('copy', 12)}<span>Copy</span></button></div>` : '';
-  const main = k === 'email' ? (it.email ? `<a class="btn primary mqopen" href="mailto:${A.esc(it.email)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}">${A.ic('mail', 15)}Email ${A.esc(it.email)}</a>` : `<div class="note">${A.ic('alert')}<div>No email found for this business. Use their contact form or skip it.</div></div>`)
-    : it.phone ? (k === 'sms' ? `<a class="btn primary mqopen" href="sms:${A.esc(tel)}?&body=${encodeURIComponent(msg)}">${A.ic('messages', 15)}Text ${A.esc(it.phone)}</a>` : `<a class="btn primary mqopen" href="tel:${A.esc(tel)}">${A.ic('phone', 15)}Call ${A.esc(it.phone)} to leave the voicemail</a>`)
-    : `<div class="note">${A.ic('alert')}<div>No phone number for this business. Skip it.</div></div>`;
-  const done = { email: 'Mark sent', sms: 'Mark texted', voicedrop: 'Mark dropped' }[k];
-  return `<div class="mqw-h"><div><h2>${A.esc(cleanCompanyName(it.name, it))}</h2><p>${ch.label} · step ${it.step} · ${A.esc(it.campaign)}${A.esc(asWho(it, c))}</p></div><div class="mqw-nav"><button class="iconbtn sm" data-mqnav="-1" aria-label="Previous" ${pos <= 0 ? 'disabled' : ''}>${A.ic('back', 14)}</button><span class="num">${pos + 1} / ${list.length}</span><button class="iconbtn sm" data-mqnav="1" aria-label="Next" ${pos >= list.length - 1 ? 'disabled' : ''}>${A.ic('arrow', 14)}</button></div></div>
-    <div class="mqw-b">
-      ${main}
-      ${it.website ? `<a class="linkbtn muted" href="${A.esc(it.website)}" target="_blank" rel="noopener">${A.esc(domain(it.website))}</a>` : ''}
-      <div class="mqfields"><div>${k === 'email' ? copy('To', it.email) + copy('Subject', subj) : copy('Phone', it.phone)}${copy(k === 'voicedrop' ? 'Script' : 'Message', msg || 'No text written for this step.')}</div></div>
-    </div>
-    <div class="mqw-f"><button class="btn primary" data-mqtask="${k}">${A.ic('check', 14)}${done}</button><button class="btn" data-mqact="replied" title="Stops their sequence">${A.ic('messages', 14)}They replied</button><button class="btn" data-mqact="skip">Skip</button></div>`;
+function mqMenu(btn) {
+  const it = MQ.items[MQ.sel]; if (!it) return; const mi = (a, l, cls = '') => `<button role="menuitem" class="${cls}" data-mqact="${a}">${l}</button>`, form = !['call', 'email', 'sms', 'voicedrop'].includes(it.reason);
+  ntMenuOpen(btn, (form ? mi('skipdown', 'Site doesn’t load') : '') + (form && mqRobot(it) ? mi('retry', 'Let the robot send it') : '') + mi('replied', 'They replied') + '<button role="menuitem" data-mqpick>Select several</button>' + mi('dnc', 'Never contact them', 'danger'));
 }
 function mqRender(parts = ['list', 'detail', 'bulk']) {
   if (parts.includes('list')) { const el = A.$('#mq-list'); if (el) el.innerHTML = mqList(); }
   if (parts.includes('detail')) { const el = A.$('#mq-detail'); if (el) { el.innerHTML = mqDetail(); el.dataset.oid = MQ.items[MQ.sel]?.id ?? ''; } }
   if (parts.includes('bulk')) { const el = A.$('#mq-bulk'); if (el) el.innerHTML = mqBulkHTML(); }
-  document.querySelector('#mq-list .on')?.scrollIntoView({ block: 'nearest' });
+  const last = A.$('#mq-last'); if (last && !parts.includes('detail')) last.innerHTML = mqLast();
+  // Keep the open form in view, moving only the list (never the page).
+  const l = A.$('#mq-list'), on = l?.querySelector('.on'); if (on && l.clientHeight) { const a = on.getBoundingClientRect(), b = l.getBoundingClientRect(); if (a.top < b.top + 8) l.scrollTop -= b.top + 8 - a.top; else if (a.bottom > b.bottom - 8) l.scrollTop += a.bottom - b.bottom + 8; }
 }
 function mqMove(step) {
   const list = mqFiltered(), pos = list.indexOf(MQ.items[MQ.sel]);
@@ -1300,11 +1287,12 @@ function mqPaint() { MQ.quiet = true; try { A.render(); } finally { MQ.quiet = f
 function mqDraw() {
   if (A.currentView() !== 'manual') return;
   if (!MQ.items.length || !A.$('#mq-list')) return mqPaint();
-  const was = A.$('#mq-detail').dataset.oid;
+  const was = A.$('#mq-detail').dataset.oid; mqTidy();
   mqRender(['list', 'bulk']); if (String(MQ.items[MQ.sel]?.id) !== was) mqRender(['detail']);
   A.$('#mq-tabs').innerHTML = mqTabs(); mqHeadDraw();
+  if (A.$('#mq-camp') && !mqCamps()) document.querySelectorAll('#mq-find .mqcamp, #mq-find .ns').forEach(x => x.remove());
 }
-function mqHeadDraw() { const h = document.querySelector('.head p'); if (h && A.currentView() === 'manual') h.outerHTML = mqHead().match(/<p>[\s\S]*?<\/p>/)[0]; }
+function mqHeadDraw() { const h = document.querySelector('.mqhead'); if (h && A.currentView() === 'manual') h.outerHTML = mqHead(); }
 /** Forms that came into the queue (or changed) since it was last read, newest first on top. Reads only those rows. */
 async function mqLoadNew() {
   if (!MQ.since) { MQ.loaded = false; MQ.loading = false; return loadManual(); }
@@ -1323,7 +1311,7 @@ function mqGone(ids) {
   MQ.items = MQ.items.filter(x => !ids.has(x.id)); const n = before - MQ.items.length; if (!n) return 0;
   for (const id of ids) MQ.checked?.delete(id);
   const next = ids.has(cur?.id) ? list.slice(pos).find(x => !ids.has(x.id)) || list.filter(x => !ids.has(x.id)).at(-1) : cur;
-  MQ.sel = Math.max(0, MQ.items.indexOf(next)); MQ.done = (MQ.done || 0) + n;
+  MQ.sel = Math.max(0, MQ.items.indexOf(next));
   mqCount(); mqSave(); mqDraw();
   return n;
 }
@@ -1333,16 +1321,27 @@ function mqExtTold() {
   if (!MQ.loaded) return;
   const held = new Set(extPending()), sent = extSentAt(), ids = new Set(MQ.items.filter(x => held.has(x.id) || sent.get(x.id) > (x.seen || 0)).map(x => x.id));
   if (held.size) MQ.down = true;
+  const shown = MQ.items.filter(x => ids.has(x.id));
+  if (shown.length) { mqCounted(ids); const x = shown.find(y => y.id === MQ.opening) || shown[0]; MQ.last = { id: x.id, name: cleanCompanyName(x.name, x), item: x, at: MQ.items.indexOf(x), fixed: held.has(x.id) }; }
   if (ids.size && mqGone(ids)) { for (const id of ids) MQ.opened?.delete(id); A.syncLater(); }
 }
 /* An extension older than 1.7.0 doesn't say what it sent: ask about the forms you opened with Fill form. */
 const extTells = () => 'lhSent' in document.documentElement.dataset;
-function mqOpened() { const it = MQ.items[MQ.sel]; if (it && hasExt() && !extTells()) (MQ.opened ||= new Set()).add(it.id); }
+function mqOpened() { const it = MQ.items[MQ.sel]; MQ.opening = it?.id; if (it && hasExt() && !extTells()) (MQ.opened ||= new Set()).add(it.id); }
 async function mqCheckOpened() {
   const ids = [...MQ.opened].slice(-100), r = await A.api('GET', `/api/outreach/items?ids=${ids.join(',')}`);
   const still = new Set(r.items.filter(x => x.status === 'manual').map(x => x.id)), gone = new Set(ids.filter(id => !still.has(id)));
   for (const id of gone) MQ.opened.delete(id);
-  if (gone.size && mqGone(gone)) A.syncLater();
+  mqCounted(gone); if (gone.size && mqGone(gone)) A.syncLater();
+}
+/** Next form, pressed in the extension after a send: open the next one here and hand over its link. Never the one just sent. */
+function mqExtNext() {
+  if (!MQ.loaded) return;
+  const list = mqFiltered(), at = Math.max(0, list.indexOf(MQ.items[MQ.sel]));
+  for (const it of [...list.slice(at), ...list.slice(0, at)]) {
+    const url = it.id !== MQ.opening && mqForm(it).fill; if (!url) continue;
+    MQ.sel = MQ.items.indexOf(it); mqOpened(); mqDraw(); document.documentElement.dataset.lhNext = url; return;
+  }
 }
 /** Back on the queue: usually nothing to ask. age: how old "what came in" may be. */
 function mqBack(age = MQ_AGE) {
@@ -1358,9 +1357,10 @@ const MQ_SAID = { sent: 'Marked as sent', retry: 'Sent back to the robot', skip:
 async function mqAction(act, outcome) {
   const it = MQ.items[MQ.sel]; if (!it) return;
   mqBoxAdd([it], act, outcome);
+  if (act === 'sent' || act === 'call') mqCounted([it.id]);
   MQ.last = act === 'sent' || act === 'call' ? { id: it.id, name: cleanCompanyName(it.name, it), item: it, at: MQ.sel } : null;
   mqGone(new Set([it.id]));
-  A.toast(outcome === 'site-down' ? 'Skipped: site doesn’t load' : MQ_SAID[act]);
+  if (act !== 'sent') A.toast(outcome === 'site-down' ? 'Skipped: site doesn’t load' : MQ_SAID[act]);   // a send shows next to the buttons, with Undo
   A.syncLater(); await mqFlush();
 }
 /* The outbox: what you did here that LeadsHunter hasn't confirmed yet (localStorage). It's sent right away; when LeadsHunter
@@ -1389,7 +1389,7 @@ function mqFlush() {
       catch (e) {
         if (mqIsDown(e)) { MQ.down = e.status !== 401; mqBoxSave([...mqBox().filter(x => x.id !== m.id), m]); break; }
         const it = MQ_ITEMS.get(m.id);   // refused: say why. Gone or already sent another way stays out of the queue; anything else comes back
-        if (it && e.status !== 404 && !(m.action !== 'retry' && e.status === 409)) { MQ.items.unshift(it); MQ.sel++; MQ.done = Math.max(0, (MQ.done || 0) - 1); mqCount(); mqSave(); mqDraw(); }
+        if (it && e.status !== 404 && !(m.action !== 'retry' && e.status === 409)) { MQ.items.unshift(it); MQ.sel++; mqCounted([m.id], 0); mqCount(); mqSave(); mqDraw(); }
         if (it) A.toast(e.message, 'alert');
       }
       mqBoxSave(mqBox().filter(x => x.id !== m.id)); MQ_ITEMS.delete(m.id);
@@ -1407,9 +1407,9 @@ async function mqBulk(act) {
     try { const r = MQ.down ? null : await A.api('POST', '/api/outreach/bulk', { ids: part.map(x => x.id), action: act }); if (!r) mqBoxAdd(part, act); else left += part.length - r.done; }
     catch (e) { if (!mqIsDown(e)) { A.toast(e.message, 'alert'); left += part.length; continue; } MQ.down = e.status !== 401; mqBoxAdd(part, act); }
   }
-  MQ.checked.clear(); MQ.last = null;
+  MQ.checked.clear(); MQ.pick = false; MQ.last = null; if (act === 'sent' && !left) mqCounted(items.map(x => x.id));
   A.toast(`${MQ_SAID[act]}: ${A.fmt(items.length - left)}`); A.syncLater();
-  if (left) await loadManual(); else mqGone(new Set(items.map(x => x.id)));   // some couldn't: read which are still here
+  if (left) { await loadManual(); mqDraw(); } else mqGone(new Set(items.map(x => x.id)));   // some couldn't: read which are still here
 }
 
 /* ------------------------------------------------------------------ messages: notes for drafting outreach */
@@ -2423,8 +2423,8 @@ async function onClick(e) {
     if (id !== 'x' && MQ.sending === +id) await mqFlush();
     if (id !== 'x' && last?.item && mqBox().some(x => x.id === +id)) {
       mqBoxSave(mqBox().filter(x => x.id !== +id)); MQ.items.splice(Math.min(last.at, MQ.items.length), 0, last.item); MQ.sel = MQ.items.indexOf(last.item);
-      MQ.done = Math.max(0, (MQ.done || 0) - 1); mqCount(); mqSave(); mqPaint(); A.toast('Back in the queue');
-    } else if (id !== 'x') { try { await A.api('POST', `/api/outreach/${+id}`, { action: 'unsend' }); MQ.done = Math.max(0, (MQ.done || 0) - 1); await loadManual(); const at = MQ.items.findIndex(i => i.id === +id); MQ.sel = Math.max(0, at); mqPaint(); A.toast(at >= 0 ? 'Back in the queue' : 'Not sent after all: the robot will send it'); A.syncLater(); } catch (err) { A.toast(err.message, 'alert'); } }
+      mqCounted([+id], 0); mqCount(); mqSave(); mqDraw(); A.toast('Back in the queue');
+    } else if (id !== 'x') { try { await A.api('POST', `/api/outreach/${+id}`, { action: 'unsend' }); mqCounted([+id], 0); await loadManual(); const at = MQ.items.findIndex(i => i.id === +id); MQ.sel = Math.max(0, at); mqDraw(); A.toast(at >= 0 ? 'Back in the queue' : 'Not sent after all: the robot will send it'); A.syncLater(); } catch (err) { A.toast(err.message, 'alert'); } }
     else mqRender(['bulk']);
     return;
   }
@@ -2482,24 +2482,26 @@ async function onClick(e) {
   }
   const day = t.closest('[data-day]');
   if (day) { const c = curCampaign(); const set = new Set(c.weekdays); const d = day.dataset.day; set.has(d) ? set.delete(d) : set.add(d); if (!set.size) { A.toast('Keep at least one sending day.', 'alert'); return; } day.classList.toggle('on'); saveSetting(c, { weekdays: [...set].join('') }); return; }
-  const chk = t.closest('[data-mqchk]');
-  if (chk) { const id = +chk.dataset.mqchk; MQ.checked.has(id) ? MQ.checked.delete(id) : MQ.checked.add(id); mqRender(['list', 'bulk']); return; }
   const mqr = t.closest('[data-mqreason]');
-  if (mqr) { MQ.reason = mqr.dataset.mqreason; mqPaint(); return; }
+  if (mqr) { MQ.reason = mqr.dataset.mqreason; mqPaint(); document.querySelector('#mq-tabs .on')?.focus({ preventScroll: true }); return; }
+  if (t.closest('[data-mqback]')) { MQ.open = false; document.querySelector('.mqv')?.classList.remove('open'); mqRender([]); return; }
+  if (t.closest('[data-mqhand]')) { MQ.hand = t.closest('[data-mqhand]').getAttribute('aria-expanded') !== 'true'; mqRender(['detail']); return; }
+  const mqm = t.closest('[data-mqmenu]');
+  if (mqm) { document.querySelector('.pbmenu') ? ntMenuClose() : mqMenu(mqm); return; }
+  if (t.closest('[data-mqpick]')) { ntMenuClose(); MQ.pick = true; MQ.checked.clear(); MQ.open = false; document.querySelector('.mqv')?.classList.remove('open'); mqRender(['list', 'bulk']); return; }
   const mqb = t.closest('[data-mqbulk]');
-  if (mqb) { const a = mqb.dataset.mqbulk; if (a === 'all') { mqFiltered().forEach(i => MQ.checked.add(i.id)); mqRender(['list', 'bulk']); } else if (a === 'none') { MQ.checked.clear(); mqRender(['list', 'bulk']); } else if (a === 'more') { MQ.limit = (MQ.limit || 300) + 300; mqRender(['list']); } else { mqb.disabled = true; mqBulk(a); } return; }
+  if (mqb) { const a = mqb.dataset.mqbulk; if (a === 'all') { mqFiltered().forEach(i => MQ.checked.add(i.id)); mqRender(['list', 'bulk']); } else if (a === 'none') { MQ.checked.clear(); mqRender(['list', 'bulk']); } else if (a === 'done') { MQ.pick = false; MQ.checked.clear(); mqRender(['list', 'bulk']); } else if (a === 'more') { MQ.limit = (MQ.limit || 300) + 300; mqRender(['list']); } else { mqb.disabled = true; mqBulk(a); } return; }
   const mqn = t.closest('[data-mqnav]');
   if (mqn) { mqMove(+mqn.dataset.mqnav); return; }
   const mq = t.closest('[data-mq]');
-  if (mq) { MQ.sel = +mq.dataset.mq; mqRender(['list', 'detail']); return; }
+  if (mq) { MQ.sel = +mq.dataset.mq; MQ.open = true; document.querySelector('.mqv')?.classList.add('open'); mqRender(['list', 'detail']); if (innerWidth <= 760) window.scrollTo(0, 0); return; }
   const mqc = t.closest('[data-mqcall]');
   if (mqc) { mqAction('call', mqc.dataset.mqcall); return; }
   const mqt = t.closest('[data-mqtask]');
   if (mqt) { mqAction('sent', mqt.dataset.mqtask); return; }
-  if (MQ.more && !t.closest('.mqkebab')) { MQ.more = false; document.querySelector('.mqkebab .menu')?.remove(); }   // click outside closes the ⋯ menu
   const mqa = t.closest('[data-mqact]');
-  if (mqa) { MQ.more = false; mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
-  if (!t.closest('.pbmenu, [data-nmenu], [data-bizmenu], [data-spmenu], [data-spbizmenu]')) ntMenuClose();   // a click anywhere else closes a card's menu
+  if (mqa) { ntMenuClose(); mqa.dataset.mqact === 'skipdown' ? mqAction('skip', 'site-down') : mqAction(mqa.dataset.mqact); return; }
+  if (!t.closest('.pbmenu, [data-nmenu], [data-bizmenu], [data-spmenu], [data-spbizmenu], [data-mqmenu]')) ntMenuClose();   // a click anywhere else closes a card's menu
   const nma = t.closest('[data-nmact]');
   if (nma) { noteMenuAct(nma.dataset.nmact, +nma.dataset.nid); return; }
   const bma = t.closest('[data-bmact]');
@@ -2603,7 +2605,6 @@ async function onClick(e) {
     case 'savebiz': await saveBiz(+b.dataset.bid || null); break;
     case 'delbiz': delBizModal(+b.dataset.bid); break;
     case 'delbizok': await delBizGo(b); break;
-    case 'mqmore': MQ.more = !MQ.more; mqRender(['detail']); break;
     case 'selall': { const P = cp(c.id); P.sel = new Set((P.items || []).filter(i => SENT.includes(i.status)).map(i => i.id)); A.$('#c-items').innerHTML = itemsHTML(c); break; }
     case 'selnone': cp(c.id).sel = new Set(); A.$('#c-items').innerHTML = itemsHTML(c); break;
     case 'unsendsel': {
@@ -2951,6 +2952,7 @@ function onChange(e) {
     if (t.name === 'acwhen') { AC.when = t.value; acModal(); }
     return;
   }
+  if (t.dataset.mqchk) { const id = +t.dataset.mqchk; t.checked ? MQ.checked.add(id) : MQ.checked.delete(id); mqRender(['bulk']); return; }
   if (t.id === 'mq-camp') { MQ.camp = +t.value || 0; mqRender(['list', 'detail']); return; }
 }
 function onKey(e) {
@@ -2973,10 +2975,11 @@ function onKey(e) {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.paper[data-note]')) { e.preventDefault(); e.target.click(); return; }
   if (e.target.id === 'del-in' && e.key === 'Enter') { e.preventDefault(); document.querySelector('[data-o="delcampok"]:not([disabled])')?.click(); return; }
   if (A.currentView() !== 'manual' || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('.scrim') || e.metaKey || e.ctrlKey) return;
+  if (MQ.pick || document.querySelector('.pbmenu')) return;   // choosing several: the keys would act on one form
   const k = e.key.toLowerCase();
   if (k === 'j' || e.key === 'ArrowDown') { e.preventDefault(); mqMove(1); }
   else if (k === 'k' || e.key === 'ArrowUp') { e.preventDefault(); mqMove(-1); }
-  else if (k === 's') { e.preventDefault(); mqAction('sent'); }
+  else if (k === 's') { const r = MQ.items[MQ.sel]?.reason; e.preventDefault(); if (r !== 'call') mqAction('sent', ['email', 'sms', 'voicedrop'].includes(r) ? r : undefined); }
   else if (k === 'r') { const it = MQ.items[MQ.sel], c = it && OS.campaigns.find(x => x.id === it.campaign_id); if (c && c.mode !== 'manual') { e.preventDefault(); mqAction('retry'); } }
   else if (k === 'x') { e.preventDefault(); mqAction('skip'); }
   else if (k === 'f') { const a = document.querySelector('a.mqopen'); if (a) { e.preventDefault(); mqOpened(); window.open(a.href, '_blank', 'noopener'); } }
@@ -3054,10 +3057,11 @@ export function install(ctx) {
   document.addEventListener('touchmove', (e) => { if (ntDrag.started || ntDrag.armed && ntDrag.card) e.preventDefault(); }, { passive: false });
   window.addEventListener('hashchange', () => { stopPoll(); flushSave(); ntFlush(); flushSteps(); ntMenuClose(); });
   addEventListener('scroll', () => document.querySelector('.pbmenu') && ntMenuClose(), { passive: true });
-  document.addEventListener('pointerdown', (e) => { if (document.querySelector('.pbmenu') && !e.target.closest?.('.pbmenu, [data-nmenu], [data-bizmenu], [data-spmenu], [data-spbizmenu]')) ntMenuClose(); }, true);
+  document.addEventListener('pointerdown', (e) => { if (document.querySelector('.pbmenu') && !e.target.closest?.('.pbmenu, [data-nmenu], [data-bizmenu], [data-spmenu], [data-spbizmenu], [data-mqmenu]')) ntMenuClose(); }, true);
   document.addEventListener('lh-ext-ready', () => { if (A.currentView() === 'manual' && MQ.loaded) mqPaint(); });
   document.addEventListener('lh-ext-pending', mqExtTold);
   document.addEventListener('lh-ext-sent', mqExtTold);
+  document.addEventListener('lh-ext-next', mqExtNext);
   setInterval(() => { if (mqBox().length) mqFlush(); }, 5 * 60e3);   // what's still kept in this browser, while the app is open
   document.addEventListener('click', (e) => { if (e.target.closest?.('[data-mqopened]')) mqOpened(); }, true);
   document.addEventListener('visibilitychange', () => mqBack());
@@ -3116,12 +3120,3 @@ function rvRender() {
 }
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-rv]'); if (b && RV.open) rvVerdict(b.dataset.rv); });
 
-/* Manual queue panes fill the window below them once (on open and resize, never on scroll), and scroll inside. */
-function fitMq() {
-  const g = document.querySelector('.mqgrid'); if (!g) return;
-  if (innerWidth <= 900) { g.style.removeProperty('--mqh'); return; }
-  const h = Math.max(420, Math.round(innerHeight - (g.getBoundingClientRect().top + scrollY) - 20)) + 'px';
-  if (g.style.getPropertyValue('--mqh') !== h) g.style.setProperty('--mqh', h);
-}
-addEventListener('resize', fitMq);
-new MutationObserver(() => { const g = document.querySelector('.mqgrid'); if (g && !g.style.getPropertyValue('--mqh')) fitMq(); }).observe(document.documentElement, { childList: true, subtree: true });

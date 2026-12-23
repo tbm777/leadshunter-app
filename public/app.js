@@ -1505,7 +1505,7 @@ document.addEventListener('click', async (e) => {
     $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return;
   }
   if ((v = ds('depthb')) !== undefined) { FS.depth = +v; if (FS.depth === 0) FS.emails = false; $('#fs-collect').innerHTML = collectHTML(); const em = $('#fs-emails'); if (em) em.checked = FS.emails; refreshFind([]); return; }
-  if ((v = ds('copy')) !== undefined) { try { await navigator.clipboard.writeText(v); toast('Copied'); } catch { toast('Copy blocked by the browser', 'alert'); } return; }
+  if ((v = ds('copy')) !== undefined) { try { await navigator.clipboard.writeText(v); if (!e.target.closest?.('.mqv')) toast('Copied'); } catch { toast('Copy blocked by the browser', 'alert'); } return; }
   if ((v = ds('sortcol')) !== undefined) { L$.sort = L$.sort === v ? 'reviews' : v; fxsRerender('sort'); leadsUpdate(false); $('#vt').scrollTop = 0; return; }
   if ((v = ds('fseg')) !== undefined) { const i = v.indexOf(':'), k = v.slice(0, i), val = v.slice(i + 1); L$.F[k] = k === 'add' || k === 'yrs' ? +val : val; changed(); return; }
   if ((v = ds('dd')) !== undefined) { L$.openDD = L$.openDD === v ? null : v; L$.ddq = ''; renderPanel(); setTimeout(() => $('#ddq-' + v)?.focus(), 0); return; }
