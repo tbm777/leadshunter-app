@@ -4,6 +4,7 @@ import { buildCells } from '../public/shared/grid.js';
 import * as O from './outreach.js';
 import { pickName, aiNames, NAME_MODEL } from './names.js';
 import { scorecard } from './scorecard.js';
+import { usageHold, D1_LIMITS } from './usage-guard.js';
 import { cleanWebsite, domainOf, isSharedDomain, isSocialHost, phoneE164, countryCode, categoryAccepted, parseAddress, prettyPhone } from '../public/shared/normalize.js';
 
 const MAX_TASKS = 6000;              // map searches per search job
@@ -961,28 +962,37 @@ export function ptMidnight(at = new Date()) {
   for (const off of [8, 7]) { const t = Date.UTC(y, m - 1, d, off); if (hm.format(new Date(t)) === '00:00') return t; }
   return Date.UTC(y, m - 1, d, 8);
 }
-async function cfGraphQL(env, query, variables) {
+async function cfGraphQL(env, query, variables, signal) {
   const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
-    method: 'POST', headers: { authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ query, variables }),
+    signal, method: 'POST', headers: { authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ query, variables }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || (data.errors && data.errors.length)) throw new Error((data.errors && data.errors[0] && data.errors[0].message) || `HTTP ${res.status}`);
   return data.data?.viewer?.accounts?.[0] || {};
 }
+const analyticsOn = env => !!env.CF_ANALYTICS_TOKEN && !!env.CF_ACCOUNT_ID && !env.CF_ACCOUNT_ID.startsWith('__');
+const D1_QUERY = 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:d1AnalyticsAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{rowsRead rowsWritten readQueries writeQueries}}}}}';
+const sumOf = (rows, f) => (rows || []).reduce((a, r) => a + (+r.sum?.[f] || 0), 0);
+/** Database rows read and written on one UTC day, from Cloudflare (null when it isn't connected). Uses no database rows. */
+export async function d1Today(env, day) {
+  if (!analyticsOn(env)) return null;
+  const r = await cfGraphQL(env, D1_QUERY, { a: env.CF_ACCOUNT_ID, d: day }, AbortSignal.timeout(6000));
+  return { read: sumOf(r.rows, 'rowsRead'), written: sumOf(r.rows, 'rowsWritten') };
+}
 async function cloudflareUsage(env) {
-  if (!env.CF_ANALYTICS_TOKEN || !env.CF_ACCOUNT_ID || env.CF_ACCOUNT_ID.startsWith('__')) return { connected: false };
+  if (!analyticsOn(env)) return { connected: false };
   const day = new Date().toISOString().slice(0, 10); // Cloudflare's free limits reset at midnight UTC
   const vars = { a: env.CF_ACCOUNT_ID, d: day };
   const out = { connected: true, day, errors: [] };
   const run = async (key, q) => { try { out[key] = await cfGraphQL(env, q, vars); } catch (e) { out.errors.push(`${key}: ${e.message}`); } };
   await Promise.all([
     run('workers', 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:workersInvocationsAdaptive(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{requests errors}}}}}'),
-    run('d1', 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:d1AnalyticsAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{rowsRead rowsWritten readQueries writeQueries}}}}}'),
+    run('d1', D1_QUERY),
     run('kv', 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:kvOperationsAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{requests} dimensions{actionType}}}}}'),
     // Workers AI (business-name cleaning): Neurons are what the free plan's daily allowance counts.
     run('ai', 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){rows:aiInferenceAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){count sum{totalNeurons totalInputTokens totalOutputTokens} dimensions{modelId errorCode}}}}}'),
   ]);
-  const sum = (rows, f) => (rows || []).reduce((a, r) => a + (+r.sum?.[f] || 0), 0);
+  const sum = sumOf;
   const res = { connected: true, day, errors: out.errors };
   if (out.workers) res.workerRequests = sum(out.workers.rows, 'requests'), res.workerErrors = sum(out.workers.rows, 'errors');
   if (out.d1) res.d1RowsRead = sum(out.d1.rows, 'rowsRead'), res.d1RowsWritten = sum(out.d1.rows, 'rowsWritten');
@@ -1023,12 +1033,12 @@ export async function usage(env) {
   // Lead totals are counted in the browser, which already holds every lead: counting them here read the whole table.
   const today = ptMidnight(), t = now();
   const searchQ = await env.DB.prepare("SELECT SUM(kind = 'search') AS searches, SUM(kind = 'check') AS checkJobs, COALESCE(SUM(CASE WHEN kind != 'outreach' THEN checked END), 0) AS checked, COALESCE(SUM(new_count), 0) AS added, SUM(kind = 'outreach') AS outreachJobs FROM searches WHERE created_at >= ? AND id > COALESCE((SELECT id FROM searches WHERE created_at < ? ORDER BY id DESC LIMIT 1), 0)").bind(today, today).all();   // walks back from the newest run and stops at yesterday's
-  const [cloudflare, github, names] = await Promise.all([cloudflareUsage(env), githubUsage(env),
+  const [cloudflare, github, guard, names] = await Promise.all([cloudflareUsage(env), githubUsage(env), usageHold(env),
     env.DB.prepare("SELECT v FROM meta WHERE k = 'names:today'").first().then(r => { try { return JSON.parse(r.v); } catch { return null; } })]);
   return json({
     at: t, today: searchQ.results[0], names: names && names.day === new Date().toISOString().slice(0, 10) ? names : null,
     storage: { bytes: searchQ.meta?.size_after || null, limit: 500 * 1024 * 1024 },
-    cloudflare, github,
-    limits: { workerRequests: 100000, d1RowsRead: 5000000, d1RowsWritten: 100000, kvReads: 100000, kvWrites: 1000, aiNeurons: 10000 },
+    cloudflare, github, stop: guard.stop,
+    limits: { workerRequests: 100000, d1RowsRead: D1_LIMITS.read, d1RowsWritten: D1_LIMITS.written, kvReads: 100000, kvWrites: 1000, aiNeurons: 10000 },
   });
 }

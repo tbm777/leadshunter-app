@@ -50,12 +50,12 @@ const BELL = { open: false, html: '' };
 function news() {
   const o = OS(), out = [];   // { k: key, hot: a problem (counted on the bell), i: icon, t: title, d: detail, href, act }
   if (!o.loaded) return out;
-  const say = { pause: ['pause', n => `${n} is paused`], stall: ['clock', n => `${n} is not sending`], job: ['alert', n => `${n}: a run stopped early`] };
+  const say = { pause: ['pause', n => `${n} is paused`], stall: ['clock', n => `${n} is not sending`], job: ['alert', n => `${n}: a run stopped early`], usage: ['clock', () => 'Campaigns are waiting'] };
   for (const a of (o.alerts || [])) {
     if (a.key === 'manual') continue;
     if (a.kind === 'pause' && o.campaigns.find(c => c.id === a.cid)?.status !== 'paused') continue;   // resumed since
     const [i, t] = say[a.kind] || ['alert', () => a.text];
-    out.push({ k: a.key, hot: 1, i, t: t(a.name), d: a.note || '', href: a.cid ? `#campaign/${a.cid}` : a.href || '#campaigns', act: 'Open campaign' });
+    out.push({ k: a.key, hot: 1, i, t: t(a.name), d: a.note || '', href: a.cid ? `#campaign/${a.cid}` : a.href || '#campaigns', act: a.kind === 'usage' ? 'Open usage' : 'Open campaign' });
   }
   const recent = Date.now() - 3 * 86400e3;
   for (const j of (A.ST.searches || []).filter(j => j.kind !== 'outreach' && j.status === 'failed' && (j.finished_at || j.created_at) > recent).slice(0, 2)) out.push({ k: `search-${j.id}-${j.finished_at || ''}`, hot: 1, i: 'alert', t: `Search “${j.name}” stopped early`, d: 'The leads found so far are saved.', href: '#find', act: 'Resume search' });

@@ -6,6 +6,7 @@ import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_
 
 const now = () => Date.now();
 import { cleanNames } from './names.js';
+import { usageGuard, usageHold, resetLabel, stopPct } from './usage-guard.js';
 import { TOOL_CAP, PROFILE_LIMIT, MAX_RUNNERS, LEASE_MS, profileCap, campaignCap, planRun, commonOffset, byLocalTime, interleave, runnerSplit } from './pacing.js';
 const TEST_MAX = 25;
 const SENT = ['sent', 'submitted', 'sent_manual'];
@@ -607,8 +608,9 @@ export async function setCampaignStatus(env, id, b) {
   if (status === 'active' && c.pace === 'fast' && c.next_send_at > now() + LEASE_MS) await env.DB.prepare('UPDATE campaigns SET next_send_at = NULL WHERE id = ? AND next_send_at > ?').bind(id, now() + LEASE_MS).run();
   c.start_at = startAt;
   if (status !== 'active') await env.DB.prepare("UPDATE searches SET status = 'cancelled', finished_at = ? WHERE kind = 'outreach' AND campaign_id = ? AND status IN ('queued','running')").bind(now(), id).run();
-  if (status === 'active') { const e = await tickCampaign(env, { ...(await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first()), status }); if (e) throw new HttpError(502, e); }
-  return getCampaign(env, id);
+  if (status !== 'active') return getCampaign(env, id);
+  const e = await tickCampaign(env, { ...(await env.DB.prepare('SELECT * FROM campaigns WHERE id = ?').bind(id).first()), status }); if (e) throw new HttpError(502, e);
+  return json({ campaign: await campaignById(env, id), hold: (await usageHold(env)).hold });   // hold: started, but waiting for Cloudflare's reset
 }
 
 /** Bump leads' status in the Leads list (it syncs by seq). */
@@ -1368,6 +1370,8 @@ export async function runCampaign(env, id, b) {
   if (mode === 'test') count = Math.min(TEST_MAX, count || 10);
   else {
     if (await activeJob(env, c.id)) throw new HttpError(409, 'A run is already in progress for this campaign.');
+    const hold = await usageGuard(env);
+    if (hold) throw new HttpError(409, `Today's Cloudflare usage is at ${hold.pct}%, so campaigns wait until ${resetLabel(hold.until)}. You can change that limit on the Usage page.`);
     const L = await limitsFor(env, c);
     if (L.campaignLeft <= 0) throw new HttpError(409, `Today's limit of ${L.campaignCap} is reached. Raise the daily limit in Settings to send more today.`);
     if (L.toolLeft <= 0) throw new HttpError(409, `The tool-wide limit of ${L.toolCap} forms a day is reached. It resets at midnight Pacific.`);
@@ -1402,16 +1406,16 @@ async function sentTodayBySender(env, day) {
   return by;
 }
 const sentSince = (filter = '') => `((SELECT COUNT(*) FROM outreach o WHERE o.sent_at >= ? AND o.status IN ('sent','submitted','sent_manual')${filter}) + (SELECT COUNT(*) FROM outreach o WHERE o.status = 'sending'${filter}))`;
-/** Tool-wide sending settings: the daily cap across all campaigns. */
+/** Tool-wide sending settings: the daily cap across all campaigns, and the share of Cloudflare's daily rows to stop at. */
 export async function outreachSettings(env) {
   let v = {}; try { v = JSON.parse((await env.DB.prepare("SELECT v FROM meta WHERE k = 'outreach_settings'").first())?.v || '{}'); } catch { /* defaults */ }
-  return { daily_cap: Number.isFinite(+v.daily_cap) && +v.daily_cap > 0 ? Math.min(10000, Math.floor(+v.daily_cap)) : TOOL_CAP };
+  return { daily_cap: Number.isFinite(+v.daily_cap) && +v.daily_cap > 0 ? Math.min(10000, Math.floor(+v.daily_cap)) : TOOL_CAP, usage_stop: stopPct(v.usage_stop) };
 }
 export async function saveOutreachSettings(env, b) {
   const cur = await outreachSettings(env);
-  const next = { daily_cap: b.daily_cap !== undefined ? Math.max(1, Math.min(10000, Math.floor(+b.daily_cap || 0))) : cur.daily_cap };
+  const next = { daily_cap: b.daily_cap !== undefined ? Math.max(1, Math.min(10000, Math.floor(+b.daily_cap || 0))) : cur.daily_cap, usage_stop: b.usage_stop !== undefined ? stopPct(b.usage_stop) : cur.usage_stop };
   await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('outreach_settings', ?)").bind(JSON.stringify(next)).run();
-  return json({ settings: next, ...(await limitsSummary(env)) });
+  return json({ settings: next, ...(b.daily_cap !== undefined ? await limitsSummary(env) : {}) });
 }
 /** Every limit that applies to a campaign right now: its own daily limit, each of its sender profiles' daily limit, and the tool-wide cap. */
 async function limitsFor(env, c, at = now()) {
@@ -1454,7 +1458,7 @@ export async function campaignToday(env, id) {
     d++;
   }
   return json({ mode: c.mode || 'auto', status: c.status, daily_limit: L.campaignCap, auto: L.campaignAuto, campaign_sent: L.campSent, can_today: canToday, limit_by: limitBy, queued,
-    tool: { cap: L.toolCap, sent: L.toolSent }, senders: L.detail, in_window: inWindow(c), window_end: c.window_end, next_at: c.pace !== 'fast' && c.next_send_at > now() ? c.next_send_at : null, ready: c.status === 'active' && canToday && queued ? await readyToday(env, c, now()) : null, finish, send_days: sendDays });
+    tool: { cap: L.toolCap, sent: L.toolSent }, senders: L.detail, in_window: inWindow(c), window_end: c.window_end, next_at: c.pace !== 'fast' && c.next_send_at > now() ? c.next_send_at : null, ready: c.status === 'active' && canToday && queued ? await readyToday(env, c, now()) : null, hold: c.status === 'active' && c.mode !== 'manual' && queued ? (await usageHold(env)).hold : null, finish, send_days: sendDays });
 }
 export async function limitsSummary(env) {
   const day = ptMidnight(), set = await outreachSettings(env);
@@ -1500,6 +1504,7 @@ export async function tickCampaign(env, c, at = now()) {
   if (c.next_send_at && c.next_send_at > at) return null;   // not time for its next run yet
   if (await activeJob(env, c.id)) return null;
   if (!(await env.DB.prepare('SELECT 1 FROM senders WHERE id = ? AND archived = 0').bind(c.sender_id).first())) return null;   // its profile was removed: pick another in Settings
+  if (await usageGuard(env, at)) return null;   // today's Cloudflare rows are nearly used up: it goes on by itself after midnight UTC
   const t = ptNow(at), nowH = t.hour + t.minute / 60, fast = c.pace === 'fast';
   // Spread: the day's first run starts at a random time in the window's first 25 minutes, not on the hour.
   const open = ptMidnight(new Date(at)) + c.window_start * 36e5, close = at + Math.round((c.window_end - nowH) * 36e5);
@@ -1799,19 +1804,25 @@ export async function healthAlerts(env, manual, have = {}) {
   // Stalled automatic campaigns: only the ones inside their sending hours with leads waiting are looked at further.
   const campaigns = have.campaigns || (await env.DB.prepare("SELECT * FROM campaigns WHERE status = 'active'").all()).results;
   const counts = have.counts || countsBy((await env.DB.prepare('SELECT campaign_id, k, n FROM outreach_counts WHERE n != 0').all()).results);
+  let usage = null;
   for (const c of campaigns) {
     const queued = counts[c.id]?.queued || 0;
     if (c.status !== 'active' || (c.mode || 'auto') !== 'auto' || !queued || !inWindow(c) || (c.start_at && c.start_at > t)) continue;
+    usage ||= await usageHold(env, t);
+    if (usage.hold) continue;   // waiting on purpose: one line below says so
     if (await activeJob(env, c.id)) continue;
     const L = await limitsFor(env, c);
     if (L.campaignLeft <= 0 || L.senderLeft <= 0 || L.toolLeft <= 0) continue;
     // sent_at IS NOT NULL lets MAX() read one entry of the (campaign, sent time) index.
     const last = await env.DB.prepare(`SELECT (SELECT MAX(sent_at) FROM outreach WHERE campaign_id = ? AND sent_at IS NOT NULL) AS last_sent,
       (SELECT MAX(COALESCE(finished_at, created_at)) FROM searches WHERE campaign_id = ? AND kind = 'outreach') AS last_job`).bind(c.id, c.id).first();
-    const since = Math.max(last?.last_sent || 0, last?.last_job || 0, c.updated_at || 0);
+    // The hour counts from when it could send again: the start of today's sending hours, or Cloudflare's reset.
+    const since = Math.max(last?.last_sent || 0, last?.last_job || 0, c.updated_at || 0, ptMidnight(new Date(t)) + c.window_start * 36e5, usage.ended);
     if (t - since > 60 * 60000) out.push({ level: 'warn', key: 'stall-' + c.id, text: `“${c.name}” is in its sending hours with ${queued} leads waiting, but nothing has gone out for over an hour.`, href: `#campaign/${c.id}`,
       kind: 'stall', name: c.name, cid: c.id, note: `${queued} leads are waiting, but nothing went out for an hour.` });
   }
+  if (usage?.hold) out.push({ level: 'warn', key: `usage-${usage.hold.until}`, text: `Campaigns are waiting: today's Cloudflare usage is at ${usage.hold.pct}%. They go on by themselves at ${resetLabel(usage.hold.until)}.`, href: '#usage',
+    kind: 'usage', note: `Today's Cloudflare usage is at ${usage.hold.pct}%. They go on at ${resetLabel(usage.hold.until)}.` });
   // Same count as the Manual queue: only launched campaigns put work there (drafts and paused ones wait).
   manual ??= campaigns.reduce((n, c) => n + (c.status === 'active' ? counts[c.id]?.manual || 0 : 0), 0);
   if (manual >= 25) out.push({ level: 'warn', key: 'manual', text: `${manual} forms are waiting in your Manual queue.`, href: '#manual' });

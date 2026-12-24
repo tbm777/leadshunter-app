@@ -499,6 +499,7 @@ function idleOf(c) {
   const T = cp(c.id).today, f = A.fmt; if (!T || senderGone(c) || !c.counts.queued) return null;
   const again = `Starts again ${nextWindowLbl(c, true)}.`;
   if (T.can_today === 0) return { tone: '', t: 'Done for today.', d: `${T.limit_by === 'campaign' ? `${f(T.campaign_sent)} went out, and the daily limit is ${f(T.daily_limit)}.` : T.limit_by === 'tool' ? 'All your campaigns together reached their daily limit.' : 'Its sender profiles reached their daily limits.'} ${again}`, btn: '' };
+  if (T.hold && T.hold.until > Date.now()) return { tone: 'warn', t: 'Waiting for the daily reset.', d: `Today’s Cloudflare usage is at ${T.hold.pct}%. Sending goes on ${holdLbl(c, T.hold.until)}.`, btn: '<a class="btn sm" href="#usage">Usage</a>' };
   if (!inWindowNow(c)) return { tone: '', t: 'Outside its sending hours.', d: `Sending starts ${nextWindowLbl(c)}.`, btn: '<button class="btn sm" data-o="sendnow">Send now</button>' };
   if (T.ready === 0) return { tone: 'warn', t: 'Its waiting leads are in a batch on hold.', d: 'Start the batch in the Leads tab, or add more leads.', btn: '' };
   if (T.next_at > Date.now()) return { tone: 'ok', t: 'Sending through the day.', d: `Next forms around ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' }).format(new Date(T.next_at + 5 * 6e4))} PT.`, btn: '' };
@@ -2644,7 +2645,7 @@ async function onClick(e) {
       if (later) { start_at = ptToMs(A.$('#st-date').value, A.$('#st-time').value); if (!start_at || start_at < Date.now()) { A.$('#st-err').textContent = 'Pick a date and time in the future.'; return; } }
       b.disabled = true;
       try { const r = await A.api('POST', `/api/campaigns/${c.id}/status`, { status: 'active', start_at }); upsertCampaign(r.campaign); A.closeOverlay(); A.render();
-        A.toast(scheduled(r.campaign) ? `Scheduled. ${startLbl(r.campaign)}.` : inWindowNow(r.campaign) ? 'Campaign started. Sending now.' : `Campaign started. Sending begins ${nextWindowLbl(r.campaign)}.`); refreshCampaign(c.id).catch(() => {}); }
+        A.toast(scheduled(r.campaign) ? `Scheduled. ${startLbl(r.campaign)}.` : r.hold ? `Campaign started. Today’s usage limit is reached, so sending begins ${holdLbl(r.campaign, r.hold.until)}.` : inWindowNow(r.campaign) ? 'Campaign started. Sending now.' : `Campaign started. Sending begins ${nextWindowLbl(r.campaign)}.`); refreshCampaign(c.id).catch(() => {}); }
       catch (err) { A.$('#st-err').textContent = err.message; b.disabled = false; }
       break;
     }
@@ -2765,6 +2766,16 @@ async function onClick(e) {
   }
 }
 function addToCampaignReopen() { acModal(); acSummary(); }
+/** The first sending hour of a campaign after a given time: "today at 4pm PT". */
+function holdLbl(c, from) {
+  const pt = t => Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23', weekday: 'short' }).formatToParts(new Date(t)).map(x => [x.type, x.value]));
+  const today = pt(Date.now()).weekday, next = pt(Date.now() + 864e5).weekday;
+  for (let t = from; t < from + 8 * 864e5; t += 36e5) {
+    const p = pt(t); if (!c.weekdays.includes(String(DAYS.indexOf(p.weekday))) || +p.hour < c.window_start || +p.hour >= c.window_end) continue;
+    return `${t - Date.now() < 864e5 && p.weekday === today ? 'today' : p.weekday === next ? 'tomorrow' : p.weekday} at ${hourLbl(+p.hour)} PT`;
+  }
+  return 'at the next sending window';
+}
 function inWindowNow(c) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23', weekday: 'short' }).formatToParts(new Date()).map(x => [x.type, x.value]));
   return c.weekdays.includes(String(DAYS.indexOf(p.weekday))) && +p.hour >= c.window_start && +p.hour < c.window_end;

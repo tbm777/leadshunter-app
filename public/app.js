@@ -1367,7 +1367,7 @@ async function saveIndustry() {
 /* ================================================================ usage */
 let USAGE = null, USAGE_ERR = '', SCORE = null;
 V.usage = () => `
-  <div class="head"><div><h1>Usage</h1><p>Cloudflare's free daily limits reset at 4:00 PM PT (midnight UTC). Numbers can lag a few minutes.</p></div>
+  <div class="head"><div><h1>Usage</h1><p>Cloudflare's free daily limits reset at ${resetAt()} PT (midnight UTC). Numbers can lag a few minutes.</p></div>
     <button class="btn" data-act="usagerefresh">${ic('retry', 14)}Refresh</button></div>
   <div id="usage">${usageHTML()}</div>`;
 MOUNT.usage = () => loadUsage();
@@ -1398,11 +1398,11 @@ function scoreCard() {
 const usedPct = (used, limit) => { const p = limit ? used / limit * 100 : 0; return p > 0 && p < 1 ? '<1%' : `${Math.min(100, Math.round(p))}%`; };
 const toneOf = (used, limit) => { const p = limit ? used / limit : 0; return p >= 0.85 ? 'bad' : p >= 0.6 ? 'warn' : 'ok'; };
 /** One line of the Cloudflare list: name, a thin bar, the count against the limit and the share used. */
-function urow(label, used, limit, note = '', shown) {
+function urow(label, used, limit, note = '', shown, stop = 0) {
   if (used == null) return `<div class="u-row"><span class="u-rl">${label}</span><span class="u-na">${note || 'Not reported yet'}</span></div>`;
   const pct = limit ? Math.min(100, used / limit * 100) : 0, [v, of] = shown || [compact(Math.round(used)), compact(limit)];
   return `<div class="u-row u-${toneOf(used, limit)}" title="${shown ? '' : `${fmt(Math.round(used))} of ${fmt(limit)}`}"><span class="u-rl">${label}${note ? `<small>${note}</small>` : ''}</span>
-    <div class="u-bar"><i style="width:${Math.max(pct, used ? 1.5 : 0)}%"></i></div><b class="num">${v}<span> of ${of}</span></b><em class="num">${usedPct(used, limit)}</em></div>`;
+    <div class="u-bar"><i style="width:${Math.max(pct, used ? 1.5 : 0)}%"></i>${stop && stop < 100 ? `<s style="left:${stop}%"></s>` : ''}</div><b class="num">${v}<span> of ${of}</span></b><em class="num">${usedPct(used, limit)}</em></div>`;
 }
 /** Workers AI today: Neurons against the free daily allowance (Cloudflare's own count), and what the name cleaning did with them
  *  (one tally row the cleaner updates per batch). Both follow Cloudflare's day, which starts at midnight UTC. */
@@ -1421,6 +1421,15 @@ function aiRow(u, lim) {
     + (used && (failing || !n.err) ? `<div class="um-note">${ic('alert', 15)}<span>Today's free allowance of ${fmt(cap)} Neurons is used up${n.err ? ' (Cloudflare error 4006; its count shown here can lag)' : ''}. Names wait until midnight UTC (4 PM PT); messages use the rules' version until then.</span></div>`
       : failing ? `<div class="um-note">${ic('alert', 15)}<span>The model isn't answering${has ? `, and it isn't the daily allowance: only ${fmt(cf.aiNeurons)} of ${fmt(cap)} Neurons are used` : ''}. ${n.err ? `Cloudflare's error: <b>${esc(n.err)}</b>.` : 'The reason shows here after the next try, within 10 minutes.'} Names are tried again every 10 minutes; messages use the rules' version until then.</span></div>` : '');
 }
+/** The setting under the two database rows: campaigns stop starting at this share of either one. */
+function stopRow(u, lim) {
+  const cf = u.cloudflare || {}; if (!cf.connected || !u.stop) return '';
+  const used = Math.floor(Math.max((cf.d1RowsRead || 0) / lim.d1RowsRead, (cf.d1RowsWritten || 0) / lim.d1RowsWritten) * 100);
+  return `<div class="u-row u-stop"><label class="u-rl" for="u-stop">Stop campaigns at<small id="u-stop-n">${stopNote(used >= u.stop)}</small></label>
+    <span class="u-pct"><input class="input num" id="u-stop" type="number" inputmode="numeric" min="10" max="100" step="1" value="${u.stop}"><span>%</span></span></div>`;
+}
+const resetAt = () => new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric' }).format(new Date(Math.floor(Date.now() / 864e5 + 1) * 864e5));
+const stopNote = over => (over ? `Campaigns are waiting. They go on at ${resetAt()} PT` : 'Of rows read or written. They go on after the reset');
 const ustat = (v, l) => `<div class="u-stat"><b class="num" title="${fmt(v || 0)}">${compact(v || 0)}</b><span>${l}</span></div>`;
 /** Lead totals for the Usage page, counted from the leads this browser already holds (no Cloudflare reads). */
 function ptMidnight(at = new Date()) {
@@ -1455,8 +1464,9 @@ function usageHTML() {
     ${setup}
     <section class="dk-panel"><div class="dk-h"><span class="dk-k">Cloudflare today</span><span class="dk-sub">Free plan${cf.day ? ` · day <b class="num">${esc(cf.day)}</b> (UTC)` : ''}</span></div>
       <div class="u-rows">
-        ${urow('Database rows written', cf.d1RowsWritten, lim.d1RowsWritten, na)}
-        ${urow('Database rows read', cf.d1RowsRead, lim.d1RowsRead, na)}
+        ${urow('Database rows written', cf.d1RowsWritten, lim.d1RowsWritten, na, null, u.stop)}
+        ${urow('Database rows read', cf.d1RowsRead, lim.d1RowsRead, na, null, u.stop)}
+        ${stopRow(u, lim)}
         ${urow('Worker requests', cf.workerRequests, lim.workerRequests, cf.workerErrors ? `${fmt(cf.workerErrors)} errors` : na)}
         ${urow('KV writes', cf.kvWrites, lim.kvWrites, na)}
         ${urow('KV reads', cf.kvReads, lim.kvReads, na)}
@@ -1891,6 +1901,12 @@ document.addEventListener('change', async (e) => {
   if (t.dataset.ck) { CK[t.dataset.ck] = t.checked; t.closest('.opt').classList.toggle('on', t.checked); return; }
   if (t.id === 'fs-ind') { FS.ind = +t.value; FS.terms = defaultTerms(curInd()); FS.extra = []; refreshFind(['what']); return; }
   if (t.dataset.depth != null) { FS.depth = +t.dataset.depth; if (FS.depth === 0) FS.emails = false; $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return; }
+  if (t.id === 'u-stop') {
+    const n = Math.round(+t.value), v = t.value === '' || !Number.isFinite(n) ? USAGE.stop : Math.max(10, Math.min(100, n)); t.value = v; if (v === USAGE.stop) return;
+    try { USAGE.stop = (await api('PUT', '/api/outreach/settings', { usage_stop: v })).settings.usage_stop; toast(`Saved. Campaigns stop at ${USAGE.stop}%`); } catch (err) { toast(err.message, 'alert'); }
+    const el = $('#usage'); if (el) el.innerHTML = usageHTML();
+    return;
+  }
   if (t.id === 'fs-emails') { FS.emails = t.checked; if (FS.emails && FS.depth === 0) FS.depth = 1; $('#fs-collect').innerHTML = collectHTML(); refreshFind([]); return; }
   if (t.dataset.locrad != null) { FS.locs[+t.dataset.locrad].rad = +t.value; refreshFind(['where']); return; }
 });
