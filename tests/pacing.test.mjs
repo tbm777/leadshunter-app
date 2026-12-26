@@ -1,7 +1,7 @@
 // Spread pace: whole days simulated with the pure planner (pacing.js), and with the real scheduler on the app's SQL.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planRun, hourWeight, leadOffset, commonOffset, interleave, allowedNow, runnerSplit, PER_RUNNER, MAX_RUNNERS, profileCap, campaignCap, PROFILE_LIMIT, GAP_MIN, BATCH_MAX } from '../src/pacing.js';
+import { planRun, hourWeight, leadOffset, commonOffset, interleave, allowedNow, runnerSplit, planFast, speedOf, realSpeed, PER_RUNNER, MAX_RUNNERS, profileCap, campaignCap, PROFILE_LIMIT, GAP_MIN, BATCH_MAX } from '../src/pacing.js';
 
 // A seeded random source, so a failing day can be replayed.
 const rng = seed => () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
@@ -147,3 +147,19 @@ test('the tightest limit wins', () => {
   assert.equal(allowedNow({ pace: 21, campaignLeft: 500, senderLeft: 100, toolLeft: 0 }), 0);
 });
 
+
+test('fast pace: a steady speed, one runner up to 10 a minute, and 5 minutes between two forms of a profile', () => {
+  assert.deepEqual([undefined, null, 0, '', 'x', 3, 7.6, 999].map(speedOf), [5, 5, 5, 5, 5, 3, 8, 20]);
+  assert.deepEqual(planFast({ left: 1000, perMinute: 5, profiles: 132 }), { n: 100, parts: [100], gapMs: 12000, perProfile: 4 });
+  assert.deepEqual(planFast({ left: 1000, perMinute: 20, profiles: 132 }), { n: 200, parts: [100, 100], gapMs: 6000, perProfile: 2 });
+  assert.equal(realSpeed(5, 3), 0.6); assert.equal(planFast({ left: 1000, perMinute: 5, profiles: 3 }).n, 36, 'an hour of work at most');
+  assert.deepEqual(planFast({ left: 0, perMinute: 5, profiles: 3 }).parts, []);
+  const once = planFast({ left: 5000, perMinute: 5, profiles: 132, once: true });
+  assert.deepEqual([once.n, once.parts.length, once.gapMs], [1200, 5, 60000], 'Send now: up to 4 hours');
+  // Whatever is asked, the forms never start faster than the speed, and nothing planned is lost between the parts.
+  for (let i = 0; i < 4000; i++) {
+    const r = m => Math.floor(Math.random() * m), a = { left: r(3000), perMinute: 1 + r(20), profiles: 1 + r(200), once: r(2) === 1, free: 1 + r(12) }, p = planFast(a);
+    assert.equal(p.parts.reduce((x, y) => x + y, 0), p.n); assert.ok(p.n <= a.left && p.parts.length <= a.free && p.parts.every(x => x > 0 && x <= 250), JSON.stringify([a, p]));
+    if (p.n) { assert.ok(p.parts.length / (p.gapMs / 6e4) <= Math.min(a.perMinute, a.profiles / 5) * 1.001); assert.ok(p.perProfile * a.profiles >= p.n); }
+  }
+});

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './helpers/d1.mjs';
-import { addLeads, tickCampaign, setCampaignStatus, getCampaign, cleanPendingNames, runnerItems, checkRun, healthAlerts, listItems, saveCampaign, campaignToday } from '../src/outreach.js';
+import { addLeads, tickCampaign, setCampaignStatus, getCampaign, cleanPendingNames, runnerItems, checkRun, healthAlerts, listItems, saveCampaign, campaignToday, nextFastRun, runCampaign, duplicateCampaign } from '../src/outreach.js';
 import { ptMidnight } from '../src/worker.js';
 
 const DAY = ptMidnight();
@@ -132,15 +132,43 @@ test('sender profiles take turns: a run uses all of them, a few each, never one 
   assert.equal(res.spread_ms, JSON.parse(job.params).spread_ms);
 });
 
-test('fast: everything today\'s limits allow, right away, as before', async () => {
-  const { db, env } = setup({ leads: 250, pace: 'fast' });
+test('fast: one run at the campaign\'s own speed, then the next as soon as it ends', async () => {
+  const { db, env } = setup({ leads: 250, pace: 'fast', senders: 40 });
   await addLeads(env, 1, { ids: ids(250) });
   await activate(db, env);
-  await tickCampaign(env, camp(db), at(19.3));
-  assert.equal(runs(db).reduce((a, r) => a + r.n, 0), 250);
-  assert.equal(runs(db).length, 3, 'split across parallel robots');
-  const res = await (await runnerItems(env, runs(db)[0], { mode: 'send', campaign_id: 1 })).json();
-  assert.equal(res.spread_ms, 0);
+  await tickCampaign(env, camp(db), at(10));
+  assert.deepEqual(runs(db).map(r => r.n), [100], 'one robot, not a burst');
+  let job = runs(db)[0], p = JSON.parse(job.params);
+  assert.equal(p.gap_ms, 12000, '5 a minute unless changed');
+  const res = await (await runnerItems(env, job, p)).json();
+  assert.equal(res.spread_ms, 100 * 12000); assert.equal(res.gap_ms, 12000);
+  const by = {}; for (const x of res.items) by[x.sender_id] = (by[x.sender_id] || 0) + 1;
+  assert.ok(Math.max(...Object.values(by)) <= 4, 'in 20 minutes a profile sends 4 at most');
+  // The run ends: the next one starts at once, at the new speed.
+  db.exec("UPDATE outreach SET status = 'sent', sent_at = " + at(10) + " WHERE status = 'sending'; UPDATE searches SET status = 'done'; UPDATE campaigns SET window_start = 0, window_end = 24, weekdays = '0123456'");
+  await saveCampaign(env, { per_minute: 20 }, 1);
+  await nextFastRun(env, 1);
+  const more = runs(db).slice(1); assert.equal(more.length, 1); assert.equal(JSON.parse(more[0].params).gap_ms, 7500, '40 profiles: 8 a minute is what they can do');
+  await nextFastRun(env, 1); assert.equal(runs(db).length, 2, 'never two at once');
+  db.exec("UPDATE outreach SET status = 'sent', sent_at = " + at(10) + " WHERE status = 'sending'; UPDATE searches SET status = 'done'; UPDATE campaigns SET status = 'paused'");
+  await nextFastRun(env, 1); assert.equal(runs(db).length, 2, 'paused: nothing starts');
+});
+
+test('the speed is saved with the campaign, copied with it, and kept between 1 and 20', async () => {
+  const { db, env } = setup({ leads: 5, pace: 'fast' });
+  const get = async () => (await (await getCampaign(env, 1)).json()).campaign.per_minute;
+  assert.equal(await get(), 5);
+  for (const [v, want] of [[8, 8], [500, 20], [0, 5], ['x', 5], [3, 3]]) { await saveCampaign(env, { per_minute: v }, 1); assert.equal(await get(), want); }
+  await saveCampaign(env, { name: 'Renamed' }, 1); assert.equal(await get(), 3);
+  assert.equal((await (await duplicateCampaign(env, 1, {})).json()).campaign.per_minute, 3);
+});
+
+test('Send now goes out at the same speed, also in a spread campaign', async () => {
+  const { db, env } = setup({ leads: 600, senders: 100 });
+  await addLeads(env, 1, { ids: ids(600) });
+  await runCampaign(env, 1, { mode: 'send', count: 600 });
+  assert.deepEqual(runs(db).map(r => r.n), [200, 200, 200]);
+  for (const r of runs(db)) assert.equal(JSON.parse(r.params).gap_ms, 36000, '3 robots, 5 a minute together');
 });
 
 test('fewer ready than the limit: held batches wait and are not counted', async () => {
@@ -254,7 +282,7 @@ test('the Manual queue loads with forms from more than 100 sender profiles', asy
   assert.equal(r.items.length, 240);
   assert.equal(r.items.filter(i => i.sender).length, 40, 'removed profiles come along');
 });
-test('as fast as possible with 240 profiles and a limit of 70: 70 go out at the next check', async () => {
+test('fast with 240 profiles and a limit of 70: 70 go out at the next check', async () => {
   const { db, env } = setup({ leads: 300, senders: 240, pace: 'fast', limit: 70 });
   await addLeads(env, 1, { ids: ids(300) }); await activate(db, env);
   await tickCampaign(env, camp(db), at(10));
@@ -299,4 +327,21 @@ test('name cleaning stops retrying for a while when the AI allowance is used up'
   await cleanPendingNames(env); assert.equal(calls, first, 'no second try right away');
   db.prepare("UPDATE meta SET v = json_set(v, '$.wait_at', ?) WHERE k = 'names:today'").run(Date.now() - 121 * 6e4);
   await cleanPendingNames(env); assert.ok(calls > first, 'tries again after two hours');
+});
+
+test('a fast run reports it ended: the next one starts from that same request', async () => {
+  const { db, env } = setup({ leads: 250, pace: 'fast', senders: 40, start: 0, end: 24 });
+  Object.assign(env, { RUNNER_SECRET: 's', APP_PASSWORD: 'p' });
+  await addLeads(env, 1, { ids: ids(250) });
+  await setCampaignStatus(env, 1, { status: 'active' });
+  const finish = async id => {
+    const waits = [], w = (await import('../src/worker.js')).default;
+    db.exec(`UPDATE outreach SET status = 'sent', sent_at = ${Date.now()} WHERE job_id = ${id}; UPDATE searches SET status = 'running' WHERE id = ${id}`);
+    const res = await w.fetch(new Request(`https://x.test/api/runner/jobs/${id}/finish`, { method: 'POST', headers: { authorization: 'Bearer s', 'content-type': 'application/json' }, body: '{}' }), env, { waitUntil: p => waits.push(p) });
+    assert.equal(res.status, 200, await res.clone().text()); await Promise.all(waits);
+  };
+  assert.deepEqual(runs(db).map(r => r.n), [100]);
+  await finish(runs(db)[0].id); assert.deepEqual(runs(db).map(r => r.n), [100, 100]);
+  await finish(runs(db)[1].id); assert.deepEqual(runs(db).map(r => r.n), [100, 100, 50]);
+  await finish(runs(db)[2].id); assert.equal(runs(db).length, 3, 'nothing left: it ends');
 });

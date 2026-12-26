@@ -178,20 +178,35 @@ function emptyCampaigns() {
     <div class="osteps">${step(1, 'Sender profile', 'Your name, email and phone for the forms.', !OS.senders.length)}${step(2, 'Write the message', 'Subject and message, with the company name filled in.', OS.senders.length)}${step(3, 'Add leads and start', 'Pick leads on the Leads page, test, then start.', false)}</div>
     <div class="row" style="justify-content:center;padding:0 0 28px">${OS.senders.length ? `<button class="btn primary" data-o="newcamp">${A.ic('plus')}New campaign</button>` : `<button class="btn primary" data-o="newsender">${A.ic('plus')}Create sender profile</button>`}</div></div>`;
 }
-/** Spread (the default): small runs at irregular times through the sending hours. Fast: everything at once. */
-const PACE_HELP = { spread: 'Recommended. Small runs at irregular times through your sending hours, open businesses first.', fast: 'Everything at once. Spam filters block bursts more often.' };
+/** Spread (the default): small runs at irregular times through the sending hours. Fast: one after another at your own speed. */
+const SPREAD_HELP = 'Recommended. Small runs at irregular times through your sending hours, open businesses first.';
+/** Forms a minute a fast campaign really sends: your number, or less with few profiles (each waits 5 minutes between its
+ *  own forms). The same rule as realSpeed in src/pacing.js. */
+const realSpeed = c => Math.min(+c.per_minute || 5, Math.max(1, campSenderIds(c).filter(id => OS.senders.some(s => s.id === id)).length) / 5);
+/** "20 min", "3 h 20 min": how long this many forms take at the campaign's speed. */
+function timeFor(n, c) {
+  const m = Math.max(1, Math.ceil(n / realSpeed(c))), r = m < 60 ? m : Math.ceil(m / 10) * 10, h = Math.floor(r / 60);
+  return h ? `${h} h${r % 60 ? ` ${r % 60} min` : ''}` : `${r} min`;
+}
+function fastHelp(c) {
+  const n = campSenderIds(c).filter(id => OS.senders.some(s => s.id === id)).length, slow = realSpeed(c) < (+c.per_minute || 5), hour = Math.round(realSpeed(c) * 60);
+  const base = slow ? `About ${A.fmt(hour)} an hour with ${n === 1 || !n ? '1 profile' : `${n} profiles`}: ${n > 1 ? 'each' : 'it'} waits 5 minutes between forms.` : `About ${A.fmt(hour)} an hour. 1,000 forms take about ${timeFor(1000, c)}.`;
+  return !slow && c.per_minute > 10 ? `${base} <span class="pm-hot">Above 10 a minute, spam filters may block more.</span>` : base;
+}
 /** Plain-English plan for "Spread through the day", from the same rules as src/pacing.js (planRun). */
 function spreadPlan(limit, startH, endH) {
   const span = endH - startH;
   const head = 'Spread: the app sends a small run every 20 to 60 minutes, at random times, each run’s forms one by one at uneven gaps. Before every run it works out what’s left for today (the leads that are ready and every daily limit) and sends a share of it, more from 9 to 11 AM and 1 to 4 PM in the leads’ time zone, less at lunch and in the evening. Adding leads, a pause or a late start never causes a burst: the rest of the day is simply planned again. ';
   if (!(span > 0) || !(limit > 0)) return head;
   const runs = Math.max(1, Math.round(span * 60 / 40)), per = Math.ceil(limit / runs);
-  return `${head}With ${A.fmt(limit)} ready from ${hourLbl(startH)} to ${hourLbl(endH)}: about ${A.fmt(runs)} runs of ~${A.fmt(per)} forms${per > 15 ? ' (runs come every 20 minutes or so to keep them small)' : ''}. Fewer leads than the limit: the leads are spread instead. Fast: all of them go out at once.`;
+  return `${head}With ${A.fmt(limit)} ready from ${hourLbl(startH)} to ${hourLbl(endH)}: about ${A.fmt(runs)} runs of ~${A.fmt(per)} forms${per > 15 ? ' (runs come every 20 minutes or so to keep them small)' : ''}. Fewer leads than the limit: the leads are spread instead. Fast: one form after another at the speed you set.`;
 }
 const paceTip = c => { const t = spreadPlan(+c.daily_limit > 0 ? +c.daily_limit : autoCap(campSenderIds(c)), c.window_start, c.window_end); return `<span class="finfo" id="pace-tip" tabindex="0" role="img" aria-label="${A.esc(t)}" title="${A.esc(t)}">?</span>`; };
-function paceOpts(cur) {
-  cur = cur === 'fast' ? 'fast' : 'spread';
-  return `<div class="acseg" role="radiogroup" aria-label="Pace">${[['spread', 'Spread through the day'], ['fast', 'As fast as possible']].map(([v, l]) => `<label class="${cur === v ? 'on' : ''}"><input type="radio" name="pace" value="${v}" ${cur === v ? 'checked' : ''}>${l}</label>`).join('')}</div><span class="help" id="pace-help">${PACE_HELP[cur]}</span>`;
+function paceOpts(c) {
+  const cur = c.pace === 'fast' ? 'fast' : 'spread';
+  return `<div class="pmrow"><div class="acseg" role="radiogroup" aria-label="Pace">${[['spread', 'Spread through the day'], ['fast', 'Fast']].map(([v, l]) => `<label class="${cur === v ? 'on' : ''}"><input type="radio" name="pace" value="${v}" ${cur === v ? 'checked' : ''}>${l}</label>`).join('')}</div>
+    <label class="pmin" id="pmin" ${cur === 'fast' ? '' : 'hidden'}><input class="input num" id="s-pm" type="number" inputmode="numeric" min="1" max="20" step="1" value="${+c.per_minute || 5}"><span>forms a minute</span></label></div>
+    <span class="help" id="pace-help">${cur === 'fast' ? fastHelp(c) : SPREAD_HELP}</span>`;
 }
 function modeOpts(cur, name) {
   return `<div class="modeopts">${[['auto', 'Automatic', 'The robot sends each form. CAPTCHAs come to you.'], ['manual', 'Manual', 'You send each one from the Manual queue.']].map(([v, t, d]) => `<label class="opt sm ${cur === v ? 'on' : ''}"><input type="radio" name="${name}" value="${v}" ${cur === v ? 'checked' : ''}><div><b>${t}</b><span>${d}</span></div></label>`).join('')}</div>`;
@@ -480,7 +495,7 @@ function limitsInfoModal() {
       <div><b>1. Each sender profile</b><span>Sends up to its own daily limit, 40 by default, counted across every campaign it’s in. Change it on Sender profiles.</span></div>
       <div><b>2. The campaign</b><span>Automatic by default: the total of its profiles’ limits, so adding a profile raises it. Set your own number in the campaign’s Settings.</span></div>
       <div><b>3. All campaigns together</b><span>A safety net for the whole tool. Change it on the Campaigns page.</span></div>
-      <div><b>Timing</b><span>Spread (the default): today’s forms go out in small runs at irregular times (every 20 to 60 minutes), busier in business hours in the leads’ time zone, with the sender profiles taking turns, and they finish before the window closes. Fast: everything today's limits allow goes out right away, several robots at once (about 400 forms in 10 minutes), which spam filters are more likely to block. Change it in the campaign’s Settings.</span></div>
+      <div><b>Timing</b><span>Spread (the default): today’s forms go out in small runs at irregular times (every 20 to 60 minutes), busier in business hours in the leads’ time zone, with the sender profiles taking turns, and they finish before the window closes. Fast: one form after another at the speed you set, with each profile waiting about 5 minutes between its own forms. Change it in the campaign’s Settings.</span></div>
     </div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn primary" data-act="close">Got it</button></div></div></div>`;
 }
@@ -827,7 +842,7 @@ function settingsTab(c) {
       ${row('Name', `<input class="input" id="s-name" data-ssave="name" value="${A.esc(c.name)}" maxlength="80">`, 's-name')}
       ${row('Sender profiles', `<details class="set-d" ${nProf ? '' : 'open'}><summary><span>${nProf ? `<b class="num">${A.fmt(nProf)}</b> ${biz ? `${A.esc(biz)} ` : ''}profile${nProf === 1 ? '' : 's'}` : 'None yet'}</span><em>Change</em></summary><div id="set-who">${senderPicker(ids, 'settings', cp(c.id).biz)}</div></details>`)}
       ${row('Sending', modeOpts(c.mode || 'auto', 'smode'))}
-      ${auto ? `${row(`Pace${paceTip(c)}`, paceOpts(c.pace))}
+      ${auto ? `${row(`Pace${paceTip(c)}`, paceOpts(c))}
       ${row('Daily limit', limitPick('settings', ids, c.daily_limit))}
       ${row('Hours', `<div class="sset-inline"><select class="input" data-ssave="window_start" aria-label="From">${hours(c.window_start, 0, 23)}</select><span class="help">to</span><select class="input" data-ssave="window_end" aria-label="Until">${hours(c.window_end, 1, 24)}</select><span class="help">Pacific</span></div>`)}
       ${row('Days', `<div class="days" role="group">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${c.weekdays.includes(String(d)) ? 'on' : ''}" data-day="${d}" aria-pressed="${c.weekdays.includes(String(d))}">${DAYS[d]}</button>`).join('')}</div>`)}` : ''}
@@ -837,8 +852,13 @@ function settingsTab(c) {
 }
 async function saveSetting(c, patch) {
   const sv = A.$('#s-save'); if (sv) sv.textContent = 'Saving…';
-  try { const r = await A.api('PUT', `/api/campaigns/${c.id}`, patch); upsertCampaign(r.campaign); refreshCampaignChrome(r.campaign); const pt = A.$('#pace-tip'); if (pt) pt.outerHTML = paceTip(r.campaign); loadToday(c.id); const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; }
+  try { const r = await A.api('PUT', `/api/campaigns/${c.id}`, patch); upsertCampaign(r.campaign); refreshCampaignChrome(r.campaign); const pt = A.$('#pace-tip'); if (pt) pt.outerHTML = paceTip(r.campaign); drawPace(r.campaign); loadToday(c.id); const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span class="okline">${A.ic('check', 12)}Saved</span>`; }
   catch (e) { const s2 = A.$('#s-save'); if (s2) s2.innerHTML = `<span style="color:var(--bad)">${A.esc(e.message)}</span>`; }
+}
+/** The speed line under Pace, after a change to the pace, the speed or the profiles. */
+function drawPace(c) {
+  const h = A.$('#pace-help'), box = A.$('#pmin'); if (!h || !box) return;
+  box.hidden = c.pace !== 'fast'; h.innerHTML = c.pace === 'fast' ? fastHelp(c) : SPREAD_HELP;
 }
 function refreshCampaignChrome(c) {
   const set = (sel, html) => { const el = A.$(sel); if (el) el.innerHTML = html; };
@@ -2824,7 +2844,7 @@ function startModal(c) {
   const tile = (ic, label, value, sub) => `<div class="stm-t"><span class="stm-ic">${A.ic(ic, 15)}</span><div><span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal stm" data-stop role="dialog" aria-label="Start campaign">
     <div class="stm-hero"><button class="btn ghost sm stm-x" data-act="close" aria-label="Close">${A.ic('x')}</button><span class="stm-badge">${A.ic('play', 16)}</span><h2>Ready to start “${A.esc(c.name)}”</h2>
-      <p>${queued ? `${A.fmt(queued)} lead${queued === 1 ? '' : 's'} will get your message${c.pace === 'fast' ? ', as fast as your daily limits allow' : ', spread across your sending hours'}.` : 'No leads are waiting yet. Leads you add later go out on this schedule.'}</p></div>
+      <p>${queued ? `${A.fmt(queued)} lead${queued === 1 ? '' : 's'} will get your message${c.pace === 'fast' ? `, about ${A.fmt(Math.round(realSpeed(c) * 60))} an hour` : ', spread across your sending hours'}.` : 'No leads are waiting yet. Leads you add later go out on this schedule.'}</p></div>
     <div class="stm-b">
       <div class="stm-grid">
         ${tile('campaigns', 'Leads waiting', A.fmt(queued), (c.variants || []).length ? `${1 + c.variants.length} message variants` : '')}
@@ -2842,11 +2862,11 @@ function startModal(c) {
     <div class="stm-f"><button class="btn" data-act="close">Cancel</button><button class="btn primary big" data-o="startok">${A.ic('play', 13)}<span id="st-go">Start campaign</span></button></div></div></div>`;
 }
 function sendNowModal(c) {
-  const left = Math.max(0, campCap(c) - c.today), n = Math.min(left, c.counts.queued);
+  const left = Math.max(0, campCap(c) - c.today), max = Math.max(1, Math.min(left, Math.floor(realSpeed(c) * 240))), n = Math.min(max, c.counts.queued);   // one go lasts up to 4 hours
   A.$('#overlay').innerHTML = `<div class="scrim modal-scrim" data-act="close"><div class="modal" data-stop role="dialog" aria-label="Send now">
-    <div class="card-h"><div><h2>Send now</h2><p>Sends to the next queued leads right away, even outside the sending hours, using several robots at once. Today's limits still apply.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
-    <div class="card-b" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="sn-n">How many</label><input class="input big" id="sn-n" type="number" min="1" max="${left}" value="${n}"></div>
-      <span class="help">${A.fmt(c.counts.queued)} queued · ${A.fmt(left)} left today. About 400 forms take 10 minutes.</span><div class="help" id="sn-err" style="color:var(--bad)"></div></div>
+    <div class="card-h"><div><h2>Send now</h2><p>Starts right away, even outside the sending hours. Today's limits still apply.</p></div><button class="btn ghost sm" data-act="close" aria-label="Close">${A.ic('x')}</button></div>
+    <div class="card-b" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="sn-n">How many</label><input class="input big" id="sn-n" type="number" min="1" max="${max}" value="${n}"></div>
+      <span class="help">${A.fmt(c.counts.queued)} queued · ${A.fmt(left)} left today. <span id="sn-t">${timeFor(n, c)}</span> at ${A.fmt(Math.round(realSpeed(c) * 60))} an hour.</span><div class="help" id="sn-err" style="color:var(--bad)"></div></div>
     <div class="card-h" style="border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-o="sendnowok">${A.ic('campaigns', 14)}Send</button></div></div></div>`;
   setTimeout(() => A.$('#sn-n')?.select(), 0);
 }
@@ -2868,6 +2888,7 @@ function insertTag(tag) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 function onInput(e) {
+  if (e.target.id === 'sn-n') { const c = curCampaign(), o = A.$('#sn-t'); if (c && o) o.textContent = timeFor(Math.max(1, +e.target.value || 0), c); }
   if (e.target.dataset?.apk || e.target.id === 'ap-pat') { apCheck(false); return; }
   if (e.target.dataset?.avk) { avCheck(false); return; }
   if (e.target.dataset?.spf && SP_CHECKED.includes(e.target.dataset.spf) && e.target.classList.contains('bad')) spCheckField(e.target.dataset.spf, false);
@@ -2925,7 +2946,8 @@ function onChange(e) {
   if (t.dataset.ncp) { const key = t.dataset.ncp; ncToggle(ncPeople().find(p => p.key === key).items.map(s => s.id), t.checked); ncDraw(); document.querySelector(`[data-ncp="${key}"]`)?.focus(); return; }
   if (t.dataset.nce) { ncToggle([+t.dataset.nce], t.checked); const top = A.$('#nc-list').scrollTop; ncList(); A.$('#nc-list').scrollTop = top; document.querySelector(`[data-nce="${t.dataset.nce}"]`)?.focus({ preventScroll: true }); return; }
   if (t.name === 'ftpl' && c) { saveSetting(c, { file_template: t.value }).then(() => { const cc = curCampaign(); if (cc && cp(cc.id).tab === 'settings') A.$('#c-tab').innerHTML = tabHTML(cc); }); return; }
-  if (t.name === 'pace' && c) { t.closest('.acseg').querySelectorAll('label').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); const h = A.$('#pace-help'); if (h) h.textContent = PACE_HELP[t.value]; saveSetting(c, { pace: t.value }); return; }
+  if (t.name === 'pace' && c) { t.closest('.acseg').querySelectorAll('label').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); drawPace({ ...c, pace: t.value }); saveSetting(c, { pace: t.value }); return; }
+  if (t.id === 's-pm' && c) { const n = Math.round(+t.value), v = t.value === '' || !Number.isFinite(n) ? c.per_minute : Math.max(1, Math.min(20, n)); t.value = v; if (v !== c.per_minute) saveSetting(c, { per_minute: v }); return; }
   const dl = t.closest && t.closest('[data-dl]');
   if (dl) {
     const key = dl.dataset.dl, custom = A.$(`[name="dl-${key}"][value="custom"]`).checked, n = A.$(`#dl-${key}-n`);

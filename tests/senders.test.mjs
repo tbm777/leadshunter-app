@@ -51,7 +51,7 @@ test('a variant with its own profile keeps it; the others share the campaign pro
   await addLeads(env, c.id, { ids: [1, 2, 3, 4, 5, 6, 7, 8] });
   await runCampaign(env, c.id, { mode: 'send', count: 8 });
   const got = rows(db, "SELECT COALESCE(variant, 'A') v, sender_id, COUNT(*) n FROM outreach WHERE status = 'sending' GROUP BY 1, 2 ORDER BY 1, 2");
-  assert.deepEqual(got.filter(r => r.v === 'B'), [{ v: 'B', sender_id: 13, n: 4 }]);
+  assert.deepEqual(got.filter(r => r.v === 'B'), [{ v: 'B', sender_id: 13, n: 3 }], 'the one profile of B sends 3 in these 14 minutes, 5 minutes apart');
   assert.deepEqual(got.filter(r => r.v === 'A').map(r => r.sender_id), [11, 12]);
 });
 

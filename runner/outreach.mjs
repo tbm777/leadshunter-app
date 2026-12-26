@@ -166,7 +166,7 @@ export async function runOutreach({ api, JOB, log, isCancelled }) {
   // burst (see runLanes).
   const gap = !dryRun && +data.spread_ms > 0 ? +data.spread_ms / items.length : 0;
   const halted = () => stop || isCancelled();
-  const lanes = (list, retry) => runLanes(list, { lanes: CONCURRENCY, gap: retry ? 0 : gap, halted, work: item => work(item, retry) });
+  const lanes = (list, retry) => runLanes(list, { lanes: CONCURRENCY, gap: retry ? Math.min(+data.gap_ms || 0, 15000) : gap, halted, work: item => work(item, retry) });
   if (gap) log(`Spreading the forms over about ${Math.round(+data.spread_ms / 60e3)} minutes.`);
   await lanes(items, false);
   if (retries.length) { log(`Trying ${retries.length} busy site${retries.length === 1 ? '' : 's'} once more.`); await lanes(retries, true); }

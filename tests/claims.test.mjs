@@ -38,7 +38,7 @@ test('60 profiles and 4 variants: a 300-form start takes a few dozen queries, no
   const per = rows(db, "SELECT sender_id, COUNT(*) n FROM outreach WHERE status = 'sending' GROUP BY 1").map(r => r.n);
   assert.equal(per.length, 60, 'every profile sends');
   assert.ok(Math.max(...per) - Math.min(...per) <= 1, 'evenly');
-  assert.equal(rows(db, "SELECT COUNT(*) n FROM searches WHERE kind = 'outreach' AND to_check > 0")[0].n, 3, 'three runners');
+  assert.equal(rows(db, "SELECT COUNT(*) n FROM searches WHERE kind = 'outreach' AND to_check > 0")[0].n, 2, 'two runners share the hour it takes');
 });
 
 test('a profile out of room is skipped; its leads go out as the variant\'s other profiles', async () => {

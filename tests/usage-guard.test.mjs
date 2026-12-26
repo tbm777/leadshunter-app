@@ -43,7 +43,7 @@ test('rows written or rows read at 90%: no run starts; just under it, sending st
     const r = await (await setCampaignStatus(env, 1, { status: 'active' })).json();
     assert.equal(r.campaign.status, 'active', 'it is started either way, and waits if it has to');
     assert.equal(!!r.hold, !starts); assert.equal(runs() > 0, starts, JSON.stringify(n));
-    assert.equal(db.prepare("SELECT COUNT(*) n FROM outreach WHERE status = 'queued'").get().n > 0, !starts, 'no lead was taken while it waits');
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM outreach WHERE status = 'sending'").get().n > 0, starts, 'no lead was taken while it waits');
   }
 });
 

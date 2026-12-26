@@ -7,7 +7,7 @@ import { json, HttpError, reserveSeq, dispatch, ptMidnight, chunk, inList, LEAD_
 const now = () => Date.now();
 import { cleanNames } from './names.js';
 import { usageGuard, usageHold, resetLabel, stopPct } from './usage-guard.js';
-import { TOOL_CAP, PROFILE_LIMIT, MAX_RUNNERS, LEASE_MS, profileCap, campaignCap, planRun, commonOffset, byLocalTime, interleave, runnerSplit } from './pacing.js';
+import { TOOL_CAP, PROFILE_LIMIT, MAX_RUNNERS, LEASE_MS, profileCap, campaignCap, planRun, planFast, realSpeed, speedOf, commonOffset, byLocalTime, interleave, runnerSplit } from './pacing.js';
 const TEST_MAX = 25;
 const SENT = ['sent', 'submitted', 'sent_manual'];
 const STATUSES = ['queued', 'sending', 'sent', 'submitted', 'manual', 'sent_manual', 'failed', 'skipped'];
@@ -182,7 +182,7 @@ function campaignOut(c, counts = {}, today = 0, job = null, steps = [], seq = {}
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   return {
     id: c.id, name: c.name, sender_id: c.sender_id, senders: campSenders(c), subject: c.subject, message: c.message, file_template: c.file_template,
-    daily_limit: c.daily_limit, window_start: c.window_start, window_end: c.window_end, weekdays: c.weekdays, status: c.status, mode: c.mode || 'auto', pace: c.pace === 'fast' ? 'fast' : 'spread', start_at: c.start_at || null, msg_version: c.msg_version || 1,
+    daily_limit: c.daily_limit, window_start: c.window_start, window_end: c.window_end, weekdays: c.weekdays, status: c.status, mode: c.mode || 'auto', pace: c.pace === 'fast' ? 'fast' : 'spread', per_minute: speedOf(c.per_minute), start_at: c.start_at || null, msg_version: c.msg_version || 1,
     created_at: c.created_at, updated_at: c.updated_at, today, job,
     counts: { total, queued: n('queued'), sending: n('sending'), sent: n('sent'), submitted: n('submitted'), sent_manual: n('sent_manual'), manual: n('manual'), failed: n('failed'), skipped: n('skipped'), scheduled: seq.sched || 0, replied: seq.replied || 0, to_review: seq.to_review || 0 },
     steps: steps.map(stepOut),
@@ -486,7 +486,8 @@ export async function saveCampaign(env, b, id) {
     subject: b.subject !== undefined ? str(b.subject, 200) : cur?.subject ?? '', message: b.message !== undefined ? String(b.message ?? '').slice(0, 5000) : cur?.message ?? '',
     file_template: TEMPLATES.includes(b.file_template) ? b.file_template : TEMPLATES.includes(cur?.file_template) ? cur.file_template : 'plain',
     mode: ['auto', 'manual'].includes(b.mode) ? b.mode : cur?.mode || 'auto',
-    pace: ['fast', 'spread'].includes(b.pace) ? b.pace : cur?.pace || 'spread',   // spread (default): evenly through the sending hours; fast: as soon as the limits allow
+    pace: ['fast', 'spread'].includes(b.pace) ? b.pace : cur?.pace || 'spread',   // spread (default): evenly through the sending hours; fast: one after another at the campaign's own speed
+    per_minute: b.per_minute !== undefined ? speedOf(b.per_minute) : cur?.per_minute ?? null,
     daily_limit: b.daily_limit !== undefined ? (+b.daily_limit > 0 ? Math.min(10000, Math.floor(+b.daily_limit)) : 0) : cur?.daily_limit ?? 0,   // 0 = automatic (its profiles' total)
     window_start: b.window_start !== undefined ? Math.max(0, Math.min(23, Math.floor(+b.window_start))) : cur?.window_start ?? 8,
     window_end: b.window_end !== undefined ? Math.max(1, Math.min(24, Math.floor(+b.window_end))) : cur?.window_end ?? 18,
@@ -509,7 +510,7 @@ export async function saveCampaign(env, b, id) {
   if (cur?.status === 'active') checkReady(v, await variantsOf(env, id));
   if (cur && (v.subject !== cur.subject || v.message !== cur.message)) v.msg_version = (cur.msg_version || 1) + 1;
   // New sending settings: forget when the old ones had planned the next run (a run being started right now keeps its lock).
-  const replan = cur && ['pace', 'daily_limit', 'window_start', 'window_end', 'weekdays', 'sender_id', 'extra_senders'].some(k => (v[k] ?? null) !== (cur[k] ?? null));
+  const replan = cur && ['pace', 'per_minute', 'daily_limit', 'window_start', 'window_end', 'weekdays', 'sender_id', 'extra_senders'].some(k => (v[k] ?? null) !== (cur[k] ?? null));
   const cols = Object.keys(v);
   if (id) await env.DB.prepare(`UPDATE campaigns SET ${cols.map(c => c + ' = ?').join(', ')}${replan ? `, next_send_at = CASE WHEN next_send_at > ${now() + LEASE_MS} THEN NULL ELSE next_send_at END` : ''}, updated_at = ? WHERE id = ?`).bind(...Object.values(v), now(), id).run();
   else id = (await env.DB.prepare(`INSERT INTO campaigns (${cols.join(', ')}, created_at, updated_at) VALUES (${inList(cols.length)}, ?, ?) RETURNING id`).bind(...Object.values(v), now(), now()).first()).id;
@@ -780,8 +781,8 @@ export async function duplicateCampaign(env, id, b) {
   const t = now(), name = str(b.name, 80) || `${c.name} (copy)`.slice(0, 80);
   const cs = campSenders(c), live = cs.length ? (await env.DB.prepare('SELECT id FROM senders WHERE archived = 0 AND id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(cs)).all()).results.map(r => r.id) : [];
   const ss = cs.filter(x => live.includes(x));   // archived profiles aren't copied
-  const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, extra_senders, subject, message, file_template, mode, pace, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, ss[0] ?? null, ss.slice(1).join(',') || null, c.subject, c.message, c.file_template, c.mode || 'auto', c.pace || 'spread', c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
+  const nc = await env.DB.prepare(`INSERT INTO campaigns (name, sender_id, extra_senders, subject, message, file_template, mode, pace, per_minute, daily_limit, window_start, window_end, weekdays, status, msg_version, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?) RETURNING id`).bind(name, ss[0] ?? null, ss.slice(1).join(',') || null, c.subject, c.message, c.file_template, c.mode || 'auto', c.pace || 'spread', c.per_minute ?? null, c.daily_limit, c.window_start, c.window_end, c.weekdays, t, t).first();
   await env.DB.batch([
     env.DB.prepare('INSERT INTO campaign_steps (campaign_id, step, channel, delay_days, subject, message) SELECT ?, step, channel, delay_days, subject, message FROM campaign_steps WHERE campaign_id = ?').bind(nc.id, id),
     env.DB.prepare('INSERT INTO campaign_variants (campaign_id, variant, subject, message, sender_id, msg_version) SELECT ?, variant, subject, message, sender_id, 1 FROM campaign_variants WHERE campaign_id = ?').bind(nc.id, id),
@@ -1276,11 +1277,11 @@ const COOL_MS = 7 * 864e5;   // a lead another campaign of the same business (of
  *  A send claims its rows in a fixed number of queries, however many variants and sender profiles the campaign has: each
  *  query used to cover one variant and profile, and with 60 profiles and 4 variants a run made hundreds of them, so the
  *  request ran out of its query allowance before it could start the runner. */
-async function startJob(env, c, mode, count, perSender = null, parallel = false, prep = null, spreadMs = null, localH = null) {
+async function startJob(env, c, mode, count, perSender = null, parallel = false, prep = null, { spreadMs = null, gapMs = null, localH = null } = {}) {
   if (!parallel && await activeJob(env, c.id)) return { error: 'A run is already in progress for this campaign.' };
   const t = now();
   const job = await env.DB.prepare("INSERT INTO searches (kind, name, params, status, to_check, created_at, campaign_id) VALUES ('outreach', ?, ?, 'queued', 0, ?, ?) RETURNING id")
-    .bind(`${mode === 'test' ? 'Test' : 'Send'}: ${c.name}`.slice(0, 80), JSON.stringify({ mode, campaign_id: c.id, ...(spreadMs != null ? { spread_ms: Math.round(spreadMs) } : {}), ...(prep?.until ? { until: prep.until } : {}) }), t, c.id).first();
+    .bind(`${mode === 'test' ? 'Test' : 'Send'}: ${c.name}`.slice(0, 80), JSON.stringify({ mode, campaign_id: c.id, ...(spreadMs != null ? { spread_ms: Math.round(spreadMs) } : {}), ...(gapMs != null ? { gap_ms: gapMs } : {}), ...(prep?.until ? { until: prep.until } : {}) }), t, c.id).first();
   let n;
   if (mode === 'test') {
     n = (await env.DB.prepare("UPDATE outreach SET test_job = ?, test_status = NULL, test_reason = NULL WHERE id IN (SELECT id FROM outreach WHERE campaign_id = ? AND status = 'queued' ORDER BY test_at IS NOT NULL, id LIMIT ?) RETURNING id").bind(job.id, c.id, count).all()).results.length;
@@ -1345,13 +1346,19 @@ async function startJob(env, c, mode, count, perSender = null, parallel = false,
   }
   return { error: null, id: job.id, n };
 }
-/** Start sending n forms now, split across GitHub runners that work at the same time (about 100 forms, 7 minutes, each). */
-async function startRunners(env, c, n, perSender, spreadMs = null, localH = null, until = null) {
+/** Start sending up to n forms: a spread run of a planned size, or (fast) a run at the campaign's own speed. */
+async function startRunners(env, c, n, perSender, { spreadMs = null, localH = null, until = null, fast = null } = {}) {
   const busy = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM searches WHERE status IN ('queued','running') AND kind = 'outreach' AND ${REAL_JOB}`).first()).n;
-  const room = { ...(perSender || {}) }, out = { error: null, empty: false, runners: 0, n: 0 };
+  const free = Math.max(1, MAX_RUNNERS - busy);
+  let room = { ...(perSender || {}) }, parts = runnerSplit(n, free), gapMs = null;
+  if (fast) {
+    const p = planFast({ left: n, perMinute: c.per_minute, profiles: Object.values(room).filter(v => v > 0).length, once: fast.once, free });
+    parts = p.parts; gapMs = p.gapMs; room = Object.fromEntries(Object.entries(room).map(([id, v]) => [id, Math.min(v, p.perProfile)]));
+  }
+  const out = { error: null, empty: false, runners: 0, n: 0 };
   const prep = { ...(await sendPrep(env, c)), until };
-  for (const k of runnerSplit(n, Math.max(1, MAX_RUNNERS - busy))) {
-    const r = await startJob(env, c, 'send', k, perSender ? room : null, true, prep, spreadMs, localH);
+  for (const k of parts) {
+    const r = await startJob(env, c, 'send', k, perSender ? room : null, true, prep, { spreadMs, gapMs, localH });
     if (r.error) { out.error = r.error; break; }
     if (r.empty) { out.empty = !out.runners; break; }
     out.runners++; out.n += r.n;
@@ -1376,10 +1383,10 @@ export async function runCampaign(env, id, b) {
     if (L.campaignLeft <= 0) throw new HttpError(409, `Today's limit of ${L.campaignCap} is reached. Raise the daily limit in Settings to send more today.`);
     if (L.toolLeft <= 0) throw new HttpError(409, `The tool-wide limit of ${L.toolCap} forms a day is reached. It resets at midnight Pacific.`);
     if (L.senderLeft <= 0) throw new HttpError(409, `Its sender profiles have sent their daily limit (${L.senderCap} a day together). Raise a profile's limit or add a profile to send more today.`);
-    // Send now: everything today's limits still allow (or the number asked for), across parallel runners.
+    // Send now: what today's limits still allow (or the number asked for), at the campaign's speed, for up to 4 hours.
     count = Math.min(count || Infinity, L.campaignLeft, L.senderLeft, L.toolLeft);
   }
-  const r = mode === 'test' ? await startJob(env, c, mode, count) : await startRunners(env, c, count, (await limitsFor(env, c)).perSender);
+  const r = mode === 'test' ? await startJob(env, c, mode, count) : await startRunners(env, c, count, (await limitsFor(env, c)).perSender, { fast: { once: true } });
   if (r.empty) {
     const waiting = mode === 'send' && (await batchesOf(env, id)).some(bt => !batchOpen(bt, now()));
     throw new HttpError(409, waiting ? 'Nothing is ready to send: the leads still queued are in a batch on hold or scheduled for later. Start that batch first.' : 'Nothing queued. Add leads to this campaign first.');
@@ -1447,11 +1454,13 @@ export async function campaignToday(env, id) {
   const canToday = Math.max(0, Math.min(L.campaignLeft, L.senderLeft, L.toolLeft));
   const limitBy = canToday === Math.max(0, L.campaignLeft) ? 'campaign' : canToday === Math.max(0, L.toolLeft) ? 'tool' : 'senders';
   // Finish estimate: today's room, then a full day's room on each sending day (a year at most).
-  const { hour, day: wd } = ptNow(); let left = queued, d = 0, finish = null, sendDays = 0;
-  const full = Math.min(L.campaignCap, L.toolCap, L.senderCap);
+  const { hour, minute, day: wd } = ptNow(); let left = queued, d = 0, finish = null, sendDays = 0;
+  // Fast: a short sending day fits only so many forms at the campaign's speed.
+  const hourly = c.pace === 'fast' ? realSpeed(c.per_minute, L.senders) * 60 : Infinity;
+  const full = Math.min(L.campaignCap, L.toolCap, L.senderCap, hourly * (c.window_end - c.window_start));
   while (left > 0 && d < 366 && full > 0) {
     if (c.weekdays.includes(String((wd + d) % 7))) {
-      const room = d === 0 ? (hour < c.window_end ? canToday : 0) : full;
+      const room = d === 0 ? Math.min(canToday, hourly * Math.max(0, c.window_end - Math.max(hour + minute / 60, c.window_start)) || 0) : full;
       if (room > 0) { left -= room; sendDays++; }
       if (left <= 0) finish = ptMidnight() + d * 864e5;
     }
@@ -1517,7 +1526,7 @@ export async function tickCampaign(env, c, at = now()) {
     const L = await limitsFor(env, c, at);
     const room = Math.max(0, Math.min(L.campaignLeft, L.senderLeft, L.toolLeft));
     if (fast) {
-      const r = room > 0 ? await startRunners(env, c, room, L.perSender, null, null, close) : null;
+      const r = room > 0 ? await startRunners(env, c, room, L.perSender, { until: close, fast: {} }) : null;
       await setNext(at);
       return r && r.error && !r.error.startsWith('A run') ? r.error : null;
     }
@@ -1527,7 +1536,7 @@ export async function tickCampaign(env, c, at = now()) {
     // Sender profiles take turns: each sends only its share of this run (a few forms), so none sends back to back for long.
     const nS = Object.keys(L.perSender).length || 1, cap = Math.max(2, Math.ceil(p.n / nS) + 1);
     const per = Object.fromEntries(Object.entries(L.perSender).map(([id, v]) => [id, Math.min(v, cap)]));
-    const r = await startRunners(env, c, p.n, per, p.spreadMin * 6e4, nowH, close);
+    const r = await startRunners(env, c, p.n, per, { spreadMs: p.spreadMin * 6e4, localH: nowH, until: close });
     // The next run: a minute early, so the 10-minute check that falls just after it isn't missed.
     // Leads are waiting but none may go yet (another campaign reached them this week): look again in half an hour.
     await setNext(r.n ? at + (p.gapMin - 1) * 6e4 : r.empty ? at + 29 * 6e4 : at);
@@ -1607,8 +1616,9 @@ export async function runnerItems(env, s, params) {
   const senders = {}; for (const x of (await env.DB.prepare('SELECT * FROM senders WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(sids)).all()).results) senders[x.id] = senderOut(x);
   return json({
     // Spread pace: the runner starts its forms one by one, at uneven gaps, over the time this run was planned for (runs
-    // started before per-run spreading, and "Send now" in a spread campaign, keep the old 7 minutes).
-    spread_ms: params.mode === 'test' || c.pace === 'fast' ? 0 : Number.isFinite(+params.spread_ms) && params.spread_ms != null ? Math.max(0, +params.spread_ms) : 7 * 60e3,
+    // started before per-run spreading keep the old 7 minutes). Fast pace and "Send now": the same, at a fixed speed.
+    gap_ms: params.mode === 'test' ? 0 : +params.gap_ms || 0,
+    spread_ms: params.mode === 'test' ? 0 : +params.gap_ms > 0 ? params.gap_ms * r.results.length : Number.isFinite(+params.spread_ms) && params.spread_ms != null ? Math.max(0, +params.spread_ms) : 7 * 60e3,
     mode: params.mode, campaign: { id: c.id, subject: c.subject, message: c.message, file_template: c.file_template,
       steps: Object.fromEntries((await stepsOf(env, c.id)).map(x => [x.step, { subject: x.subject || c.subject, message: x.message }])) },
     sender: senderOut(sender), senders,
@@ -1736,6 +1746,11 @@ export async function runnerFinishOutreach(env, s, b = {}) {
     env.DB.prepare("UPDATE outreach SET status = CASE WHEN step > 1 THEN COALESCE(prev_status, 'sent') ELSE 'queued' END, next_at = CASE WHEN step > 1 THEN ? ELSE next_at END, job_id = NULL WHERE job_id = ? AND status = 'sending' AND attempt_at IS NULL").bind(now(), s.id),
     env.DB.prepare("UPDATE outreach SET status = 'manual', reason = 'interrupted', updated_at = ? WHERE job_id = ? AND status = 'sending'").bind(now(), s.id),
   ]);
+}
+/** A fast run ended: the next one starts right away, so the speed stays steady (otherwise at the next 10-minute check). */
+export async function nextFastRun(env, cid) {
+  const c = await env.DB.prepare("SELECT * FROM campaigns WHERE id = ? AND status = 'active' AND pace = 'fast'").bind(cid).first();
+  if (c) await tickCampaign(env, c);
 }
 export async function runnerStartItem(env, s, params, b) {
   if (params.until && now() >= params.until) return json({ ok: true, stop: true });   // your sending hours are over: the rest go back in the queue

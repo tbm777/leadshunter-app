@@ -1904,6 +1904,9 @@ a.cov-x,button.cov-x{text-decoration:underline;text-underline-offset:2px}
 .acm-n input{width:96px}
 .acm .st-pick{margin:0}
 .acm .acsum{margin-top:0}
+.pmrow{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.pmin{display:flex;align-items:center;gap:10px;font-size:13.5px;color:var(--muted)}.pmin[hidden]{display:none}.pmin .input{width:72px;text-align:right;color:var(--ink);font-weight:600}
+.pm-hot{color:var(--warn)}
 @media (max-width:520px){.acseg{display:flex;width:100%}.acseg label{flex:1;text-align:center;padding:7px 6px}}
 .acm-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 

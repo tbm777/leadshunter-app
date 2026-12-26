@@ -738,6 +738,10 @@ async function runnerRoute(req, env, url) {
     const status = s.status === 'cancelled' ? 'cancelled' : b.error ? 'failed' : 'done';
     await saveMetrics(env, s, params, b.metrics, status);
     await env.DB.prepare(`UPDATE searches SET status = ?, error = ?, finished_at = ?, heartbeat_at = ?${status === 'done' ? ", cells = CASE WHEN limit_reached THEN cells ELSE '[]' END, done_bits = CASE WHEN limit_reached THEN done_bits ELSE '' END" : ''} WHERE id = ?`).bind(status, b.error ? String(b.error).slice(0, 500) : null, now(), now(), id).run();
+    if (status === 'done' && s.kind === 'outreach' && s.campaign_id && params.gap_ms) {
+      const next = O.nextFastRun(env, s.campaign_id).catch(e => console.error('next run', e && e.message));
+      if (env.CTX) env.CTX.waitUntil(next); else await next;
+    }
     return json({ status });
   }
   throw new HttpError(404, 'Not found.');

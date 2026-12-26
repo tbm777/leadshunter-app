@@ -21,6 +21,29 @@ export function runnerSplit(n, free = MAX_RUNNERS) {
   return parts;
 }
 
+/* ------------------------------------------------------------------ "Fast" pace
+ * A steady speed you set (forms a minute), one form after another at uneven gaps, in short runs that follow each other.
+ * Every sender profile waits about PROFILE_GAP minutes between its own forms, so few profiles means a lower speed. */
+export const SPEED = 5;           // forms a minute, unless the campaign has its own number
+export const SPEED_MAX = 20;
+export const PROFILE_GAP = 5;     // minutes between two forms of the same profile
+const ROBOT_SPEED = 10;           // forms a minute one runner keeps up with easily (it manages about 15)
+export const speedOf = v => (+v > 0 ? Math.max(1, Math.min(SPEED_MAX, Math.round(+v))) : SPEED);
+/** The speed a campaign really gets with this many profiles that can still send today. */
+export const realSpeed = (perMinute, profiles) => Math.min(speedOf(perMinute), Math.max(1, profiles) / PROFILE_GAP);
+/**
+ * Plan a fast run: { parts: forms per runner, gapMs: time between two starts on one runner, perProfile: forms each
+ * profile may send in it }. once: a "Send now", which has no next run to follow it, so it may last up to 4 hours.
+ */
+export function planFast({ left, perMinute, profiles, once = false, free = MAX_RUNNERS }) {
+  const speed = realSpeed(perMinute, profiles), robots = Math.ceil(speed / ROBOT_SPEED), size = once ? 250 : PER_RUNNER;
+  let n = Math.min(Math.max(0, Math.floor(left || 0)), Math.max(1, Math.floor(speed * (once ? 240 : 60))), once ? Infinity : size * robots);
+  const k = Math.min(Math.max(1, free), Math.max(Math.ceil(n / size), Math.min(robots, Math.ceil(n / 20))));
+  n = Math.min(n, k * size);
+  const parts = n ? Array.from({ length: k }, (_, i) => Math.floor(n / k) + (i < n % k ? 1 : 0)) : [];
+  return { n, parts, gapMs: Math.round(k / speed * 60e3), perProfile: Math.max(1, Math.ceil(n / speed / PROFILE_GAP)) };
+}
+
 /* ------------------------------------------------------------------ "Spread" pace
  * The day's forms go out in small runs at irregular times, not on a fixed clock and never in one burst:
  *  - a run every 20 to 60 minutes (picked at random each time), each run's forms spread over the minutes until the next;
